@@ -89,6 +89,37 @@ jobs:
           gh release create "$TAG_IMG" text_encoder.onnx unet.onnx vae_decoder.onnx vocab.json merges.txt meta.json \
             prova_onnx.png --repo "$GITHUB_REPOSITORY" --title "Generatore di immagini per il telefono" \
             --notes "SDXS-512-DreamShaper (licenza openrail++), convertito per funzionare offline sul telefono."
+  immagini_hq:
+    # decoder di qualità per il generatore (facoltativo, si scarica a parte dall'app): solo la prima volta
+    needs: immagini
+    if: ${{ !cancelled() && needs.immagini.result == 'success' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Il decoder di qualità c'è già?
+        id: c
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh release view "$TAG_IMG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null | grep -qx vae_decoder_hq.onnx; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
+      - name: Prepara il progetto
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          if [ -f Foto3D-Android.zip ]; then unzip -q -o Foto3D-Android.zip && echo "P=$PWD/Foto3D-Android" >> "$GITHUB_ENV"; else echo "P=$PWD" >> "$GITHUB_ENV"; fi
+      - uses: actions/setup-python@v5
+        if: steps.c.outputs.fatto == 'no'
+        with: { python-version: "3.11" }
+      - name: Converte e verifica il decoder di qualità
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          { pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu && pip install diffusers==0.31.0 transformers==4.46.3 accelerate==1.1.1 "huggingface_hub<0.27" onnx==1.17.0 onnxruntime==1.20.1 pillow && FOTO3D_SD_OUT="$PWD/sd_hq" python "$P/tools/export_sd_hq.py" ; } 2>&1 | tee -a log.txt || { echo "::error title=Decoder di qualità::$(grep -v Warning log.txt | tail -n 15 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Immagini di confronto (decoder piccolo e di qualità)
+        if: steps.c.outputs.fatto == 'no'
+        uses: actions/upload-artifact@v4
+        with: { name: confronto-decoder, path: "sd_hq/confronto_*.png" }
+      - name: Pubblica il decoder di qualità
+        if: steps.c.outputs.fatto == 'no'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: gh release upload "$TAG_IMG" sd_hq/vae_decoder_hq.onnx sd_hq/hq.json --clobber --repo "$GITHUB_REPOSITORY"
   apk:
     needs: [modello, immagini]
     # l'app si crea anche se il generatore di immagini non è riuscito (si può riprovare dopo)
