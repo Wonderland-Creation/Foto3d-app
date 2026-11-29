@@ -122,6 +122,48 @@ jobs:
         if: steps.c.outputs.fatto == 'no'
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release upload "$TAG_IMG" sd_hq/vae_decoder_hq.onnx sd_hq/hq.json --clobber --repo "$GITHUB_REPOSITORY"
+  immagini_lcm:
+    # generatore «qualità» (LCM-DreamShaper, 4–8 passi): facoltativo, si scarica a parte dall'app; solo la prima volta
+    needs: immagini
+    if: ${{ !cancelled() && needs.immagini.result == 'success' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - name: Il generatore qualità c'è già?
+        id: c
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh release view "$TAG_IMG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null | grep -qx lcm.json; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
+      - name: Spazio e memoria (il modello originale occupa molti GB)
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo fallocate -l 10G /swapfile_lcm && sudo chmod 600 /swapfile_lcm && sudo mkswap /swapfile_lcm && sudo swapon /swapfile_lcm || true
+          df -h / ; free -g
+      - name: Prepara il progetto
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          if [ -f Foto3D-Android.zip ]; then unzip -q -o Foto3D-Android.zip && echo "P=$PWD/Foto3D-Android" >> "$GITHUB_ENV"; else echo "P=$PWD" >> "$GITHUB_ENV"; fi
+      - uses: actions/setup-python@v5
+        if: steps.c.outputs.fatto == 'no'
+        with: { python-version: "3.11" }
+      - name: Converte e verifica il generatore qualità
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          { pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu && pip install diffusers==0.31.0 transformers==4.46.3 accelerate==1.1.1 "huggingface_hub<0.27" onnx==1.17.0 onnxruntime==1.20.1 pillow && FOTO3D_SD_OUT="$PWD/sd_lcm" python "$P/tools/export_sd_lcm.py" ; } 2>&1 | tee -a log.txt || { echo "::error title=Generatore qualità::$(grep -v Warning log.txt | tail -n 15 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Immagini di confronto (originale, passi dell'app, ONNX)
+        if: ${{ always() && steps.c.outputs.fatto == 'no' }}
+        uses: actions/upload-artifact@v4
+        with: { name: confronto-generatore-qualita, path: "sd_lcm/confronto_*.png", if-no-files-found: ignore }
+      - name: Pubblica il generatore qualità
+        if: steps.c.outputs.fatto == 'no'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd sd_lcm
+          # lcm.json per ultimo: l'app (e questo job) lo usano per sapere che tutto il resto è già su
+          gh release upload "$TAG_IMG" text_encoder_lcm.onnx unet_lcm.onnx vocab_lcm.json merges_lcm.txt --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG_IMG" lcm.json --clobber --repo "$GITHUB_REPOSITORY"
   triposg:
     # motore 3D più preciso (TripoSG, MIT): conversione, verifica e modelli di prova. Solo la prima volta; lungo.
     runs-on: ubuntu-latest
