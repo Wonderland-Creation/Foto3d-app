@@ -21,6 +21,7 @@ env:
   TAG: modello-v1
   TAG_IMG: immagini-v1
   TAG_SG: triposg-v1
+  TAG_LIB: libreria-v1
 jobs:
   modello:
     runs-on: ubuntu-latest
@@ -165,6 +166,86 @@ jobs:
           cd triposg_models
           gh release create "$TAG_SG" *.onnx *.data meta.json prova_2048.glb prova_512.glb prova_input.png --repo "$GITHUB_REPOSITORY" \
             --title "TripoSG per il telefono (prova)" --notes "TripoSG (VAST-AI, licenza MIT) convertito per il telefono: trasformatore a 8 bit, decoder diviso. Modelli di prova inclusi."
+  libreria_piano:
+    # libreria pronta: elenco dei modelli liberi da preparare (solo la prima volta). Dopo TripoSG: serve il suo lettore
+    needs: triposg
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    outputs:
+      fatto: ${{ steps.c.outputs.fatto }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: La libreria pronta c'è già?
+        id: c
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh release view "$TAG_LIB" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
+      - name: Prepara il progetto
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          if [ -f Foto3D-Android.zip ]; then unzip -q -o Foto3D-Android.zip && echo "P=$PWD/Foto3D-Android" >> "$GITHUB_ENV"; else echo "P=$PWD" >> "$GITHUB_ENV"; fi
+      - uses: actions/setup-python@v5
+        if: steps.c.outputs.fatto == 'no'
+        with: { python-version: "3.11" }
+      - name: Elenco dei modelli (Google Scanned Objects + Objaverse CC0/CC-BY)
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          { pip install objaverse requests numpy && python "$P/tools/export_library.py" piano "$PWD/lib" ; } 2>&1 | tee -a log.txt || { echo "::error title=Elenco libreria::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        if: steps.c.outputs.fatto == 'no'
+        with: { name: libreria-piano, path: lib/piano.json }
+  libreria:
+    # 8 pezzi in parallelo: scarica, alleggerisce, fa viste e impronte di ogni modello
+    needs: libreria_piano
+    if: ${{ !cancelled() && needs.libreria_piano.outputs.fatto == 'no' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix: { pezzo: [0, 1, 2, 3, 4, 5, 6, 7] }
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepara il progetto
+        run: |
+          if [ -f Foto3D-Android.zip ]; then unzip -q -o Foto3D-Android.zip && echo "P=$PWD/Foto3D-Android" >> "$GITHUB_ENV"; else echo "P=$PWD" >> "$GITHUB_ENV"; fi
+      - uses: actions/download-artifact@v4
+        with: { name: libreria-piano, path: lib }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Lettore d'immagine di TripoSG (per le impronte)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p enc && gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p image_encoder.onnx -p meta.json -D enc \
+            && echo "FOTO3D_ENCODER_DIR=$PWD/enc" >> "$GITHUB_ENV" || echo "::warning title=Libreria::TripoSG non pubblicato: libreria senza impronte (solo sagome)"
+      - name: Prepara il pezzo ${{ matrix.pezzo }}
+        run: |
+          { pip install objaverse requests numpy scipy numba trimesh networkx lxml fast-simplification pillow onnxruntime==1.20.1 && python "$P/tools/export_library.py" pezzo "$PWD/lib" ${{ matrix.pezzo }} 8 ; } 2>&1 | tee -a log.txt || { echo "::error title=Libreria pezzo ${{ matrix.pezzo }}::$(grep -v -i warning log.txt | tail -n 15 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - uses: actions/upload-artifact@v4
+        with: { name: "libreria-pezzo-${{ matrix.pezzo }}", path: "lib/pezzo_${{ matrix.pezzo }}", retention-days: 3 }
+  libreria_pubblica:
+    needs: [libreria_piano, libreria]
+    if: ${{ !cancelled() && needs.libreria_piano.outputs.fatto == 'no' }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Prepara il progetto
+        run: |
+          if [ -f Foto3D-Android.zip ]; then unzip -q -o Foto3D-Android.zip && echo "P=$PWD/Foto3D-Android" >> "$GITHUB_ENV"; else echo "P=$PWD" >> "$GITHUB_ENV"; fi
+      - uses: actions/download-artifact@v4
+        with: { pattern: "libreria-pezzo-*", path: lib }
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Unisce i pezzi
+        run: |
+          # ogni pezzo è nella sua cartella col nome dell'artefatto: si riportano a lib/pezzo_N
+          for d in lib/libreria-pezzo-*; do n="${d##*-}"; mv "$d" "lib/pezzo_$n"; done
+          { pip install numpy && python "$P/tools/export_library.py" unisci "$PWD/lib" ; } 2>&1 | tee -a log.txt || { echo "::error title=Unione libreria::$(tail -n 15 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Pubblica la libreria pronta
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd lib/libreria
+          gh release create "$TAG_LIB" * --repo "$GITHUB_REPOSITORY" --title "Libreria pronta per il telefono" \
+            --notes "Modelli 3D con licenza libera (Google Scanned Objects CC-BY 4.0; Objaverse CC0/CC-BY/CC-BY-SA), con viste e impronte per la ricerca. Autori e licenze in ATTRIBUZIONI.txt."
   apk:
     needs: [modello, immagini]
     # l'app si crea anche se il generatore di immagini non è riuscito (si può riprovare dopo)
@@ -177,12 +258,12 @@ jobs:
       - name: Prepara il progetto
         run: |
           if [ -f Foto3D-Android.zip ]; then unzip -q -o Foto3D-Android.zip && echo "P=$PWD/Foto3D-Android" >> "$GITHUB_ENV"; else echo "P=$PWD" >> "$GITHUB_ENV"; fi
-      - name: Compila l'APK
+      - name: Compila l'APK (versione release, calcoli più veloci)
         run: |
           cd "$P"
           chmod +x gradlew
-          { ./gradlew --no-daemon assembleDebug -PmodelUrl="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" -PimageModelUrl="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_IMG" ; } 2>&1 | tee -a log.txt || { echo "::error title=Compilazione app::$(grep -E '^e: |error:|FAILED|What went wrong' -A3 log.txt | head -n 30 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
-          cp app/build/outputs/apk/debug/app-debug.apk "$GITHUB_WORKSPACE/Foto3D.apk"
+          { ./gradlew --no-daemon assembleRelease -PversionCode="$GITHUB_RUN_NUMBER" -PmodelUrl="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" -PimageModelUrl="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_IMG" ; } 2>&1 | tee -a log.txt || { echo "::error title=Compilazione app::$(grep -E '^e: |error:|FAILED|What went wrong' -A3 log.txt | head -n 30 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+          cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Foto3D.apk"
       - name: Mette l'APK nella pagina Releases
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release upload "$TAG" Foto3D.apk --clobber --repo "$GITHUB_REPOSITORY"
