@@ -21,7 +21,8 @@ env:
   TAG: modello-v1
   TAG_IMG: immagini-v1
   TAG_SG: triposg-v1
-  TAG_LIB: libreria-v2
+  TAG_LIB: libreria-v3
+  TAG_AIUTI: aiuti-v1
 jobs:
   modello:
     runs-on: ubuntu-latest
@@ -208,6 +209,58 @@ jobs:
           cd triposg_models
           gh release create "$TAG_SG" *.onnx *.data meta.json prova_2048.glb prova_512.glb prova_input.png --repo "$GITHUB_REPOSITORY" \
             --title "TripoSG per il telefono (prova)" --notes "TripoSG (VAST-AI, licenza MIT) convertito per il telefono: trasformatore a 8 bit, decoder diviso. Modelli di prova inclusi."
+  aiuti:
+    # aiuti per la forma (solo la prima volta): Depth Anything V2 Small (profondità da una foto) e MediaPipe
+    # (punti di viso e mani), tutti Apache 2.0. Si controlla che il modello di profondità giri prima di pubblicarlo.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gli aiuti ci sono già?
+        id: c
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh release view "$TAG_AIUTI" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-python@v5
+        if: steps.c.outputs.fatto == 'no'
+        with: { python-version: "3.11" }
+      - name: Scarica e prova i modelli
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          {
+            mkdir -p aiuti && cd aiuti
+            curl -fL --retry 4 -o depth_anything_v2_small.onnx https://huggingface.co/onnx-community/depth-anything-v2-small/resolve/main/onnx/model.onnx
+            curl -fL --retry 4 -o face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task
+            curl -fL --retry 4 -o hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/1/hand_landmarker.task
+            pip install numpy onnxruntime==1.20.1
+            python - <<'PY'
+          import json, os, time, numpy as np, onnxruntime as ort
+          s = ort.InferenceSession("depth_anything_v2_small.onnx", providers=["CPUExecutionProvider"])
+          inp = s.get_inputs()[0]; out = s.get_outputs()[0]
+          side = 518
+          # prova: una sfera chiara su fondo grigio, la profondità al centro deve essere «più vicina» del bordo
+          yy, xx = np.mgrid[0:side, 0:side]; r = np.hypot(xx - side / 2, yy - side / 2) / (side * 0.3)
+          img = np.where(r[..., None] < 1, (0.3 + 0.7 * np.sqrt(np.clip(1 - r * r, 0, 1)))[..., None].repeat(3, -1), 0.5).astype(np.float32)
+          x = ((img - [0.485, 0.456, 0.406]) / [0.229, 0.224, 0.225]).transpose(2, 0, 1)[None].astype(np.float32)
+          d = s.run(None, {inp.name: x})[0].reshape(side, side)
+          c = d[side // 2 - 10:side // 2 + 10, side // 2 - 10:side // 2 + 10].mean(); e = d[np.abs(r - 0.9) < 0.03].mean()
+          print("ingresso", inp.name, inp.shape, "uscita", out.name, out.shape, "centro", c, "bordo sfera", e)
+          assert d.shape == (side, side) and np.isfinite(d).all()
+          files = {f: os.path.getsize(f) for f in ("depth_anything_v2_small.onnx", "face_landmarker.task", "hand_landmarker.task")}
+          for f, n in files.items(): assert n > 1_000_000, f
+          json.dump({"version": int(time.time()), "side": side, "input": inp.name, "output": out.name,
+                     "center_closer": bool(c > e), "files": files,
+                     "licenses": {"depth": "Depth Anything V2 Small, Apache 2.0 (onnx-community)", "mediapipe": "Google MediaPipe, Apache 2.0"}},
+                    open("meta.json", "w"))
+          PY
+          } 2>&1 | tee -a log.txt || { echo "::error title=Aiuti per la forma::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Pubblica gli aiuti
+        if: steps.c.outputs.fatto == 'no'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd aiuti
+          gh release create "$TAG_AIUTI" depth_anything_v2_small.onnx face_landmarker.task hand_landmarker.task meta.json \
+            --repo "$GITHUB_REPOSITORY" --title "Aiuti per la forma" \
+            --notes "Depth Anything V2 Small (Apache 2.0, conversione ONNX di onnx-community) e MediaPipe Face/Hand Landmarker (Apache 2.0) per la guida della forma sul telefono."
   libreria_piano:
     # libreria pronta: elenco dei modelli liberi da preparare (solo la prima volta). Dopo TripoSG: serve il suo lettore
     needs: triposg
@@ -291,7 +344,7 @@ jobs:
         run: |
           cd lib/libreria
           gh release create "$TAG_LIB" * --repo "$GITHUB_REPOSITORY" --title "Libreria pronta per il telefono" \
-            --notes "Modelli 3D con licenza libera (Google Scanned Objects CC-BY 4.0; Objaverse CC0/CC-BY/CC-BY-SA), controllati (mesh pulita, posa standard, misura reale) e descritti per la ricerca (formato 2: 24 viste, sagome 96, profondità 32, impronte). Autori e licenze in ATTRIBUZIONI.txt."
+            --notes "Modelli 3D con licenza libera (Google Scanned Objects CC-BY 4.0; Objaverse CC0/CC-BY/CC-BY-SA), controllati (mesh pulita, buchi chiusi, posa standard, misura reale) e descritti per la ricerca (24 viste, sagome 96, profondità 32, impronte ridotte a 256 numeri; file compressi). Autori e licenze in ATTRIBUZIONI.txt."
   apk:
     needs: [modello, immagini]
     # l'app si crea anche se il generatore di immagini non è riuscito (si può riprovare dopo)
