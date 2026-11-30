@@ -21,7 +21,7 @@ env:
   TAG: modello-v1
   TAG_IMG: immagini-v1
   TAG_SG: triposg-v1
-  TAG_LIB: libreria-v3
+  TAG_LIB: libreria-v5
   TAG_AIUTI: aiuti-v1
 jobs:
   modello:
@@ -282,22 +282,30 @@ jobs:
       - uses: actions/setup-python@v5
         if: steps.c.outputs.fatto == 'no'
         with: { python-version: "3.11" }
+      - name: Parti del corpo, viso, capelli, vestiti, accessori e testa deformabile (MakeHuman, CC0)
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          # solo la mesh base e le forme (130 MB), niente storia: bastano per generare le parti
+          { git clone --depth 1 --filter=blob:none --sparse https://github.com/makehumancommunity/makehuman mh \
+            && git -C mh sparse-checkout set makehuman/data/3dobjs makehuman/data/targets \
+            && pip install numpy && python "$P/tools/export_parts.py" "$PWD/mh/makehuman/data" "$PWD/lib" ; } 2>&1 | tee -a log.txt \
+            || echo "::warning title=Parti MakeHuman::parti non generate, la libreria si fa senza: $(tail -n 3 log.txt | tr '\n' ' ')"
       - name: Elenco dei modelli (Google Scanned Objects + Objaverse CC0/CC-BY)
         if: steps.c.outputs.fatto == 'no'
         run: |
           { pip install objaverse requests numpy && python "$P/tools/export_library.py" piano "$PWD/lib" ; } 2>&1 | tee -a log.txt || { echo "::error title=Elenco libreria::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
       - uses: actions/upload-artifact@v4
         if: steps.c.outputs.fatto == 'no'
-        with: { name: libreria-piano, path: lib/piano.json }
+        with: { name: libreria-piano, path: "lib/piano.json\nlib/parti/\nlib/testa.bin", if-no-files-found: warn }
   libreria:
-    # 20 pezzi in parallelo: scarica, controlla, mette in posa, alleggerisce, fa 24 viste e impronte di ogni modello
+    # 24 pezzi in parallelo: scarica, controlla, mette in posa, alleggerisce, fa 24 viste e impronte di ogni modello
     needs: libreria_piano
     if: ${{ !cancelled() && needs.libreria_piano.outputs.fatto == 'no' }}
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      matrix: { pezzo: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] }
+      matrix: { pezzo: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23] }
     steps:
       - uses: actions/checkout@v4
       - name: Prepara il progetto
@@ -318,7 +326,7 @@ jobs:
             || echo "::warning title=Libreria::CLIP non installato: famiglie solo dalle parole"
       - name: Prepara il pezzo ${{ matrix.pezzo }}
         run: |
-          { pip install objaverse requests numpy scipy numba trimesh networkx lxml fast-simplification pillow onnxruntime==1.20.1 && python "$P/tools/export_library.py" pezzo "$PWD/lib" ${{ matrix.pezzo }} 20 ; } 2>&1 | tee -a log.txt || { echo "::error title=Libreria pezzo ${{ matrix.pezzo }}::$(grep -v -i warning log.txt | tail -n 15 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+          { pip install objaverse requests numpy scipy numba trimesh networkx lxml fast-simplification pillow onnxruntime==1.20.1 && python "$P/tools/export_library.py" pezzo "$PWD/lib" ${{ matrix.pezzo }} 24 ; } 2>&1 | tee -a log.txt || { echo "::error title=Libreria pezzo ${{ matrix.pezzo }}::$(grep -v -i warning log.txt | tail -n 15 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: "libreria-pezzo-${{ matrix.pezzo }}", path: "lib/pezzo_${{ matrix.pezzo }}", retention-days: 3 }
   libreria_pubblica:
@@ -332,6 +340,8 @@ jobs:
           if [ -f Foto3D-Android.zip ]; then unzip -q -o Foto3D-Android.zip && echo "P=$PWD/Foto3D-Android" >> "$GITHUB_ENV"; else echo "P=$PWD" >> "$GITHUB_ENV"; fi
       - uses: actions/download-artifact@v4
         with: { pattern: "libreria-pezzo-*", path: lib }
+      - uses: actions/download-artifact@v4
+        with: { name: libreria-piano, path: lib }
       - uses: actions/setup-python@v5
         with: { python-version: "3.11" }
       - name: Unisce i pezzi
@@ -344,7 +354,7 @@ jobs:
         run: |
           cd lib/libreria
           gh release create "$TAG_LIB" * --repo "$GITHUB_REPOSITORY" --title "Libreria pronta per il telefono" \
-            --notes "Modelli 3D con licenza libera (Google Scanned Objects CC-BY 4.0; Objaverse CC0/CC-BY/CC-BY-SA), controllati (mesh pulita, buchi chiusi, posa standard, misura reale) e descritti per la ricerca (24 viste, sagome 96, profondità 32, impronte ridotte a 256 numeri; file compressi). Autori e licenze in ATTRIBUZIONI.txt."
+            --notes "Modelli 3D con licenza libera (Google Scanned Objects CC-BY 4.0; Objaverse CC0/CC-BY/CC-BY-SA; parti del corpo, del viso, capelli, vestiti, accessori e testa deformabile da MakeHuman CC0), controllati (mesh pulita, buchi chiusi, posa standard, misura reale) e descritti per la ricerca (24 viste, sagome 96, profondità 32, impronte ridotte a 256 numeri; file compressi). Autori e licenze in ATTRIBUZIONI.txt."
   apk:
     needs: [modello, immagini]
     # l'app si crea anche se il generatore di immagini non è riuscito (si può riprovare dopo)
