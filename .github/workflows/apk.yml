@@ -21,7 +21,7 @@ env:
   TAG: modello-v1
   TAG_IMG: immagini-v1
   TAG_SG: triposg-v1
-  TAG_LIB: libreria-v1
+  TAG_LIB: libreria-v2
 jobs:
   modello:
     runs-on: ubuntu-latest
@@ -237,14 +237,14 @@ jobs:
         if: steps.c.outputs.fatto == 'no'
         with: { name: libreria-piano, path: lib/piano.json }
   libreria:
-    # 8 pezzi in parallelo: scarica, alleggerisce, fa viste e impronte di ogni modello
+    # 20 pezzi in parallelo: scarica, controlla, mette in posa, alleggerisce, fa 24 viste e impronte di ogni modello
     needs: libreria_piano
     if: ${{ !cancelled() && needs.libreria_piano.outputs.fatto == 'no' }}
     runs-on: ubuntu-latest
     timeout-minutes: 330
     strategy:
       fail-fast: false
-      matrix: { pezzo: [0, 1, 2, 3, 4, 5, 6, 7] }
+      matrix: { pezzo: [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19] }
     steps:
       - uses: actions/checkout@v4
       - name: Prepara il progetto
@@ -259,9 +259,13 @@ jobs:
         run: |
           mkdir -p enc && gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p image_encoder.onnx -p meta.json -D enc \
             && echo "FOTO3D_ENCODER_DIR=$PWD/enc" >> "$GITHUB_ENV" || echo "::warning title=Libreria::TripoSG non pubblicato: libreria senza impronte (solo sagome)"
+      - name: CLIP (facoltativo, per famiglie e scarti)
+        run: |
+          pip install torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu && pip install open_clip_torch \
+            || echo "::warning title=Libreria::CLIP non installato: famiglie solo dalle parole"
       - name: Prepara il pezzo ${{ matrix.pezzo }}
         run: |
-          { pip install objaverse requests numpy scipy numba trimesh networkx lxml fast-simplification pillow onnxruntime==1.20.1 && python "$P/tools/export_library.py" pezzo "$PWD/lib" ${{ matrix.pezzo }} 8 ; } 2>&1 | tee -a log.txt || { echo "::error title=Libreria pezzo ${{ matrix.pezzo }}::$(grep -v -i warning log.txt | tail -n 15 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+          { pip install objaverse requests numpy scipy numba trimesh networkx lxml fast-simplification pillow onnxruntime==1.20.1 && python "$P/tools/export_library.py" pezzo "$PWD/lib" ${{ matrix.pezzo }} 20 ; } 2>&1 | tee -a log.txt || { echo "::error title=Libreria pezzo ${{ matrix.pezzo }}::$(grep -v -i warning log.txt | tail -n 15 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: "libreria-pezzo-${{ matrix.pezzo }}", path: "lib/pezzo_${{ matrix.pezzo }}", retention-days: 3 }
   libreria_pubblica:
@@ -287,7 +291,7 @@ jobs:
         run: |
           cd lib/libreria
           gh release create "$TAG_LIB" * --repo "$GITHUB_REPOSITORY" --title "Libreria pronta per il telefono" \
-            --notes "Modelli 3D con licenza libera (Google Scanned Objects CC-BY 4.0; Objaverse CC0/CC-BY/CC-BY-SA), con viste e impronte per la ricerca. Autori e licenze in ATTRIBUZIONI.txt."
+            --notes "Modelli 3D con licenza libera (Google Scanned Objects CC-BY 4.0; Objaverse CC0/CC-BY/CC-BY-SA), controllati (mesh pulita, posa standard, misura reale) e descritti per la ricerca (formato 2: 24 viste, sagome 96, profondità 32, impronte). Autori e licenze in ATTRIBUZIONI.txt."
   apk:
     needs: [modello, immagini]
     # l'app si crea anche se il generatore di immagini non è riuscito (si può riprovare dopo)
