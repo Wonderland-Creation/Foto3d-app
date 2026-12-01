@@ -23,6 +23,7 @@ env:
   TAG_SG: triposg-v1
   TAG_LIB: libreria-v5
   TAG_AIUTI: aiuti-v1
+  TAG_TESTA: testa-v2
 jobs:
   modello:
     runs-on: ubuntu-latest
@@ -261,6 +262,43 @@ jobs:
           gh release create "$TAG_AIUTI" depth_anything_v2_small.onnx face_landmarker.task hand_landmarker.task meta.json \
             --repo "$GITHUB_REPOSITORY" --title "Aiuti per la forma" \
             --notes "Depth Anything V2 Small (Apache 2.0, conversione ONNX di onnx-community) e MediaPipe Face/Hand Landmarker (Apache 2.0) per la guida della forma sul telefono."
+  testa:
+    # testa deformabile v2 (solo la prima volta): corrispondenze testa ↔ punti del viso trovate da MediaPipe sulle
+    # immagini della testa MakeHuman (CC0). Piccola (~1-2 MB): l'app la scarica da sola.
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: La testa v2 c'è già?
+        id: c
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if gh release view "$TAG_TESTA" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
+      - name: Prepara il progetto
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          if [ -f Foto3D-Android.zip ]; then unzip -q -o Foto3D-Android.zip && echo "P=$PWD/Foto3D-Android" >> "$GITHUB_ENV"; else echo "P=$PWD" >> "$GITHUB_ENV"; fi
+      - uses: actions/setup-python@v5
+        if: steps.c.outputs.fatto == 'no'
+        with: { python-version: "3.11" }
+      - name: Testa con i punti del viso
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          { git clone --depth 1 --filter=blob:none --sparse https://github.com/makehumancommunity/makehuman mh \
+            && git -C mh sparse-checkout set makehuman/data/3dobjs makehuman/data/targets \
+            && curl -fL --retry 4 -o face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task \
+            && pip install numpy pillow mediapipe \
+            && python "$P/tools/export_head.py" "$PWD/mh/makehuman/data" "$PWD/testa" "$PWD/face_landmarker.task" ; } 2>&1 | tee -a log.txt || { echo "::error title=Testa v2::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Immagini di controllo (punti trovati sulla testa)
+        if: ${{ always() && steps.c.outputs.fatto == 'no' }}
+        uses: actions/upload-artifact@v4
+        with: { name: controllo-testa, path: "testa/*.png\nlog.txt", if-no-files-found: ignore }
+      - name: Pubblica la testa v2
+        if: steps.c.outputs.fatto == 'no'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd testa
+          gh release create "$TAG_TESTA" testa.bin testa.json --repo "$GITHUB_REPOSITORY" --title "Testa deformabile v2" \
+            --notes "Testa di MakeHuman (CC0) con le corrispondenze verso i punti del viso di MediaPipe (Apache 2.0) trovate automaticamente e controllate sulle regole geometriche."
   libreria_piano:
     # libreria pronta: elenco dei modelli liberi da preparare (solo la prima volta). Dopo TripoSG: serve il suo lettore
     needs: triposg
