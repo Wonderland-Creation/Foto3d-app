@@ -6,6 +6,8 @@
 name: Crea app Foto3D
 on:
   push:
+    # i rami di prova si compilano con «Verifica ramo» (senza pubblicare)
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
@@ -210,6 +212,57 @@ jobs:
           cd triposg_models
           gh release create "$TAG_SG" *.onnx *.data meta.json prova_2048.glb prova_512.glb prova_input.png --repo "$GITHUB_REPOSITORY" \
             --title "TripoSG per il telefono (prova)" --notes "TripoSG (VAST-AI, licenza MIT) convertito per il telefono: trasformatore a 8 bit, decoder diviso. Modelli di prova inclusi."
+  triposg_q8:
+    # TripoSG a 8 bit (alta fedeltà con ~1/4 della memoria): si ricava dalla piena precisione già pubblicata,
+    # si verifica la forma contro la piena precisione e si aggiunge alla release «triposg-v1». Solo la prima volta.
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    steps:
+      - uses: actions/checkout@v4
+      - name: L'8 bit c'è già?
+        id: c
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if ! gh release view "$TAG_SG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "fatto=si" >> "$GITHUB_OUTPUT"; echo "TripoSG non ancora pubblicato: salto"; exit 0; fi
+          if gh release view "$TAG_SG" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' | grep -qx transformer_q8.onnx.data; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
+      - name: Spazio e memoria per un modello grande
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo swapoff -a || true
+          sudo fallocate -l 24G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          df -h / ; free -g
+      - name: Prepara il progetto
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          if [ -f Foto3D-Android.zip ]; then unzip -q -o Foto3D-Android.zip && echo "P=$PWD/Foto3D-Android" >> "$GITHUB_ENV"; else echo "P=$PWD" >> "$GITHUB_ENV"; fi
+      - uses: actions/setup-python@v5
+        if: steps.c.outputs.fatto == 'no'
+        with: { python-version: "3.11" }
+      - name: Scarica la piena precisione
+        if: steps.c.outputs.fatto == 'no'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          pip install onnx==1.17.0 onnxruntime==1.20.1 numpy pillow
+          mkdir -p sg && cd sg
+          gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p meta.json -p image_encoder.onnx -p vae_latents.onnx -p vae_query.onnx -p prova_input.png -p transformer_fp32.onnx
+          for p in $(python -c "import json;print(' '.join(json.load(open('meta.json'))['transformer_fp32']['parts']))"); do
+            gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p "$p"
+            cat "$p" >> transformer_fp32.onnx.data && rm "$p"
+          done
+          ls -la ; df -h .
+      - name: Converte a 8 bit e confronta la forma con la piena precisione
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          { python "$P/tools/quantize_triposg_q8.py" "$PWD/sg" ; } 2>&1 | tee -a log.txt || { echo "::error title=TripoSG 8 bit::$(grep -v -i warning log.txt | tail -n 20 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Aggiunge l'8 bit alla release
+        if: steps.c.outputs.fatto == 'no'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd sg
+          gh release upload "$TAG_SG" transformer_q8.onnx transformer_q8.onnx.data --repo "$GITHUB_REPOSITORY" --clobber
+          # meta.json per ultimo: l'app vede l'8 bit solo quando i file ci sono già
+          gh release upload "$TAG_SG" meta.json --repo "$GITHUB_REPOSITORY" --clobber
   aiuti:
     # aiuti per la forma (solo la prima volta): Depth Anything V2 Small (profondità da una foto) e MediaPipe
     # (punti di viso e mani), tutti Apache 2.0. Si controlla che il modello di profondità giri prima di pubblicarlo.
