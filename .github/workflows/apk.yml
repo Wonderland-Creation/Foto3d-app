@@ -6,6 +6,8 @@
 name: Crea app Foto3D
 on:
   push:
+    # i rami di prova si compilano con «Verifica ramo» (senza pubblicare)
+    branches: [main]
   workflow_dispatch:
 permissions:
   contents: write
