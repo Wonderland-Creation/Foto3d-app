@@ -286,6 +286,7 @@ jobs:
           { git clone --depth 1 --filter=blob:none --sparse https://github.com/makehumancommunity/makehuman mh \
             && git -C mh sparse-checkout set makehuman/data/3dobjs makehuman/data/targets \
             && curl -fL --retry 4 -o face_landmarker.task https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task \
+            && sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgles2 libgl1 \
             && pip install numpy pillow mediapipe \
             && python "$P/tools/export_head.py" "$PWD/mh/makehuman/data" "$PWD/testa" "$PWD/face_landmarker.task" ; } 2>&1 | tee -a log.txt || { echo "::error title=Testa v2::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
       - name: Immagini di controllo (punti trovati sulla testa)
