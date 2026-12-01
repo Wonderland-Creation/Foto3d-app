@@ -1,0 +1,31 @@
+Foto3D — Copyright (c) 2026 Wonderland-Creation. Tutti i diritti riservati.
+
+Il codice sorgente di Foto3D (app Android, script in "tools", workflow, pagine "banco2d", "visore" e
+"componi", testi e icone) è di proprietà dell'autore. Il repository è pubblico solo perché l'app possa
+scaricare i modelli dalla pagina Releases e perché chiunque possa installare l'APK pubblicato.
+
+È consentito:
+  - scaricare e installare l'APK pubblicato nella pagina Releases e usarlo per scopi personali;
+  - leggere il codice.
+
+Senza il permesso scritto dell'autore NON è consentito:
+  - copiare, modificare, ridistribuire, pubblicare o vendere il codice, in tutto o in parte;
+  - creare e distribuire app derivate o ripubblicare l'APK con un altro nome;
+  - usare il nome "Foto3D" o la grafica dell'app per un altro prodotto.
+
+Componenti di terzi
+I modelli e le librerie di terzi usati dall'app restano sotto le loro licenze, che prevalgono su questo
+testo per quelle parti: TripoSR (MIT), TripoSG (MIT), DINOv2 (Apache 2.0), SDXS-512-DreamShaper
+(CreativeML OpenRAIL++-M), Depth Anything V2 Small (Apache 2.0), MediaPipe (Apache 2.0), ONNX Runtime (MIT),
+three.js (MIT), Google ML Kit (termini Google), modelli della libreria pronta (CC0, CC-BY 4.0, CC-BY-SA:
+autori e licenze in ATTRIBUZIONI.txt nella release della libreria), parti generate con MakeHuman (CC0).
+
+---
+
+Foto3D — Copyright (c) 2026 Wonderland-Creation. All rights reserved.
+
+The Foto3D source code is proprietary. The repository is public only so that the app can download its models
+from the Releases page and so that anyone can install the published APK. You may install and use the
+published APK for personal use and read the code. Copying, modifying, redistributing, publishing or selling
+the code, in whole or in part, or distributing derivative apps, requires the author's written permission.
+Third-party models and libraries remain under their own licenses, listed above.
