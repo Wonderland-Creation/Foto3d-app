@@ -21,7 +21,7 @@ env:
   TAG: modello-v1
   TAG_IMG: immagini-v1
   TAG_SG: triposg-v1
-  TAG_LIB: libreria-v5
+  TAG_LIB: libreria-v6
   TAG_AIUTI: aiuti-v1
   TAG_TESTA: testa-v2
 jobs:
@@ -327,8 +327,8 @@ jobs:
           # solo la mesh base e le forme (130 MB), niente storia: bastano per generare le parti
           { git clone --depth 1 --filter=blob:none --sparse https://github.com/makehumancommunity/makehuman mh \
             && git -C mh sparse-checkout set makehuman/data/3dobjs makehuman/data/targets \
-            && pip install numpy && python "$P/tools/export_parts.py" "$PWD/mh/makehuman/data" "$PWD/lib" ; } 2>&1 | tee -a log.txt \
-            || echo "::warning title=Parti MakeHuman::parti non generate, la libreria si fa senza: $(tail -n 3 log.txt | tr '\n' ' ')"
+            && pip install numpy scipy && python "$P/tools/export_parts.py" "$PWD/mh/makehuman/data" "$PWD/lib" ; } 2>&1 | tee -a log.txt \
+            || { echo "::error title=Parti MakeHuman::parti non generate (la libreria senza parti umane non serve): $(tail -n 3 log.txt | tr '\n' ' ')"; exit 1; }
       - name: Elenco dei modelli (Google Scanned Objects + Objaverse CC0/CC-BY)
         if: steps.c.outputs.fatto == 'no'
         run: |
