@@ -1002,6 +1002,40 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var likenessExaggerate by mutableStateOf(prefs.getFloat("likeness_exaggerate", 0f))
         private set
     fun updateLikenessExaggerate(v: Float) { likenessExaggerate = v.coerceIn(0f, 0.6f); prefs.edit().putFloat("likeness_exaggerate", likenessExaggerate).apply() }
+    /** Somiglianza: dettaglio del viso dai 468 punti oltre le forme della testa. */
+    var likenessFaceDetail by mutableStateOf(prefs.getBoolean("likeness_face_detail", true))
+        private set
+    fun updateLikenessFaceDetail(on: Boolean) { likenessFaceDetail = on; prefs.edit().putBoolean("likeness_face_detail", on).apply() }
+    /** Dettaglio dalla foto: disegni, scritte e cambi di colore non diventano rilievo. */
+    var shadeExclude by mutableStateOf(prefs.getBoolean("shade_exclude", true))
+        private set
+    fun updateShadeExclude(on: Boolean) { shadeExclude = on; prefs.edit().putBoolean("shade_exclude", on).apply() }
+    /** Riduzione del rumore per il dettaglio dalla foto: 0 spenta, 1 automatica (ISO alto), 2 sempre. */
+    var shadeDenoise by mutableStateOf(prefs.getInt("shade_denoise", 1).coerceIn(0, 2))
+        private set
+    fun updateShadeDenoise(m: Int) { shadeDenoise = m.coerceIn(0, 2); prefs.edit().putInt("shade_denoise", shadeDenoise).apply() }
+    /** Dati dello scatto (ISO, tempo, flash, formato) nel rapporto di prova. */
+    var reportShot by mutableStateOf(prefs.getBoolean("report_shot", true))
+        private set
+    fun updateReportShot(on: Boolean) { reportShot = on; prefs.edit().putBoolean("report_shot", on).apply() }
+
+    /**
+     * Passate di riduzione del rumore per il modello in dir: in automatico solo se la foto principale è stata scattata
+     * ad ISO alto (da 1600; da 3200 una passata in più). Senza ISO nell'EXIF, in automatico non si fa niente.
+     */
+    private fun denoisePasses(dir: File): Int {
+        if (shadeDenoise == 0) return 0
+        val iso = runCatching {
+            android.media.ExifInterface(File(dir, "input_0.jpg").path).getAttributeInt(ISO_TAG, 0)
+        }.getOrDefault(0)
+        return when {
+            iso >= 3200 -> 3
+            iso >= 1600 -> 2
+            shadeDenoise == 2 -> 2
+            else -> 0
+        }
+    }
+
     /** Anteprima della forma mentre il motore lavora (nuvola di punti). */
     var livePreview by mutableStateOf(prefs.getBoolean("live_preview", true))
         private set
@@ -1959,7 +1993,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val alpha = if (prep.segmented) FloatArray(w * h) { (ap[it] ushr 24) / 255f } else FloatArray(w * h) { 1f }
                 val style = if (j.engine == "phone-like-mini") Likeness.Style.MINI else Likeness.Style.BUST
                 val height = j.params.dimMm?.takeIf { j.params.dimAxis == "altezza" } ?: if (style == Likeness.Style.BUST) 120f else 90f
-                val res = Likeness.build(Likeness.Photo(px, alpha, w, h), face, tpl, style, height, exaggerate = likenessExaggerate) { s, f ->
+                val res = Likeness.build(Likeness.Photo(px, alpha, w, h), face, tpl, style, height, exaggerate = likenessExaggerate, faceDetail = likenessFaceDetail) { s, f ->
                     // si chiama anche dai thread del calcolo in parallelo (senza il tag del lavoro): controllo per id
                     if (Stop.isRequested(id)) throw Stop.Stopped(id)
                     viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f }
@@ -2442,6 +2476,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             sculpt = refineSurface && sculptSurface,
             shadeFn = if (photoDetail > 0f && pc != null) { w -> runCatching { pc.shading(w) }.getOrNull() } else null,
             shadeStrength = photoDetail / 0.6f,
+            shadeExclude = shadeExclude, shadeDenoise = denoisePasses(store.dir(id)),
             progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
         )
         val dir = store.dir(id)
@@ -2461,8 +2496,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .put("note", JSONArray(warn)).put("versione_app", BuildConfig.VERSION_NAME)
                 .put("opzioni", JSONObject().put("profondita", guideDepth).put("forza", guideStrength.toDouble()).put("viso", guideFace)
                     .put("preelaborazione", enhanceInput).put("mani", guideHands).put("mani_ricostruite", guideHandParts).put("testa_dai_punti", guideHead).put("retro_libreria", guideLib).put("acceleratore", accel)
-                    .put("scalpello", refineSurface && sculptSurface).put("dettaglio_foto", photoDetail.toDouble()))
-                .put("scatto", shotReport(dir))
+                    .put("scalpello", refineSurface && sculptSurface).put("dettaglio_foto", photoDetail.toDouble())
+                    .put("escludi_disegni", shadeExclude).put("riduzione_rumore", listOf("spenta", "automatica", "sempre")[shadeDenoise])
+                    .put("passate_rumore", denoisePasses(dir)))
+            if (reportShot) report.put("scatto", shotReport(dir))
             File(dir, "rapporto.json").writeText(report.toString(2))
         }
         withContext(Dispatchers.Main) {
@@ -2747,6 +2784,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     sculpt = refineSurface && sculptSurface,
                     shadeFn = if (photoDetail > 0f && pcol != null) { w -> runCatching { pcol.shading(w) }.getOrNull() } else null,
                     shadeStrength = photoDetail / 0.6f,
+                    shadeExclude = shadeExclude, shadeDenoise = denoisePasses(dir),
                 )
                 val all = arrayListOf(res.mesh)
                 peg?.let { pm -> all.add(Mesh(res.toPrint(pm.pos), pm.idx, pm.col)) }

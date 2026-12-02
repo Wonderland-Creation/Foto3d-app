@@ -1103,12 +1103,43 @@ private fun SettingsScreen(vm: AppViewModel) {
                 "foto vede il pezzo. 60% = il rilievo nella misura che le ombre indicano, 100% = accentuato. I cambi di " +
                 "colore (disegni, scritte) si riconoscono e non diventano rilievo. Funziona meglio con luce laterale " +
                 "morbida. 0 = spento.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.shadeExclude, { vm.updateShadeExclude(it) }, enabled = vm.refineSurface && vm.sculptSurface && vm.photoDetail > 0f)
+                Spacer(Modifier.width(10.dp))
+                Text("Disegni e scritte non diventano rilievo")
+            }
+            Hint("Riconosce i cambi di colore e i salti netti di luminosità e non li legge come ombre. Spegnilo solo su " +
+                "oggetti di un colore solo, se vedi sparire rilievo vero (legno, tessuto, venature).")
+            Text("Riduzione del rumore", Modifier.padding(top = 8.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("Spenta", "Automatica", "Sempre").forEachIndexed { i, label ->
+                    FilterChip(vm.shadeDenoise == i, { vm.updateShadeDenoise(i) }, { Text(label) },
+                        enabled = vm.refineSurface && vm.sculptSurface && vm.photoDetail > 0f)
+                }
+            }
+            Hint("Per foto in poca luce: il rumore del sensore non diventa rilievo «sabbioso». Automatica = solo se la " +
+                "foto principale è stata scattata da ISO 1600 in su (più forte da 3200). Sempre = anche con buona luce, " +
+                "a costo di un dettaglio un po' più morbido.")
             Text("Somiglianza: lineamenti accentuati " + if (vm.likenessExaggerate <= 0f) "spento" else "${(vm.likenessExaggerate * 100).toInt()}%",
                 Modifier.padding(top = 8.dp))
             Slider(vm.likenessExaggerate, { vm.updateLikenessExaggerate(((it * 20).toInt() / 20f)) }, valueRange = 0f..0.6f)
             Hint("Per «Somiglianza: busto» e «mini figura». Accentua ciò che distingue il viso dal viso medio (naso, mento, " +
                 "zigomi) senza cambiare la grandezza della testa: un 20–30% rende la statuina più riconoscibile, oltre " +
                 "diventa caricatura. 0 = come la foto.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.likenessFaceDetail, { vm.updateLikenessFaceDetail(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Somiglianza: dettaglio del viso dai 468 punti")
+            }
+            Hint("Naso, zigomi e bocca presi dai punti del viso oltre le forme medie della testa. Si applica solo se " +
+                "avvicina davvero il viso alla foto. Spento = testa più liscia e generica.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.reportShot, { vm.updateReportShot(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Dati dello scatto nel rapporto")
+            }
+            Hint("ISO, tempo, diaframma, flash e formato di ogni foto nel «Copia rapporto»: servono a capire se un " +
+                "risultato scarso dipende dalla foto o dal calcolo. Non contengono posizione né data.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.livePreview, { vm.updateLivePreview(it) })
                 Spacer(Modifier.width(10.dp))

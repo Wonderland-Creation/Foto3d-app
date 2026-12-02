@@ -41,9 +41,10 @@ object Likeness {
 
     /**
      * exaggerate 0..0,6: lineamenti accentuati rispetto al viso medio (stile caricatura leggera; 0 = come la foto).
+     * faceDetail: i 468 punti del viso tirano il davanti della testa oltre le 37 forme (spento = solo le forme).
      */
     fun build(ph: Photo, face: FloatArray, tpl: HeadFit.Template, style: Style, heightMm: Float, n: Int = 257,
-              exaggerate: Float = 0f, progress: (String, Float) -> Unit = { _, _ -> }): Result {
+              exaggerate: Float = 0f, faceDetail: Boolean = true, progress: (String, Float) -> Unit = { _, _ -> }): Result {
         val notes = ArrayList<String>(); val stats = LinkedHashMap<String, Any>()
         val L = face.size / 3
         require(L >= 468) { "servono i punti del viso (468)" }
@@ -72,7 +73,7 @@ object Likeness {
         stats["errore_punti"] = fit1.err
         if (fit1.err > 0.08f) notes.add("Il viso è molto girato o coperto: la testa somiglia meno (errore ${(fit1.err * 100).toInt()}%).")
         // dettaglio del viso oltre le 37 forme: i 468 punti tirano il davanti della testa (naso, zigomi, bocca veri)
-        val fit2 = runCatching { HeadFit.detail(tpl, fit1, target) }.getOrNull()
+        val fit2 = if (!faceDetail) null else runCatching { HeadFit.detail(tpl, fit1, target) }.getOrNull()
         if (fit2 != null) {
             stats["viso_punti_agganciati"] = fit2.densePoints
             stats["viso_distanza_dopo"] = fit2.denseErr

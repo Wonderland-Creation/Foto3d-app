@@ -68,7 +68,9 @@ class SculptTest {
      * colore stampate sopra (albedo 55% e cromaticità diversa), che non sono rilievo. Ritorna (correlazione col
      * rilievo vero, ampiezza ricostruita / vera, rilievo medio inventato se a = 0).
      */
-    private fun shadeCase(a: Float, f: Int, stripes: Boolean, strength: Float = 1f): Triple<Double, Double, Double> {
+    private fun shadeCase(a: Float, f: Int, stripes: Boolean, strength: Float = 1f, noise: Float = 0f,
+                          exclude: Boolean = true, denoise: Int = 0): Triple<Double, Double, Double> {
+        val rnd = java.util.Random(7)
         val n = 81; val R = 30f; val c = 40f
         fun bump(x: Float, y: Float, z: Float): Float { val r = sqrt(x * x + y * y + z * z); return a * sin(f * acos(z / r)) * sin(f * atan2(y, x)) }
         val grid = FloatArray(n * n * n) { q -> val i = q % n; val j = (q / n) % n; val k = q / (n * n); R - sqrt((i - c) * (i - c) + (j - c) * (j - c) + (k - c) * (k - c)) }
@@ -89,10 +91,10 @@ class SculptTest {
             val gl = sqrt(gx * gx + gy * gy + gz * gz); gx /= -gl; gy /= -gl; gz /= -gl
             var alb = 1f
             if (stripes && (floor(z / 4f).toInt() and 1) == 0) { alb = 0.55f; chroma[v * 2] = 0.5f; chroma[v * 2 + 1] = 0.25f }
-            lum[v] = (alb * (0.45f + 0.4f * (l0[0] * gx + l0[1] * gy + l0[2] * gz) / ll)).coerceIn(0f, 1f)
+            lum[v] = (alb * (0.45f + 0.4f * (l0[0] * gx + l0[1] * gy + l0[2] * gz) / ll) * (1f + noise * rnd.nextGaussian().toFloat())).coerceIn(0.03f, 1f)
             vis[v] = if (x > 0.2f * R) 1f else 0f
         }
-        val rep = Sculpt.shadeDetail(m, nor, Sculpt.adjacency(m), BooleanArray(m.vCount), lum, vis, strength, chroma = chroma)
+        val rep = Sculpt.shadeDetail(m, nor, Sculpt.adjacency(m), BooleanArray(m.vCount), lum, vis, strength, chroma = chroma, exclude = exclude, denoise = denoise)
         assertTrue(rep.note, rep.used)
         closed(m)
         var sxy = 0.0; var sxx = 0.0; var syy = 0.0; var k = 0
@@ -130,5 +132,24 @@ class SculptTest {
         val (_, a1, _) = shadeCase(0.8f, 10, false, 0.5f)
         val (_, a2, _) = shadeCase(0.8f, 10, false, 1.5f)
         assertTrue("forza 0,5 → $a1, forza 1,5 → $a2", a2 > a1 * 1.8)
+    }
+
+    @Test
+    fun excludeSwitchControlsStripes() {
+        // spento, le strisce tornano a sembrare rilievo: l'interruttore fa davvero qualcosa
+        val (_, _, on) = shadeCase(0f, 6, true)
+        val (_, _, off) = shadeCase(0f, 6, true, exclude = false)
+        assertTrue("strisce: con esclusione $on, senza $off", off > on * 2)
+    }
+
+    @Test
+    fun denoiseRemovesSensorNoise() {
+        // rumore del 6% (foto a ISO alto) su una sfera liscia: senza riduzione inventa rilievo «sabbioso»
+        val (_, _, raw) = shadeCase(0f, 6, false, noise = 0.06f)
+        val (_, _, clean) = shadeCase(0f, 6, false, noise = 0.06f, denoise = 2)
+        assertTrue("rilievo inventato dal rumore: senza riduzione $raw, con $clean", clean < raw * 0.6)
+        // e il rilievo vero sopravvive
+        val (corr, amp, _) = shadeCase(0.8f, 6, false, noise = 0.06f, denoise = 2)
+        assertTrue("rilievo vero con riduzione: correlazione $corr, ampiezza $amp", corr > 0.6 && amp > 0.3)
     }
 }

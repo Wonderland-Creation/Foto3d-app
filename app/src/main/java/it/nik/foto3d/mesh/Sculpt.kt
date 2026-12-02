@@ -201,6 +201,10 @@ object Sculpt {
      * il vertice è visto bene da quella foto (0..1), chroma = due componenti di colore per vertice (Cb, Cr) o null.
      * strength: 1 = rilievo nella misura che le ombre indicano, sotto 1 più leggero, sopra 1 accentuato.
      * maxDisp = rilievo massimo in celle (limite morbido): il dettaglio aggiunge rilievo, non cambia la forma.
+     * exclude = riconosce i cambi di colore e i salti netti di luminosità (disegni, scritte) e non li fa diventare
+     * rilievo; spento, ogni variazione di luminosità è letta come ombra (utile su oggetti di un colore solo).
+     * denoise = passate di riduzione del rumore sulla luminosità (foto in poca luce, ISO alto): media fra vicini che
+     * non attraversa i salti netti, quindi i bordi veri restano. 0 = spento.
      *
      * Rispetto alla prima versione:
      *  - modello moltiplicativo I = albedo · luce(n): l'albedo (colore del materiale) si stima con una media che non
@@ -212,11 +216,12 @@ object Sculpt {
      */
     fun shadeDetail(m: Mesh, nor: FloatArray, adj: Adjacency, fixed: BooleanArray,
                     lum: FloatArray, vis: FloatArray, strength: Float, maxDisp: Float = 2.5f,
-                    chroma: FloatArray? = null): ShadeReport {
+                    chroma: FloatArray? = null, exclude: Boolean = true, denoise: Int = 0): ShadeReport {
         val nv = m.vCount
         val use = BooleanArray(nv) { vis[it] > 0.25f && !fixed[it] && lum[it].isFinite() && lum[it] > 0.02f }
         val cnt = use.count { it }
         if (cnt < 500) return ShadeReport(false, cnt, 0f, "poche parti visibili nella foto")
+        @Suppress("NAME_SHADOWING") val lum = if (denoise > 0) denoiseLum(lum, use, adj, denoise) else lum
 
         // pesi fra vicini: bassi dove cambia il colore (chroma) o dove la luminosità salta di netto (bordo di un disegno)
         val logI = FloatArray(nv) { if (use[it]) ln(lum[it]) else 0f }
@@ -230,6 +235,7 @@ object Sculpt {
                 val u = adj.vNb[q]
                 if (!use[u]) continue
                 var w = 1f
+                if (!exclude) { wNb[q] = w; continue }
                 if (chroma != null) {
                     val dc = hypot(chroma[v * 2] - chroma[u * 2], chroma[v * 2 + 1] - chroma[u * 2 + 1]) / CHROMA_SIGMA
                     w *= exp(-dc * dc)
@@ -329,6 +335,31 @@ object Sculpt {
             rel += abs(dd)
         }
         return ShadeReport(true, cnt, lLen, "", (rel / cnt).toFloat(), edgeVerts)
+    }
+
+    /**
+     * Riduzione del rumore della luminosità sulla mesh: ogni punto prende la media pesata dei vicini, con peso basso
+     * dove la luminosità salta di netto (bordi veri, disegni). Il rumore del sensore è fine e casuale e si spegne in
+     * poche passate; le ombre della forma sono lente e restano.
+     */
+    internal fun denoiseLum(lum: FloatArray, use: BooleanArray, adj: Adjacency, passes: Int): FloatArray {
+        var a = FloatArray(lum.size) { if (use[it]) ln(lum[it]) else 0f }
+        var b = a.copyOf()
+        repeat(passes) {
+            for (v in lum.indices) {
+                if (!use[v]) { b[v] = a[v]; continue }
+                var s = a[v].toDouble(); var w = 1.0
+                for (q in adj.vStart[v] until adj.vStart[v + 1]) {
+                    val u = adj.vNb[q]; if (!use[u]) continue
+                    val d = (a[u] - a[v]) / DENOISE_SIGMA
+                    val wu = exp(-(d * d).toDouble())
+                    s += wu * a[u]; w += wu
+                }
+                b[v] = (s / w).toFloat()
+            }
+            val t = a; a = b; b = t
+        }
+        return FloatArray(lum.size) { if (use[it]) exp(a[it]) else lum[it] }
     }
 
     /**
@@ -433,6 +464,7 @@ object Sculpt {
 
     // tarature dello shape-from-shading (provate sulla sfera con bozzi e strisce di colore di SculptTest)
     private const val CHROMA_SIGMA = 0.05f      // differenza di colore oltre la quale due vicini sono «altro materiale»
+    private const val DENOISE_SIGMA = 0.08f     // differenza di luminosità (log) oltre cui un vicino non entra nella media
     private const val LOG_JUMP_SIGMA = 0.12f    // salto di luminosità fra vicini (log) che è bordo di disegno, non ombra
     // filtri di Poisson schermati: μ = (2π/λ)², λ = lunghezza d'onda (in archi) oltre la quale si considera «lento».
     private const val ALBEDO_MU = 1e-4f         // albedo quasi costante dentro ogni zona dello stesso colore (λ ≈ 600)

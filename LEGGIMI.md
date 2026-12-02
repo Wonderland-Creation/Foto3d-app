@@ -206,6 +206,20 @@ Dopo la rifinitura sulla superficie vera (`mesh/Sculpt.kt`):
 - Prova sintetica (sfera con bozzi, `SculptTest`): ampiezza ricostruita dall'11% al 57% del rilievo vero, correlazione da
   0,69 a 0,77; con strisce di colore sopra, rilievo inventato da 0,105 a 0,017 celle e rilievo vero ritrovato (correlazione
   da 0,03 a 0,73). Sono prove sul server: dicono se una modifica peggiora, non la fedeltà su una foto vera.
+
+### Tutto si accende e spegne da Opzioni
+| Opzione | Predefinito | A cosa serve |
+|---|---|---|
+| Scalpello: spigoli vivi | acceso | spigoli e angoli netti dopo la rifinitura |
+| Dettaglio dalla foto | 60% | rilievo fine dalle ombre (0 = spento) |
+| Disegni e scritte non diventano rilievo | acceso | spegnere solo su oggetti di un colore se sparisce rilievo vero |
+| Riduzione del rumore | automatica | foto in poca luce: da ISO 1600 (più forte da 3200); «Sempre» anche con buona luce |
+| Somiglianza: dettaglio del viso dai 468 punti | acceso | naso, zigomi, bocca veri oltre le forme medie |
+| Somiglianza: lineamenti accentuati | spento | 20–30% più riconoscibile, oltre caricatura |
+| Anteprima dal vivo della forma | acceso | nuvola di punti durante il calcolo |
+| Dati dello scatto nel rapporto | acceso | ISO, tempo, diaframma, flash, formato di ogni foto (niente posizione né data) |
+
+Ogni scelta finisce nel rapporto di prova (`opzioni`), così un risultato si può sempre ricondurre alle opzioni usate.
 Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
 
 ## Correzioni di dicembre 2026
