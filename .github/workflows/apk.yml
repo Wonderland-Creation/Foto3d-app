@@ -520,12 +520,31 @@ jobs:
       - name: Prepara il progetto
         run: |
           if [ -f Foto3D-Android.zip ]; then unzip -q -o Foto3D-Android.zip && echo "P=$PWD/Foto3D-Android" >> "$GITHUB_ENV"; else echo "P=$PWD" >> "$GITHUB_ENV"; fi
+      - name: Ricrea la chiave di firma dai secret
+        env:
+          KEYSTORE_BASE64: ${{ secrets.KEYSTORE_BASE64 }}
+        run: |
+          if [ -z "$KEYSTORE_BASE64" ]; then
+            echo "::error title=Chiave di firma mancante::Crea i secret KEYSTORE_BASE64, KEYSTORE_PASSWORD, KEY_ALIAS e KEY_PASSWORD in Settings > Secrets and variables > Actions, poi rilancia."
+            exit 1
+          fi
+          printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/foto3d-release.jks"
+          echo "FOTO3D_KEYSTORE=$RUNNER_TEMP/foto3d-release.jks" >> "$GITHUB_ENV"
       - name: Compila l'APK (versione release, calcoli più veloci)
+        env:
+          FOTO3D_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
+          FOTO3D_KEY_ALIAS: ${{ secrets.KEY_ALIAS }}
+          FOTO3D_KEY_PASSWORD: ${{ secrets.KEY_PASSWORD }}
         run: |
           cd "$P"
           chmod +x gradlew
           { ./gradlew --no-daemon assembleRelease -PversionCode="$GITHUB_RUN_NUMBER" -PmodelUrl="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG" -PimageModelUrl="https://github.com/$GITHUB_REPOSITORY/releases/download/$TAG_IMG" ; } 2>&1 | tee -a log.txt || { echo "::error title=Compilazione app::$(grep -E '^e: |error:|FAILED|What went wrong' -A3 log.txt | head -n 30 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
           cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Foto3D.apk"
+          # non pubblica mai un APK firmato con la chiave di debug
+          # (apksigner, non keytool: con minSdk 29 l'APK ha solo la firma v2/v3, che keytool non legge)
+          APKSIGNER="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)/apksigner"
+          "$APKSIGNER" verify --print-certs "$GITHUB_WORKSPACE/Foto3D.apk" | tee firma.txt
+          grep -q "CN=Wonderland-Creation" firma.txt || { echo "::error title=Firma sbagliata::l'APK non è firmato con la chiave di Foto3D"; exit 1; }
       - name: Mette l'APK nella pagina Releases
         env: { GH_TOKEN: "${{ github.token }}" }
         run: gh release upload "$TAG" Foto3D.apk --clobber --repo "$GITHUB_REPOSITORY"
