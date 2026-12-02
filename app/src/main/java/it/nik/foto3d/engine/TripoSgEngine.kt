@@ -9,6 +9,7 @@ import java.io.File
 import java.nio.FloatBuffer
 import java.util.BitSet
 import java.util.Random
+import it.nik.foto3d.mesh.FloatList
 import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
@@ -181,6 +182,7 @@ class TripoSgEngine private constructor(ctx: Context) {
      */
     fun sample(cond: Cond, tokens: Int, steps: Int, seed: Long, tier: Tier, cfgFrac: Float = 1f,
                startStep: Int = 0, start: FloatArray? = null, checkpoint: ((Int, FloatArray) -> Unit)? = null,
+               preview: ((Int, FloatArray) -> Unit)? = null, previewEvery: Int = 8,
                progress: (Int, Int) -> Unit): FloatArray {
         val c = channels
         val rnd = Random(seed)
@@ -210,6 +212,7 @@ class TripoSgEngine private constructor(ctx: Context) {
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(FloatArray(half)), cond.shape).use { tu ->
                     OnnxTensor.createTensor(env, FloatBuffer.wrap(cond2), shape2).use { tc2 ->
                         val n = x.size
+                        val ve = FloatArray(n)  // velocità usata al passo (con la guida già applicata)
                         for (i in from until steps) {
                             val t = sig[i] * 1000f
                             val dt = stepSign * (sig[i] - sig[i + 1])
@@ -217,17 +220,23 @@ class TripoSgEngine private constructor(ctx: Context) {
                                 if (batch2) {
                                     val xx = FloatArray(n * 2); System.arraycopy(x, 0, xx, 0, n); System.arraycopy(x, 0, xx, n, n)
                                     val v = runT(xx, shapeX2, floatArrayOf(t, t), tc2)
-                                    for (k in 0 until n) x[k] += dt * (v[k] + g * (v[n + k] - v[k]))
+                                    for (k in 0 until n) ve[k] = v[k] + g * (v[n + k] - v[k])
                                 } else {
                                     val vc = runT(x, shapeX, floatArrayOf(t), tc)
                                     val vu = runT(x, shapeX, floatArrayOf(t), tu)
-                                    for (k in 0 until n) x[k] += dt * (vu[k] + g * (vc[k] - vu[k]))
+                                    for (k in 0 until n) ve[k] = vu[k] + g * (vc[k] - vu[k])
                                 }
                             } else {
                                 val v = runT(x, shapeX, floatArrayOf(t), tc)
-                                for (k in 0 until n) x[k] += dt * v[k]
+                                System.arraycopy(v, 0, ve, 0, n)
                             }
+                            for (k in 0 until n) x[k] += dt * ve[k]
                             checkpoint?.invoke(i + 1, x)
+                            // anteprima: dove arriverebbe la forma proseguendo dritti fino alla fine (stima del pulito)
+                            if (preview != null && i + 1 < steps && (i + 1) % previewEvery.coerceAtLeast(1) == 0) {
+                                val rest = stepSign * sig[i + 1]
+                                preview(i + 1, FloatArray(n) { x[it] + rest * ve[it] })
+                            }
                             progress(i + 1, steps)
                         }
                     }
@@ -383,7 +392,46 @@ class TripoSgEngine private constructor(ctx: Context) {
         return g
     }
 
+    /**
+     * Anteprima leggera: superficie stimata di un latente su una griglia rada (res³, solo il segno), come nuvola di
+     * punti in coordinate dell'app. Al massimo maxPts punti.
+     */
+    fun previewPoints(latent: FloatArray, res: Int = 33, maxPts: Int = 5000): FloatArray {
+        val b = bounds
+        val step = 2f * b / (res - 1)
+        val pts = FloatArray(res * res * res * 3)
+        var q = 0
+        for (k in 0 until res) for (j in 0 until res) for (i in 0 until res) {
+            pts[q++] = -b + i * step; pts[q++] = -b + j * step; pts[q++] = -b + k * step
+        }
+        val v = Query(memory(latent)).use { it.values(pts) }
+        fun id(i: Int, j: Int, k: Int) = i + res * (j + res * k)
+        val out = FloatList(4096)
+        for (k in 0 until res) for (j in 0 until res) for (i in 0 until res) {
+            val a = v[id(i, j, k)]
+            if (a <= 0f) continue
+            // punto di superficie: dentro con almeno un vicino fuori, spostato verso il confine
+            for ((di, dj, dk) in NB) {
+                val ii = i + di; val jj = j + dj; val kk = k + dk
+                if (ii !in 0 until res || jj !in 0 until res || kk !in 0 until res) continue
+                val c = v[id(ii, jj, kk)]
+                if (c > 0f) continue
+                val t = a / (a - c)
+                out.add(-b + (i + t * di) * step); out.add(-b + (j + t * dj) * step); out.add(-b + (k + t * dk) * step)
+            }
+        }
+        val all = out.toArray()
+        val cnt = all.size / 3
+        if (cnt <= maxPts) return all
+        val r = Random(7)
+        val o = FloatArray(maxPts * 3)
+        for (p in 0 until maxPts) { val s2 = r.nextInt(cnt); System.arraycopy(all, s2 * 3, o, p * 3, 3) }
+        return o
+    }
+
     companion object {
+        private val NB = listOf(Triple(1, 0, 0), Triple(-1, 0, 0), Triple(0, 1, 0), Triple(0, -1, 0), Triple(0, 0, 1), Triple(0, 0, -1))
+
         /** "cpu" o "xnnpack" (Opzioni → Velocità). */
         @Volatile var accel: String = "cpu"
 

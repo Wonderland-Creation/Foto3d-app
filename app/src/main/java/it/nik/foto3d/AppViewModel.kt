@@ -990,6 +990,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var refineSurface by mutableStateOf(prefs.getBoolean("refine", true))
         private set
     fun updateRefine(on: Boolean) { refineSurface = on; prefs.edit().putBoolean("refine", on).apply() }
+    /** «Scalpello»: normali vere dal modello e spigoli vivi dopo la rifinitura (al posto della levigatura finale). */
+    var sculptSurface by mutableStateOf(prefs.getBoolean("sculpt", true))
+        private set
+    fun updateSculpt(on: Boolean) { sculptSurface = on; prefs.edit().putBoolean("sculpt", on).apply() }
+    /** Dettaglio dalla foto: rilievo fine ripreso dalle ombre della foto principale. 0 = spento. */
+    var photoDetail by mutableStateOf(prefs.getFloat("photo_detail", 0.6f))
+        private set
+    fun updatePhotoDetail(v: Float) { photoDetail = v; prefs.edit().putFloat("photo_detail", v).apply() }
+    /** Anteprima della forma mentre il motore lavora (nuvola di punti). */
+    var livePreview by mutableStateOf(prefs.getBoolean("live_preview", true))
+        private set
+    fun updateLivePreview(on: Boolean) { livePreview = on; prefs.edit().putBoolean("live_preview", on).apply() }
+    /** Punti della superficie stimata durante il calcolo (coordinate dell'app, piatte), per lavoro. */
+    val previewPoints = mutableStateMapOf<String, FloatArray>()
 
     fun checkMac() {
         if (macUrl.isBlank()) { macEngines = null; macMessage = "Indirizzo del Mac non impostato"; return }
@@ -2019,7 +2033,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 TripoEngine.saveFloats(ckBin, x)
                                 val t = File(dir, "sg_passi.json.tmp"); t.writeText(JSONObject(meta.toString()).put("done", done).toString()); t.renameTo(ckJson)
                             }
-                        }) { i, tot ->
+                        },
+                        // anteprima dal vivo: solo se c'è memoria libera in abbondanza (il decoder si carica a parte)
+                        preview = if (livePreview) { _, x0 ->
+                            runCatching {
+                                if (availMb() > 1500) {
+                                    val pts = sg.previewPoints(x0)
+                                    viewModelScope.launch(Dispatchers.Main) { previewPoints[id] = pts }
+                                }
+                            }
+                        } else null) { i, tot ->
                         Stop.check()
                         if (i == startStep + 1 || i == tot || i % 5 == 0) mlog.mark("passo $i di $tot")
                         // rallentatore: memoria agli sgoccioli o telefono troppo caldo → pausa fra un passo e l'altro
@@ -2037,6 +2060,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     } finally { sgLoadingMark.delete() }
                     mlog.mark("forma finita")
+                    withContext(Dispatchers.Main) { previewPoints.remove(id) }
                     TripoEngine.saveFloats(File(dir, "latent.bin"), lat)
                     File(dir, "latent.json").writeText(JSONObject(meta.toString()).toString())
                     ckBin.delete(); ckJson.delete()
@@ -2372,6 +2396,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 (if (photoColors) pc?.let { runCatching { it.apply(pts, b) }.getOrNull() } else null) ?: b
             },
             densityFn = if (refineSurface) densFn else null,
+            sculpt = refineSurface && sculptSurface,
+            shadeFn = if (photoDetail > 0f && pc != null) { w -> runCatching { pc.shading(w) }.getOrNull() } else null,
+            shadeStrength = photoDetail * 1.5f,
             progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
         )
         val dir = store.dir(id)
@@ -2390,7 +2417,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .put("facce", res.mesh.tCount).put("misure_mm", JSONArray(res.dimsMm.map { it.toDouble() }))
                 .put("note", JSONArray(warn)).put("versione_app", BuildConfig.VERSION_NAME)
                 .put("opzioni", JSONObject().put("profondita", guideDepth).put("forza", guideStrength.toDouble()).put("viso", guideFace)
-                    .put("preelaborazione", enhanceInput).put("mani", guideHands).put("mani_ricostruite", guideHandParts).put("testa_dai_punti", guideHead).put("retro_libreria", guideLib).put("acceleratore", accel))
+                    .put("preelaborazione", enhanceInput).put("mani", guideHands).put("mani_ricostruite", guideHandParts).put("testa_dai_punti", guideHead).put("retro_libreria", guideLib).put("acceleratore", accel)
+                    .put("scalpello", refineSurface && sculptSurface).put("dettaglio_foto", photoDetail.toDouble()))
             File(dir, "rapporto.json").writeText(report.toString(2))
         }
         withContext(Dispatchers.Main) {
@@ -2672,6 +2700,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     },
                     progress = { s, f -> prog(id, f) },
                     densityFn = if (refineSurface) bodyDens else null,
+                    sculpt = refineSurface && sculptSurface,
+                    shadeFn = if (photoDetail > 0f && pcol != null) { w -> runCatching { pcol.shading(w) }.getOrNull() } else null,
+                    shadeStrength = photoDetail * 1.5f,
                 )
                 val all = arrayListOf(res.mesh)
                 peg?.let { pm -> all.add(Mesh(res.toPrint(pm.pos), pm.idx, pm.col)) }

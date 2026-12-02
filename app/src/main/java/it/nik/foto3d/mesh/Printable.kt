@@ -104,6 +104,11 @@ object Printable {
         field: FloatArray, n: Int, thr: Float, radius: Float, p: PrintParams,
         colorFn: ((FloatArray) -> FloatArray)?, progress: (String, Float) -> Unit,
         densityFn: ((FloatArray) -> FloatArray)? = null,
+        /** «Scalpello»: normali vere dal campo + spigoli vivi (serve densityFn). */
+        sculpt: Boolean = false,
+        /** Dettaglio dalla foto: dai punti (coordinate modello) luminosità 0..1 e visibilità 0..1 per punto, o null. */
+        shadeFn: ((FloatArray) -> Pair<FloatArray, FloatArray>?)? = null,
+        shadeStrength: Float = 0.6f,
     ): PrintResult {
         val warnings = ArrayList<String>()
         val g = FloatArray(field.size) { field[it] - thr }
@@ -160,11 +165,14 @@ object Printable {
         if (densityFn != null) {
             // levigatura leggera per togliere la scalettatura della griglia, poi ogni vertice torna sulla
             // superficie VERA chiedendo al modello la densità lungo la normale: dettagli più fini della griglia
-            taubin(mesh, 3, fixed, p.up.axis)
+            taubin(mesh, if (sculpt) 2 else 3, fixed, p.up.axis)
             progress("Rifinitura sulla superficie vera…", 0.66f)
             runCatching { refine(mesh, fixed, n, thr, radius, densityFn, p, baseLevel) }
                 .onFailure { warnings.add("Rifinitura saltata: ${it.message}") }
-            taubin(mesh, 1, fixed, p.up.axis)
+            // con lo scalpello niente levigatura finale: cancellerebbe proprio gli spigoli e i dettagli appena ripresi
+            if (sculpt) runCatching { sculptPass(mesh, fixed, n, thr, radius, densityFn, shadeFn, shadeStrength, p, baseLevel, warnings, progress) }
+                .onFailure { warnings.add("Scalpello saltato: ${it.message}"); taubin(mesh, 1, fixed, p.up.axis) }
+            else taubin(mesh, 1, fixed, p.up.axis)
         } else taubin(mesh, 6, fixed, p.up.axis)
 
         // 7. colori (coordinate modello)
@@ -359,6 +367,40 @@ object Printable {
                 }
             }
             v0 = v1
+        }
+    }
+
+    // ------------------------------------------------ scalpello (spigoli vivi + dettaglio dalla foto)
+    private fun sculptPass(m: Mesh, fixed: BooleanArray, n: Int, thr: Float, radius: Float, densityFn: (FloatArray) -> FloatArray,
+                           shadeFn: ((FloatArray) -> Pair<FloatArray, FloatArray>?)?, strength: Float,
+                           p: PrintParams, baseLevel: Float, warnings: MutableList<String>, progress: (String, Float) -> Unit) {
+        val cell = 2f * radius / (n - 1)
+        val toW: (Float) -> Float = { c -> -radius + cell * c }
+        progress("Scalpello: normali vere dal modello…", 0.67f)
+        val gm = FloatArray(m.vCount)
+        val nor = Sculpt.fieldNormals(m, toW, cell, densityFn, gm) { progress("Scalpello: normali vere dal modello…", 0.67f + 0.04f * it) }
+        val adj = Sculpt.adjacency(m)
+        progress("Scalpello: spigoli vivi…", 0.71f)
+        val feat = Sculpt.sharpen(m, nor, adj, fixed, check = { pts -> val d = densityFn(pts); for (i in d.indices) d[i] -= thr; d }, toWorld = toW, cell = cell, gradMag = gm)
+        if (feat > 0) warnings.add("Scalpello: ripresi spigoli e angoli vivi ($feat punti).")
+        if (shadeFn != null && strength > 0f) {
+            progress("Scalpello: dettaglio dalla foto…", 0.73f)
+            val world = FloatArray(m.pos.size) { toW(m.pos[it]) }
+            val lv = shadeFn(world)
+            if (lv == null) warnings.add("Dettaglio dalla foto saltato: foto non allineata al modello.")
+            else {
+                val rep = Sculpt.shadeDetail(m, nor, adj, fixed, lv.first, lv.second, strength)
+                warnings.add(if (rep.used) "Dettaglio dalla foto: rilievo fine ripreso dalle ombre su ${rep.vertices} punti."
+                             else "Dettaglio dalla foto saltato: ${rep.note}.")
+            }
+        }
+        // la base resta piana: nessun vertice sotto il piano di taglio
+        if (!baseLevel.isNaN()) {
+            val a = p.up.axis
+            for (v in 0 until m.vCount) {
+                if (p.up.sign > 0 && m.pos[v * 3 + a] < baseLevel) m.pos[v * 3 + a] = baseLevel
+                if (p.up.sign < 0 && m.pos[v * 3 + a] > baseLevel) m.pos[v * 3 + a] = baseLevel
+            }
         }
     }
 

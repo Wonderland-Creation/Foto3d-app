@@ -454,6 +454,11 @@ private fun DetailScreen(vm: AppViewModel, id: String) {
                     Spacer(Modifier.height(12.dp))
                     if (p > 0f) LinearProgressIndicator({ p }, Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
                     if (j.isPhone) RunInfo(vm, j, p)
+                    vm.previewPoints[id]?.let { pts ->
+                        Spacer(Modifier.height(8.dp))
+                        PreviewCloud(pts)
+                        Hint("Anteprima vera della forma che sta emergendo (stima a metà calcolo, griglia rada).")
+                    }
                     Hint(if (j.isPhone) "Puoi uscire dall'app o spegnere lo schermo: il calcolo continua e l'avanzamento è nella notifica. " +
                             "Non chiuderla dalle app recenti."
                          else "Puoi chiudere l'app: il Mac continua e il risultato lo ritrovi nello Storico.")
@@ -1083,6 +1088,27 @@ private fun SettingsScreen(vm: AppViewModel) {
             }
             Hint("Dopo la griglia, ogni punto della superficie viene riportato dove il modello la vede davvero: " +
                 "dettagli più netti e niente «scalini», al costo di qualche secondo in più. Vale anche per «Rielabora».")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.sculptSurface, { vm.updateSculpt(it) }, enabled = vm.refineSurface)
+                Spacer(Modifier.width(10.dp))
+                Text("Scalpello: spigoli vivi")
+            }
+            Hint("Dopo la rifinitura chiede al modello le normali vere e porta ogni punto dove i piani della superficie si " +
+                "incontrano (come il Dual Contouring): spigoli, angoli e bordi tornano netti invece che arrotondati, " +
+                "e non si fa più la levigatura finale che li cancellava. Serve «Rifinitura sulla superficie vera».")
+            Text("Dettaglio dalla foto: " + if (vm.photoDetail <= 0f) "spento" else "${(vm.photoDetail * 100).toInt()}%",
+                Modifier.padding(top = 8.dp))
+            Slider(vm.photoDetail, { vm.updatePhotoDetail(((it * 20).toInt() / 20f)) }, valueRange = 0f..1f, enabled = vm.refineSurface && vm.sculptSurface)
+            Hint("Scolpisce il rilievo fine (pieghe, incisioni, lineamenti) dalle ombre della foto principale, solo dove la " +
+                "foto vede il pezzo. Funziona meglio con luce laterale morbida; su oggetti con disegni o scritte stampati " +
+                "abbassalo, perché i cambi di colore possono sembrare rilievo. 0 = spento.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.livePreview, { vm.updateLivePreview(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Anteprima dal vivo della forma")
+            }
+            Hint("Ogni 8 passi mostra la forma che sta emergendo. Costa qualche secondo per anteprima e si salta da sola " +
+                "se la memoria libera è poca.")
             var bgOk by remember { mutableStateOf(vm.backgroundAllowed) }
             val bgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
                 bgOk = vm.backgroundAllowed
