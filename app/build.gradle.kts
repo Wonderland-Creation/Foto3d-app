@@ -7,6 +7,8 @@ plugins {
 }
 
 android {
+    // test falliti: messaggio completo nel registro (i numeri misurati finiscono nell'avviso della verifica)
+    testOptions { unitTests.all { it.testLogging { exceptionFormat = org.gradle.api.tasks.testing.logging.TestExceptionFormat.FULL } } }
     namespace = "it.nik.foto3d"
     compileSdk = 35
 

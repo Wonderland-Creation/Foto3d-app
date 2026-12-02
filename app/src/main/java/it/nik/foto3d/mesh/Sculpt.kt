@@ -345,13 +345,21 @@ object Sculpt {
     internal fun denoiseLum(lum: FloatArray, use: BooleanArray, adj: Adjacency, passes: Int): FloatArray {
         var a = FloatArray(lum.size) { if (use[it]) ln(lum[it]) else 0f }
         var b = a.copyOf()
+        // soglia adattata al rumore della foto: differenza tipica fra vicini (mediana), così un rumore forte si media
+        // davvero e i salti netti (bordi, disegni: molto più grandi del rumore) restano fuori dalla media
+        val diffs = ArrayList<Float>()
+        for (v in lum.indices) if (use[v]) for (q in adj.vStart[v] until adj.vStart[v + 1]) {
+            val u = adj.vNb[q]; if (u > v && use[u]) diffs.add(abs(a[u] - a[v]))
+        }
+        val med = if (diffs.isEmpty()) 0f else { diffs.sort(); diffs[diffs.size / 2] }
+        val sigma = max(DENOISE_SIGMA, 2.5f * med)
         repeat(passes) {
             for (v in lum.indices) {
                 if (!use[v]) { b[v] = a[v]; continue }
                 var s = a[v].toDouble(); var w = 1.0
                 for (q in adj.vStart[v] until adj.vStart[v + 1]) {
                     val u = adj.vNb[q]; if (!use[u]) continue
-                    val d = (a[u] - a[v]) / DENOISE_SIGMA
+                    val d = (a[u] - a[v]) / sigma
                     val wu = exp(-(d * d).toDouble())
                     s += wu * a[u]; w += wu
                 }
@@ -464,7 +472,7 @@ object Sculpt {
 
     // tarature dello shape-from-shading (provate sulla sfera con bozzi e strisce di colore di SculptTest)
     private const val CHROMA_SIGMA = 0.05f      // differenza di colore oltre la quale due vicini sono «altro materiale»
-    private const val DENOISE_SIGMA = 0.08f     // differenza di luminosità (log) oltre cui un vicino non entra nella media
+    private const val DENOISE_SIGMA = 0.08f     // soglia minima (log) oltre cui un vicino quasi non entra nella media
     private const val LOG_JUMP_SIGMA = 0.12f    // salto di luminosità fra vicini (log) che è bordo di disegno, non ombra
     // filtri di Poisson schermati: μ = (2π/λ)², λ = lunghezza d'onda (in archi) oltre la quale si considera «lento».
     private const val ALBEDO_MU = 1e-4f         // albedo quasi costante dentro ogni zona dello stesso colore (λ ≈ 600)
