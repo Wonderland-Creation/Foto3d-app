@@ -200,6 +200,47 @@ object HeadFit {
         return Fit(V, f0.tri, w, t.names, err, height, f0.mirrored, pose, lastDense, lastPairs)
     }
 
+    /**
+     * Dettaglio del viso oltre le 37 forme ([FaceWarp]): i ~468 punti del viso tirano il davanti della testa già
+     * adattata, con una deformazione liscia. Davanti = −Y (testa vista dalla foto, come in [Likeness]). Si tiene solo
+     * se avvicina i punti e non peggiora i 21 punti sicuri. strength 0..1.
+     */
+    fun detail(t: Template, f: Fit, target: Map<Int, FloatArray>, strength: Float = 1f): Fit? {
+        val n = f.v.size / 3
+        val dense = target.entries.filter { it.key < 468 }.map { it.value }
+        if (dense.size < 200) return null
+        var x0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var z0 = Float.MAX_VALUE; var z1 = -Float.MAX_VALUE
+        for (v in t.lmV) { x0 = min(x0, f.v[v * 3]); x1 = max(x1, f.v[v * 3]); z0 = min(z0, f.v[v * 3 + 2]); z1 = max(z1, f.v[v * 3 + 2]) }
+        val gx = (x1 - x0) * 0.25f; val gz = (z1 - z0) * 0.25f
+        var yMean = 0.0; for (v in 0 until n) yMean += f.v[v * 3 + 1]; yMean /= n
+        val front = BooleanArray(n) { v ->
+            f.v[v * 3] in (x0 - gx)..(x1 + gx) && f.v[v * 3 + 2] in (z0 - gz)..(z1 + gz) && f.v[v * 3 + 1] < yMean
+        }
+        val res = FaceWarp.warp(f.v, f.tri, dense, front, f.height, strength) ?: return null
+        if (res.after > res.before * 0.9f) return null
+        // i 21 punti con corrispondenza fissa non devono peggiorare
+        fun lmErr(V: FloatArray): Double {
+            var e = 0.0; var k = 0
+            for (i in t.lmMp.indices) { val q = target[t.lmMp[i]] ?: continue; val v = t.lmV[i]
+                val dx = V[v * 3] - q[0]; val dy = V[v * 3 + 1] - q[1]; val dz = V[v * 3 + 2] - q[2]; e += sqrt(dx * dx + dy * dy + dz * dz); k++ }
+            return if (k == 0) 0.0 else e / k
+        }
+        if (lmErr(res.v) > lmErr(f.v) * 1.1 + 0.002 * f.height) return null
+        return Fit(res.v, f.tri, f.weights, f.names, f.err, f.height, f.mirrored, f.pose, res.after, res.pairs)
+    }
+
+    /** Testa media (pesi delle forme a zero) nella stessa posa della testa adattata, per [FaceWarp.exaggerate]. */
+    fun meanHead(t: Template, f: Fit): FloatArray? {
+        val pose = f.pose ?: return null
+        val sx = if (f.mirrored) -1f else 1f
+        return FloatArray(t.n * 3).also { out ->
+            for (v in 0 until t.n) {
+                val p = pose.apply(sx * t.p0[v * 3], t.p0[v * 3 + 1], t.p0[v * 3 + 2])
+                out[v * 3] = p[0]; out[v * 3 + 1] = p[1]; out[v * 3 + 2] = p[2]
+            }
+        }
+    }
+
     /** Posa (Horn) e forme (minimi quadrati con freno) per vertici e punti dati; parte dai pesi w0. */
     private fun solveShape(t: Template, vIdx: IntArray, Q: FloatArray, sx: Float, w0: FloatArray, iters: Int, ridge: Float): Pair<FloatArray, Pose> {
         val L = vIdx.size; val K = t.shapes.size

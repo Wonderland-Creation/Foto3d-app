@@ -998,6 +998,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var photoDetail by mutableStateOf(prefs.getFloat("photo_detail", 0.6f))
         private set
     fun updatePhotoDetail(v: Float) { photoDetail = v; prefs.edit().putFloat("photo_detail", v).apply() }
+    /** Somiglianza: lineamenti accentuati rispetto al viso medio (0..0,6). */
+    var likenessExaggerate by mutableStateOf(prefs.getFloat("likeness_exaggerate", 0f))
+        private set
+    fun updateLikenessExaggerate(v: Float) { likenessExaggerate = v.coerceIn(0f, 0.6f); prefs.edit().putFloat("likeness_exaggerate", likenessExaggerate).apply() }
     /** Anteprima della forma mentre il motore lavora (nuvola di punti). */
     var livePreview by mutableStateOf(prefs.getBoolean("live_preview", true))
         private set
@@ -1916,7 +1920,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val alpha = if (prep.segmented) FloatArray(w * h) { (ap[it] ushr 24) / 255f } else FloatArray(w * h) { 1f }
                 val style = if (j.engine == "phone-like-mini") Likeness.Style.MINI else Likeness.Style.BUST
                 val height = j.params.dimMm?.takeIf { j.params.dimAxis == "altezza" } ?: if (style == Likeness.Style.BUST) 120f else 90f
-                val res = Likeness.build(Likeness.Photo(px, alpha, w, h), face, tpl, style, height) { s, f ->
+                val res = Likeness.build(Likeness.Photo(px, alpha, w, h), face, tpl, style, height, exaggerate = likenessExaggerate) { s, f ->
                     // si chiama anche dai thread del calcolo in parallelo (senza il tag del lavoro): controllo per id
                     if (Stop.isRequested(id)) throw Stop.Stopped(id)
                     viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f }

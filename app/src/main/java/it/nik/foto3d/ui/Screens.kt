@@ -1103,6 +1103,12 @@ private fun SettingsScreen(vm: AppViewModel) {
                 "foto vede il pezzo. 60% = il rilievo nella misura che le ombre indicano, 100% = accentuato. I cambi di " +
                 "colore (disegni, scritte) si riconoscono e non diventano rilievo. Funziona meglio con luce laterale " +
                 "morbida. 0 = spento.")
+            Text("Somiglianza: lineamenti accentuati " + if (vm.likenessExaggerate <= 0f) "spento" else "${(vm.likenessExaggerate * 100).toInt()}%",
+                Modifier.padding(top = 8.dp))
+            Slider(vm.likenessExaggerate, { vm.updateLikenessExaggerate(((it * 20).toInt() / 20f)) }, valueRange = 0f..0.6f)
+            Hint("Per «Somiglianza: busto» e «mini figura». Accentua ciò che distingue il viso dal viso medio (naso, mento, " +
+                "zigomi) senza cambiare la grandezza della testa: un 20–30% rende la statuina più riconoscibile, oltre " +
+                "diventa caricatura. 0 = come la foto.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.livePreview, { vm.updateLivePreview(it) })
                 Spacer(Modifier.width(10.dp))
