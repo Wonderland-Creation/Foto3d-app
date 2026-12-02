@@ -221,6 +221,7 @@ object Sculpt {
         val use = BooleanArray(nv) { vis[it] > 0.25f && !fixed[it] && lum[it].isFinite() && lum[it] > 0.02f }
         val cnt = use.count { it }
         if (cnt < 500) return ShadeReport(false, cnt, 0f, "poche parti visibili nella foto")
+        val lumRaw = lum
         @Suppress("NAME_SHADOWING") val lum = if (denoise > 0) denoiseLum(lum, use, adj, denoise) else lum
 
         // pesi fra vicini: bassi dove cambia il colore (chroma) o dove la luminosità salta di netto (bordo di un disegno)
@@ -295,6 +296,26 @@ object Sculpt {
         for (v in 0 until nv) if (use[v]) { res[v] = lum[v] / alb[v] - pred(c, nor, v).toFloat(); spread += abs(res[v]) }
         spread /= cnt
         val cap = (spread * 4).toFloat().coerceAtLeast(1e-3f)
+        // riduzione del rumore, seconda metà: quanto del segnale è dettaglio vero e quanto rumore del sensore.
+        // La media fra vicini toglie il rumore fine ma lascia macchie lente che sembrano rilievo; si confronta la
+        // varianza del residuo della foto originale con quella del rumore (dalle differenze fra vicini, che il dettaglio
+        // lento quasi non tocca) e la forza scende in proporzione (guadagno di Wiener). Solo rumore → quasi niente rilievo.
+        var gain = 1f
+        if (denoise > 0) {
+            val raw = FloatArray(nv) { v -> if (use[v]) (lumRaw[v] / alb[v] - pred(c, nor, v).toFloat()).coerceIn(-cap * 2, cap * 2) else 0f }
+            val diffs = ArrayList<Float>()
+            for (v in 0 until nv) if (use[v]) for (q in adj.vStart[v] until adj.vStart[v + 1]) {
+                val u = adj.vNb[q]; if (u > v && use[u]) diffs.add(abs(raw[u] - raw[v]))
+            }
+            if (diffs.size > 100) {
+                diffs.sort()
+                val sn = diffs[diffs.size / 2] / 0.954f          // mediana di |N(0, 2σ²)| = 0,954 σ
+                var m1 = 0.0; var m2 = 0.0
+                for (v in 0 until nv) if (use[v]) { m1 += raw[v]; m2 += raw[v].toDouble() * raw[v] }
+                val varRes = (m2 / cnt - (m1 / cnt) * (m1 / cnt)).coerceAtLeast(1e-12)
+                gain = (1.0 - sn * sn / varRes).coerceIn(0.0, 1.0).toFloat()
+            }
+        }
 
         // 3. normali volute: dI/dn = c, la normale si inclina lungo la parte di c tangente alla superficie
         val tn = FloatArray(nv * 3)
@@ -309,7 +330,7 @@ object Sculpt {
                 if (t2 > 1e-4f * lLen * lLen) {
                     val tl = sqrt(t2); ldir[v * 3] = tx / tl; ldir[v * 3 + 1] = ty / tl; ldir[v * 3 + 2] = tz / tl
                     val r = res[v].coerceIn(-cap, cap)
-                    var k = strength * vis[v] * conf[v] * r / (t2 + 0.02f * lLen * lLen)
+                    var k = strength * gain * vis[v] * conf[v] * r / (t2 + 0.02f * lLen * lLen)
                     k = k.coerceIn(-0.7f, 0.7f)
                     ox += k * tx; oy += k * ty; oz += k * tz
                 }
