@@ -990,6 +990,58 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var refineSurface by mutableStateOf(prefs.getBoolean("refine", true))
         private set
     fun updateRefine(on: Boolean) { refineSurface = on; prefs.edit().putBoolean("refine", on).apply() }
+    /** «Scalpello»: normali vere dal modello e spigoli vivi dopo la rifinitura (al posto della levigatura finale). */
+    var sculptSurface by mutableStateOf(prefs.getBoolean("sculpt", true))
+        private set
+    fun updateSculpt(on: Boolean) { sculptSurface = on; prefs.edit().putBoolean("sculpt", on).apply() }
+    /** Dettaglio dalla foto: rilievo fine ripreso dalle ombre della foto principale. 0 = spento. */
+    var photoDetail by mutableStateOf(prefs.getFloat("photo_detail", 0.6f))
+        private set
+    fun updatePhotoDetail(v: Float) { photoDetail = v; prefs.edit().putFloat("photo_detail", v).apply() }
+    /** Somiglianza: lineamenti accentuati rispetto al viso medio (0..0,6). */
+    var likenessExaggerate by mutableStateOf(prefs.getFloat("likeness_exaggerate", 0f))
+        private set
+    fun updateLikenessExaggerate(v: Float) { likenessExaggerate = v.coerceIn(0f, 0.6f); prefs.edit().putFloat("likeness_exaggerate", likenessExaggerate).apply() }
+    /** Somiglianza: dettaglio del viso dai 468 punti oltre le forme della testa. */
+    var likenessFaceDetail by mutableStateOf(prefs.getBoolean("likeness_face_detail", true))
+        private set
+    fun updateLikenessFaceDetail(on: Boolean) { likenessFaceDetail = on; prefs.edit().putBoolean("likeness_face_detail", on).apply() }
+    /** Dettaglio dalla foto: disegni, scritte e cambi di colore non diventano rilievo. */
+    var shadeExclude by mutableStateOf(prefs.getBoolean("shade_exclude", true))
+        private set
+    fun updateShadeExclude(on: Boolean) { shadeExclude = on; prefs.edit().putBoolean("shade_exclude", on).apply() }
+    /** Riduzione del rumore per il dettaglio dalla foto: 0 spenta, 1 automatica (ISO alto), 2 sempre. */
+    var shadeDenoise by mutableStateOf(prefs.getInt("shade_denoise", 1).coerceIn(0, 2))
+        private set
+    fun updateShadeDenoise(m: Int) { shadeDenoise = m.coerceIn(0, 2); prefs.edit().putInt("shade_denoise", shadeDenoise).apply() }
+    /** Dati dello scatto (ISO, tempo, flash, formato) nel rapporto di prova. */
+    var reportShot by mutableStateOf(prefs.getBoolean("report_shot", true))
+        private set
+    fun updateReportShot(on: Boolean) { reportShot = on; prefs.edit().putBoolean("report_shot", on).apply() }
+
+    /**
+     * Passate di riduzione del rumore per il modello in dir: in automatico solo se la foto principale è stata scattata
+     * ad ISO alto (da 1600; da 3200 una passata in più). Senza ISO nell'EXIF, in automatico non si fa niente.
+     */
+    private fun denoisePasses(dir: File): Int {
+        if (shadeDenoise == 0) return 0
+        val iso = runCatching {
+            android.media.ExifInterface(File(dir, "input_0.jpg").path).getAttributeInt(ISO_TAG, 0)
+        }.getOrDefault(0)
+        return when {
+            iso >= 3200 -> 3
+            iso >= 1600 -> 2
+            shadeDenoise == 2 -> 2
+            else -> 0
+        }
+    }
+
+    /** Anteprima della forma mentre il motore lavora (nuvola di punti). */
+    var livePreview by mutableStateOf(prefs.getBoolean("live_preview", true))
+        private set
+    fun updateLivePreview(on: Boolean) { livePreview = on; prefs.edit().putBoolean("live_preview", on).apply() }
+    /** Punti della superficie stimata durante il calcolo (coordinate dell'app, piatte), per lavoro. */
+    val previewPoints = mutableStateMapOf<String, FloatArray>()
 
     fun checkMac() {
         if (macUrl.isBlank()) { macEngines = null; macMessage = "Indirizzo del Mac non impostato"; return }
@@ -1063,14 +1115,53 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** La ricodifica in JPEG perde l'EXIF: si riporta la focale equivalente (serve all'avviso «grandangolo»). */
+    /**
+     * La ricodifica in JPEG perde l'EXIF: si riportano la focale equivalente (serve all'avviso «grandangolo») e i dati
+     * dello scatto che servono a leggere il rapporto di prova (ISO, tempo, diaframma, flash), più il formato del file
+     * originale, scritto nella descrizione dell'immagine (la copia è sempre JPEG).
+     */
     private fun copyFocal(u: Uri, f: File) = runCatching {
-        val mm = ctx.contentResolver.openInputStream(u)?.use {
-            android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
-        } ?: 0
-        if (mm > 0) android.media.ExifInterface(f.path).apply {
-            setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, mm.toString()); saveAttributes()
+        val src = ctx.contentResolver.openInputStream(u)?.use { android.media.ExifInterface(it) }
+        val out = android.media.ExifInterface(f.path)
+        if (src != null) {
+            val mm = src.getAttributeInt(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
+            if (mm > 0) out.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, mm.toString())
+            for (t in SHOT_TAGS) src.getAttribute(t)?.let { out.setAttribute(t, it) }
         }
+        val mime = ctx.contentResolver.getType(u) ?: u.lastPathSegment?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        if (mime.isNotEmpty()) out.setAttribute(android.media.ExifInterface.TAG_IMAGE_DESCRIPTION, "$SRC_PREFIX$mime")
+        out.saveAttributes()
+    }
+
+    /**
+     * Dati dello scatto di ogni foto del modello, per il rapporto: senza di questi, quando una foto va male non si
+     * capisce se è colpa della formula o dell'acquisizione (rumore ad ISO alto, flash frontale, HEIC ricompresso…).
+     */
+    private fun shotReport(dir: File): JSONArray {
+        val arr = JSONArray()
+        for (i in 0 until 8) {
+            val f = File(dir, "input_$i.jpg").takeIf { it.exists() } ?: continue
+            val o = JSONObject().put("foto", i + 1)
+            runCatching {
+                val e = android.media.ExifInterface(f.path)
+                fun put(k: String, v: Any?) { if (v != null) o.put(k, v) }
+                put("iso", e.getAttributeInt(ISO_TAG, 0).takeIf { it > 0 })
+                put("tempo_s", e.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_TIME, 0.0).takeIf { it > 0 }
+                    ?.let { if (it < 1) "1/${(1 / it).roundToInt()}" else "%.1f".format(it) })
+                put("diaframma", e.getAttributeDouble(android.media.ExifInterface.TAG_F_NUMBER, 0.0).takeIf { it > 0 }
+                    ?.let { "f/%.1f".format(it) })
+                // bit 0 del campo Flash: 1 = il flash è scattato
+                put("flash", e.getAttribute(android.media.ExifInterface.TAG_FLASH)?.toIntOrNull()?.let { (it and 1) == 1 })
+                put("focale_35mm", e.getAttributeInt(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0).takeIf { it > 0 })
+                put("formato", e.getAttribute(android.media.ExifInterface.TAG_IMAGE_DESCRIPTION)
+                    ?.takeIf { it.startsWith(SRC_PREFIX) }?.removePrefix(SRC_PREFIX))
+                put("lato_px", maxOf(e.getAttributeInt(android.media.ExifInterface.TAG_IMAGE_WIDTH, 0),
+                    e.getAttributeInt(android.media.ExifInterface.TAG_IMAGE_LENGTH, 0)).takeIf { it > 0 })
+            }
+            if (o.length() == 1) o.put("nota", "nessun dato di scatto (fotogramma di video o foto senza EXIF)")
+            arr.put(o)
+        }
+        return arr
     }
 
     /**
@@ -1902,7 +1993,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val alpha = if (prep.segmented) FloatArray(w * h) { (ap[it] ushr 24) / 255f } else FloatArray(w * h) { 1f }
                 val style = if (j.engine == "phone-like-mini") Likeness.Style.MINI else Likeness.Style.BUST
                 val height = j.params.dimMm?.takeIf { j.params.dimAxis == "altezza" } ?: if (style == Likeness.Style.BUST) 120f else 90f
-                val res = Likeness.build(Likeness.Photo(px, alpha, w, h), face, tpl, style, height) { s, f ->
+                val res = Likeness.build(Likeness.Photo(px, alpha, w, h), face, tpl, style, height, exaggerate = likenessExaggerate, faceDetail = likenessFaceDetail) { s, f ->
                     // si chiama anche dai thread del calcolo in parallelo (senza il tag del lavoro): controllo per id
                     if (Stop.isRequested(id)) throw Stop.Stopped(id)
                     viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f }
@@ -2019,7 +2110,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                 TripoEngine.saveFloats(ckBin, x)
                                 val t = File(dir, "sg_passi.json.tmp"); t.writeText(JSONObject(meta.toString()).put("done", done).toString()); t.renameTo(ckJson)
                             }
-                        }) { i, tot ->
+                        },
+                        // anteprima dal vivo: solo se c'è memoria libera in abbondanza (il decoder si carica a parte)
+                        preview = if (livePreview) { _, x0 ->
+                            runCatching {
+                                if (availMb() > 1500) {
+                                    val pts = sg.previewPoints(x0)
+                                    viewModelScope.launch(Dispatchers.Main) { previewPoints[id] = pts }
+                                }
+                            }
+                        } else null) { i, tot ->
                         Stop.check()
                         if (i == startStep + 1 || i == tot || i % 5 == 0) mlog.mark("passo $i di $tot")
                         // rallentatore: memoria agli sgoccioli o telefono troppo caldo → pausa fra un passo e l'altro
@@ -2037,6 +2137,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     } finally { sgLoadingMark.delete() }
                     mlog.mark("forma finita")
+                    withContext(Dispatchers.Main) { previewPoints.remove(id) }
                     TripoEngine.saveFloats(File(dir, "latent.bin"), lat)
                     File(dir, "latent.json").writeText(JSONObject(meta.toString()).toString())
                     ckBin.delete(); ckJson.delete()
@@ -2372,6 +2473,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 (if (photoColors) pc?.let { runCatching { it.apply(pts, b) }.getOrNull() } else null) ?: b
             },
             densityFn = if (refineSurface) densFn else null,
+            sculpt = refineSurface && sculptSurface,
+            shadeFn = if (photoDetail > 0f && pc != null) { w -> runCatching { pc.shading(w) }.getOrNull() } else null,
+            shadeStrength = photoDetail / 0.6f,
+            shadeExclude = shadeExclude, shadeDenoise = denoisePasses(store.dir(id)),
             progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
         )
         val dir = store.dir(id)
@@ -2390,7 +2495,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .put("facce", res.mesh.tCount).put("misure_mm", JSONArray(res.dimsMm.map { it.toDouble() }))
                 .put("note", JSONArray(warn)).put("versione_app", BuildConfig.VERSION_NAME)
                 .put("opzioni", JSONObject().put("profondita", guideDepth).put("forza", guideStrength.toDouble()).put("viso", guideFace)
-                    .put("preelaborazione", enhanceInput).put("mani", guideHands).put("mani_ricostruite", guideHandParts).put("testa_dai_punti", guideHead).put("retro_libreria", guideLib).put("acceleratore", accel))
+                    .put("preelaborazione", enhanceInput).put("mani", guideHands).put("mani_ricostruite", guideHandParts).put("testa_dai_punti", guideHead).put("retro_libreria", guideLib).put("acceleratore", accel)
+                    .put("scalpello", refineSurface && sculptSurface).put("dettaglio_foto", photoDetail.toDouble())
+                    .put("escludi_disegni", shadeExclude).put("riduzione_rumore", listOf("spenta", "automatica", "sempre")[shadeDenoise])
+                    .put("passate_rumore", denoisePasses(dir)))
+            if (reportShot) report.put("scatto", shotReport(dir))
             File(dir, "rapporto.json").writeText(report.toString(2))
         }
         withContext(Dispatchers.Main) {
@@ -2672,6 +2781,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     },
                     progress = { s, f -> prog(id, f) },
                     densityFn = if (refineSurface) bodyDens else null,
+                    sculpt = refineSurface && sculptSurface,
+                    shadeFn = if (photoDetail > 0f && pcol != null) { w -> runCatching { pcol.shading(w) }.getOrNull() } else null,
+                    shadeStrength = photoDetail / 0.6f,
+                    shadeExclude = shadeExclude, shadeDenoise = denoisePasses(dir),
                 )
                 val all = arrayListOf(res.mesh)
                 peg?.let { pm -> all.add(Mesh(res.toPrint(pm.pos), pm.idx, pm.col)) }
@@ -3037,6 +3150,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** Bianco PLA: non 1.0, altrimenti in luce piena il modello «brucia» e non si leggono i dettagli. */
         const val WHITE = 0.93f
+        /** Prefisso del formato originale nella descrizione EXIF della copia JPEG. */
+        private const val SRC_PREFIX = "Foto3D origine "
+        /** ISO: nell'EXIF 2.3 si chiama PhotographicSensitivity, ma il tag (0x8827) e il nome nell'ExifInterface di Android restano questi. */
+        private const val ISO_TAG = "ISOSpeedRatings"
+        /** Dati dello scatto copiati dall'originale: servono a leggere il rapporto (rumore, flash). */
+        private val SHOT_TAGS = arrayOf(
+            ISO_TAG, android.media.ExifInterface.TAG_EXPOSURE_TIME,
+            android.media.ExifInterface.TAG_F_NUMBER, android.media.ExifInterface.TAG_FLASH)
         fun fmtTime(s: Int) = if (s < 60) "$s s" else "${s / 60} min ${(s % 60).toString().padStart(2, '0')} s"
     }
 }

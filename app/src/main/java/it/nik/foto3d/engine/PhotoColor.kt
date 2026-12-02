@@ -1,5 +1,7 @@
 package it.nik.foto3d.engine
 
+import it.nik.foto3d.mesh.ShadeSample
+
 import android.graphics.Bitmap
 import kotlin.math.abs
 import kotlin.math.cos
@@ -307,6 +309,50 @@ class PhotoColor(
             s += abs(base[v * 3] - col[v * 3]) + abs(base[v * 3 + 1] - col[v * 3 + 1]) + abs(base[v * 3 + 2] - col[v * 3 + 2]); c++
         }
         return if (c < 50) Double.MAX_VALUE else s / c
+    }
+
+    /**
+     * Per lo «scalpello»: luminosità della foto principale (0..1, senza «togli le ombre»: qui le ombre servono,
+     * sono loro a dire la forma), quanto bene la foto vede ogni punto (0..1) e il colore indipendente dalla luce
+     * (cromaticità r, g: un cambio di colore è disegno, non rilievo). null se la foto non è allineata.
+     */
+    fun shading(world: FloatArray): ShadeSample? {
+        val ph = views.firstOrNull { it.isMain } ?: return null
+        val f = fits[ph] ?: return null
+        if (f.iou < 0.7f) return null
+        val n = world.size / 3
+        val size = ph.prep.size
+        val g = 256
+        val cell = IntArray(n)
+        val front = FloatArray(g * g) { -Float.MAX_VALUE }
+        for (v in 0 until n) {
+            val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])
+            val gu = (u / size * g).toInt(); val gv = (vv / size * g).toInt()
+            cell[v] = if (gu in 0 until g && gv in 0 until g) gv * g + gu else -1
+            if (cell[v] >= 0) front[cell[v]] = max(front[cell[v]], f.depth(world[v * 3], world[v * 3 + 1]))
+        }
+        val lum = FloatArray(n); val vis = FloatArray(n); val chroma = FloatArray(n * 2)
+        val rgb = FloatArray(3)
+        val saved = ph.light; ph.light = null
+        try {
+            for (v in 0 until n) {
+                if (cell[v] < 0) continue
+                val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])
+                val a = ph.prep.mask[vv.toInt().coerceIn(0, size - 1) * size + u.toInt().coerceIn(0, size - 1)]
+                val d = front[cell[v]] - f.depth(world[v * 3], world[v * 3 + 1])
+                val t = (1f - d / tolerance).coerceIn(0f, 1f)
+                // bordi della sagoma esclusi con margine: lì il pixel mescola lo sfondo e le ombre non sono forma
+                val inside = ((a - 0.6f) * 2.5f).coerceIn(0f, 1f)
+                vis[v] = t * t * (3 - 2 * t) * inside
+                if (vis[v] > 0f) {
+                    sample(ph, ph.prep.toPhotoX(u) * ph.scale, ph.prep.toPhotoY(vv) * ph.scale, rgb, 0)
+                    lum[v] = 0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2]
+                    val sum = rgb[0] + rgb[1] + rgb[2] + 0.03f
+                    chroma[v * 2] = rgb[0] / sum; chroma[v * 2 + 1] = rgb[1] / sum
+                }
+            }
+        } finally { ph.light = saved }
+        return ShadeSample(lum, vis, chroma)
     }
 
     /** Peso di visibilità per vertice (0..1) e colore della foto in col. */

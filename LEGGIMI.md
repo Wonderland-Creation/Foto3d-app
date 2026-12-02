@@ -185,6 +185,41 @@ Due motori nuovi nella pagina «Nuovo», senza IA pesante (circa un minuto, poca
 Tutto finisce in un volume unico: superficie chiusa e stampabile, colori dalla foto davanti e colori medi dietro.
 Servono gli «aiuti per la forma» (punti del viso) e la testa deformabile (release testa-v2, si scarica da sola).
 La «Quota reale» con asse «altezza» decide l'altezza in mm (predefinita 120 per il busto, 90 per la mini figura).
+- **Dettaglio del viso oltre le forme**: le 37 forme danno le proporzioni ma un viso «medio». Dopo l'adattamento, i ~468
+  punti del viso tirano il davanti della testa con una deformazione liscia (bilaplaciana, soprattutto lungo la normale):
+  la curva del naso, gli zigomi e la bocca di quella persona. Il retro non si muove; si tiene solo se avvicina i punti e
+  non peggiora i 21 punti sicuri (`engine/FaceWarp.kt`, provato in `FaceWarpTest`).
+- **Lineamenti accentuati** (Opzioni, 0–60%, predefinito spento): allontana il viso dalla testa media nella stessa posa,
+  a parità di grandezza della testa. Un 20–30% rende la statuina più riconoscibile; oltre diventa caricatura.
+
+## Scalpello e dettaglio dalla foto
+Dopo la rifinitura sulla superficie vera (`mesh/Sculpt.kt`):
+- **Spigoli vivi**: normali vere dal gradiente del modello, ogni vertice nel punto che sta meglio sui piani tangenti suoi e
+  dei vicini (come il Dual Contouring), con controllo sul campo.
+- **Dettaglio dalla foto** (shape-from-shading): si stimano la luce della foto e il colore del materiale (albedo). L'albedo
+  si media solo dentro le zone dello stesso colore (cromaticità) e non attraversa i salti netti di luminosità, così
+  disegni, scritte e strisce non diventano rilievo. Lo spostamento dei vertici si trova in un colpo solo ai minimi
+  quadrati, imponendo per ogni triangolo la pendenza lungo la direzione della luce: è l'unica che le ombre di una foto
+  sola osservano; di traverso decide una continuità debole. Il rilievo più largo di ~45 archi della mesh si toglie: la
+  forma lenta la decide il motore.
+- Forza (Opzioni → «Dettaglio dalla foto»): 60% = il rilievo nella misura che le ombre indicano, 100% = accentuato.
+- Prova sintetica (sfera con bozzi, `SculptTest`): ampiezza ricostruita dall'11% al 57% del rilievo vero, correlazione da
+  0,69 a 0,77; con strisce di colore sopra, rilievo inventato da 0,105 a 0,017 celle e rilievo vero ritrovato (correlazione
+  da 0,03 a 0,73). Sono prove sul server: dicono se una modifica peggiora, non la fedeltà su una foto vera.
+
+### Tutto si accende e spegne da Opzioni
+| Opzione | Predefinito | A cosa serve |
+|---|---|---|
+| Scalpello: spigoli vivi | acceso | spigoli e angoli netti dopo la rifinitura |
+| Dettaglio dalla foto | 60% | rilievo fine dalle ombre (0 = spento) |
+| Disegni e scritte non diventano rilievo | acceso | spegnere solo su oggetti di un colore se sparisce rilievo vero |
+| Riduzione del rumore | automatica | foto in poca luce: da ISO 1600 (più forte da 3200); «Sempre» anche con buona luce |
+| Somiglianza: dettaglio del viso dai 468 punti | acceso | naso, zigomi, bocca veri oltre le forme medie |
+| Somiglianza: lineamenti accentuati | spento | 20–30% più riconoscibile, oltre caricatura |
+| Anteprima dal vivo della forma | acceso | nuvola di punti durante il calcolo |
+| Dati dello scatto nel rapporto | acceso | ISO, tempo, diaframma, flash, formato di ogni foto (niente posizione né data) |
+
+Ogni scelta finisce nel rapporto di prova (`opzioni`), così un risultato si può sempre ricondurre alle opzioni usate.
 Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
 
 ## Correzioni di dicembre 2026

@@ -39,8 +39,12 @@ object Likeness {
 
     private const val IPD_MM = 63f
 
+    /**
+     * exaggerate 0..0,6: lineamenti accentuati rispetto al viso medio (stile caricatura leggera; 0 = come la foto).
+     * faceDetail: i 468 punti del viso tirano il davanti della testa oltre le 37 forme (spento = solo le forme).
+     */
     fun build(ph: Photo, face: FloatArray, tpl: HeadFit.Template, style: Style, heightMm: Float, n: Int = 257,
-              progress: (String, Float) -> Unit = { _, _ -> }): Result {
+              exaggerate: Float = 0f, faceDetail: Boolean = true, progress: (String, Float) -> Unit = { _, _ -> }): Result {
         val notes = ArrayList<String>(); val stats = LinkedHashMap<String, Any>()
         val L = face.size / 3
         require(L >= 468) { "servono i punti del viso (468)" }
@@ -68,7 +72,20 @@ object Likeness {
         val fit1 = runCatching { HeadFit.refineDense(tpl, fit0, target) }.getOrNull() ?: fit0
         stats["errore_punti"] = fit1.err
         if (fit1.err > 0.08f) notes.add("Il viso è molto girato o coperto: la testa somiglia meno (errore ${(fit1.err * 100).toInt()}%).")
-        val V = fit1.v.copyOf()
+        // dettaglio del viso oltre le 37 forme: i 468 punti tirano il davanti della testa (naso, zigomi, bocca veri)
+        val fit2 = if (!faceDetail) null else runCatching { HeadFit.detail(tpl, fit1, target) }.getOrNull()
+        if (fit2 != null) {
+            stats["viso_punti_agganciati"] = fit2.densePoints
+            stats["viso_distanza_dopo"] = fit2.denseErr
+            notes.add("Viso: dettaglio dai ${fit2.densePoints} punti del viso oltre le forme della testa.")
+        }
+        val fitD = fit2 ?: fit1
+        var V = fitD.v.copyOf()
+        if (exaggerate > 0f) HeadFit.meanHead(tpl, fitD)?.let { mean ->
+            V = FaceWarp.exaggerate(V, mean, exaggerate)
+            stats["lineamenti_accentuati"] = exaggerate
+            notes.add("Lineamenti accentuati del ${(exaggerate * 100).toInt()}% rispetto al viso medio.")
+        }
         if (style == Style.MINI) smooth(V, fit1.tri, 4, 0.5f)   // stile statuina: lineamenti morbidi
         val head = HeadFit.Fit(V, fit1.tri, fit1.weights, fit1.names, fit1.err, fit1.height, fit1.mirrored)
 
