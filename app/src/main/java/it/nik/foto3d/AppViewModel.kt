@@ -1107,7 +1107,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             runCatching {
                 val e = android.media.ExifInterface(f.path)
                 fun put(k: String, v: Any?) { if (v != null) o.put(k, v) }
-                put("iso", e.getAttributeInt(android.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0).takeIf { it > 0 })
+                put("iso", e.getAttributeInt(ISO_TAG, 0).takeIf { it > 0 })
                 put("tempo_s", e.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_TIME, 0.0).takeIf { it > 0 }
                     ?.let { if (it < 1) "1/${(1 / it).roundToInt()}" else "%.1f".format(it) })
                 put("diaframma", e.getAttributeDouble(android.media.ExifInterface.TAG_F_NUMBER, 0.0).takeIf { it > 0 }
@@ -3110,9 +3110,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val WHITE = 0.93f
         /** Prefisso del formato originale nella descrizione EXIF della copia JPEG. */
         private const val SRC_PREFIX = "Foto3D origine "
+        /** ISO: nell'EXIF 2.3 si chiama PhotographicSensitivity, ma il tag (0x8827) e il nome nell'ExifInterface di Android restano questi. */
+        private const val ISO_TAG = "ISOSpeedRatings"
         /** Dati dello scatto copiati dall'originale: servono a leggere il rapporto (rumore, flash). */
         private val SHOT_TAGS = arrayOf(
-            android.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, android.media.ExifInterface.TAG_EXPOSURE_TIME,
+            ISO_TAG, android.media.ExifInterface.TAG_EXPOSURE_TIME,
             android.media.ExifInterface.TAG_F_NUMBER, android.media.ExifInterface.TAG_FLASH)
         fun fmtTime(s: Int) = if (s < 60) "$s s" else "${s / 60} min ${(s % 60).toString().padStart(2, '0')} s"
     }
