@@ -31,7 +31,7 @@ object GuideRunner {
         val notes = ArrayList<String>(); val stats = LinkedHashMap<String, Any>()
         stats["foto_allineate"] = fits.size; stats["allineamento_principale"] = mf.iou
         // c'è una foto di schiena (direzione opposta, ben allineata)? allora il retro lo dà lei
-        val others = if (depth != null && depth.ready && opts.depth) fits.drop(1).filter { it.iou >= 0.8f } else emptyList()
+        val others = if (depth != null && depth.ready && opts.depth) fits.drop(1).filter { it.iou >= Thresholds.EXTRA_VIEW_MIN_IOU } else emptyList()
         val hasBack = others.any { it.view.dx * mf.view.dx + it.view.dy * mf.view.dy < -0.5f }
         val lib = lib0?.let { if (hasBack) ShapeGuide.LibGuide(it.mesh, it.weight * 0.3f, it.symmetricLR, it.name) else it }
         val main = runMain(field, n, thr, r, mf, depth, lm, opts, lib, show)
@@ -183,7 +183,7 @@ object GuideRunner {
         }.onFailure { notes.add("Profondità dalla foto saltata: ${it.message}") }
 
         // dita separate: dove la foto fine mostra lo spazio fra le dita, il volume si toglie
-        if (hands.isNotEmpty() && mf.iou >= 0.85f) runCatching {
+        if (hands.isNotEmpty() && mf.iou >= Thresholds.HAND_MIN_INSIDE) runCatching {
             val fg = prep.fg
             for (p in hands) {
                 val b = Landmarks.box(p, 1.25f)

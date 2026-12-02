@@ -29,6 +29,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -558,7 +559,26 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
             OutlinedButton({ vm.export(j.id, "glb", faces, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text(if (vm.whiteFinish) "GLB bianco" else "GLB con texture") }
             OutlinedButton({ vm.shareReport(j.id, ctx::startActivity) }, Modifier.weight(1f)) { Text("Rapporto di prova") }
         }
-        Button({ vm.copyReport(j.id) }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Copia rapporto (da incollare in chat)") }
+        var reportPreview by remember(j.id) { mutableStateOf<String?>(null) }
+        Button({ reportPreview = vm.reportText(j.id) }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Copia rapporto (da incollare in chat)") }
+        reportPreview?.let { txt ->
+            AlertDialog(
+                onDismissRequest = { reportPreview = null },
+                title = { Text("Cosa c'è nel rapporto") },
+                text = {
+                    Column {
+                        Text("Numeri della generazione, versione dell'app, note di diagnosi e memoria. Nessuna foto. " +
+                            "Se lo incolli in un posto pubblico (per esempio una issue su GitHub) lo vede chiunque.",
+                            style = MaterialTheme.typography.bodySmall)
+                        Text(txt.take(3000) + if (txt.length > 3000) "\n… (${txt.length / 1000} kB in tutto)" else "",
+                            style = MaterialTheme.typography.bodySmall,
+                            modifier = Modifier.padding(top = 8.dp).heightIn(max = 320.dp).verticalScroll(rememberScrollState()))
+                    }
+                },
+                confirmButton = { TextButton({ vm.copyReport(txt); reportPreview = null }) { Text("Copia") } },
+                dismissButton = { TextButton({ reportPreview = null }) { Text("Annulla") } },
+            )
+        }
         Hint("GLB con texture: il colore del modello completo su un'immagine, si vede colorato in tutti i visualizzatori " +
             "(Windows, Android, siti) anche con poche facce. Rapporto di prova: i numeri della generazione, da mandarmi per tarare l'app.")
         val inputs = remember(j.id) { (0 until 8).map { vm.store.file(j.id, "input_$it.jpg") }.filter { it.exists() } + listOf(vm.store.file(j.id, "prep.png")).filter { it.exists() } }
@@ -900,11 +920,14 @@ private fun SettingsScreen(vm: AppViewModel) {
                     "snella (pesi letti dal file, niente seconda copia, guida in due tempi). Se la memoria non basta usa l'8 bit."
                 else -> "Pesi a 4 bit: la più rapida, un po' meno fedele sui dettagli piccoli."
             })
-            val tier = remember(vm.sgPrec, vm.sgReady, vm.sgHasQ8, vm.sgHasQ16, vm.sgHasFull, vm.sgFp32Crashed, vm.sgQ16Crashed) { if (vm.sgReady) vm.sgPickTier().first else null }
+            val tier = remember(vm.sgPrec, vm.sgReady, vm.sgHasQ8, vm.sgHasQ16, vm.sgHasFull, vm.sgFp32Crashed, vm.sgQ16Crashed, vm.sgQ8Crashed) { if (vm.sgReady) vm.sgPickTier().first else null }
             if (tier != null) Hint("Con la memoria libera adesso userebbe: ${tier.label}.")
-            if (vm.sgFp32Crashed || vm.sgQ16Crashed) Row(verticalAlignment = Alignment.CenterVertically) {
-                Text(if (vm.sgQ16Crashed) "Il 16 bit aveva chiuso l'app per memoria: ora si usa da solo l'8 bit."
-                     else "La piena precisione aveva chiuso l'app: ora si passa da sola al 16 o all'8 bit.",
+            if (vm.sgFp32Crashed || vm.sgQ16Crashed || vm.sgQ8Crashed) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(when {
+                        vm.sgQ8Crashed -> "L'8 bit aveva chiuso l'app per memoria: ora si usa da solo il 4 bit."
+                        vm.sgQ16Crashed -> "Il 16 bit aveva chiuso l'app per memoria: ora si usa da solo l'8 bit."
+                        else -> "La piena precisione aveva chiuso l'app: ora si passa da sola al 16 o all'8 bit."
+                     },
                     style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
                 TextButton({ vm.retryFp32() }) { Text("Riprova") }
             }

@@ -33,6 +33,9 @@ import it.nik.foto3d.engine.HeadFit
 import it.nik.foto3d.engine.Landmarks
 import it.nik.foto3d.engine.Likeness
 import it.nik.foto3d.engine.ShapeGuide
+import it.nik.foto3d.engine.MemLog
+import it.nik.foto3d.engine.SgTierPolicy
+import it.nik.foto3d.engine.Thresholds
 import it.nik.foto3d.engine.LibMatch
 import it.nik.foto3d.engine.Library
 import it.nik.foto3d.engine.Parts
@@ -613,11 +616,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var sgFp32Crashed by mutableStateOf(prefs.getBoolean("sgFp32Crashed", false))
         private set
     fun retryFp32() {
-        sgFp32Crashed = false; sgQ16Crashed = false
-        prefs.edit().putBoolean("sgFp32Crashed", false).putBoolean("sgQ16Crashed", false).apply()
+        sgFp32Crashed = false; sgQ16Crashed = false; sgQ8Crashed = false
+        prefs.edit().putBoolean("sgFp32Crashed", false).putBoolean("sgQ16Crashed", false).putBoolean("sgQ8Crashed", false).apply()
     }
     /** Il 16 bit ha già fatto chiudere l'app su questo telefono: da allora si usa da solo l'8 bit (finché non si riprova). */
     var sgQ16Crashed by mutableStateOf(prefs.getBoolean("sgQ16Crashed", false))
+        private set
+    /** L'8 bit ha già fatto chiudere l'app su questo telefono: da allora si usa il 4 bit (finché non si riprova). */
+    var sgQ8Crashed by mutableStateOf(prefs.getBoolean("sgQ8Crashed", false))
         private set
     /** Segno «sto caricando/calcolando con questo livello»: se al riavvio c'è ancora, Android ha chiuso l'app lì. */
     private val sgLoadingMark get() = File(sg.dir, "caricamento_fp32.txt")
@@ -638,53 +644,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Restituisce il livello e la memoria da aspettare prima di caricarlo.
      */
     fun sgPickTier(prec: String = sgPrec): Pair<TripoSgEngine.Tier, Long> {
-        val avail = availMb(); val total = totalMb()
-        fun fallback(): SgTier = when { sg.hasQ16 && !sgQ16Crashed -> SgTier.Q16; sg.hasQ8 -> SgTier.Q8; sg.hasFast -> SgTier.Q4; else -> SgTier.FP32_LEAN }
-        val tier = when (prec) {
-            "fp32" -> when {
-                !sg.hasFull -> fallback()
-                sgFp32Crashed && (sg.hasQ16 || sg.hasQ8 || sg.hasFast) -> fallback()
-                avail >= 2 * sg.weightsMb(SgTier.FP32) + 1500 -> SgTier.FP32
-                total >= 11_000 -> SgTier.FP32_LEAN
-                else -> fallback()
-            }
-            // 16 bit: se la memoria libera non basta neanche aspettando, meglio l'8 bit che farsi chiudere
-            "q16" -> when {
-                sgQ16Crashed && sg.hasQ8 -> SgTier.Q8
-                sg.hasQ16 && total >= sg.weightsMb(SgTier.Q16) + 4000 -> SgTier.Q16
-                sg.hasQ8 -> SgTier.Q8
-                sg.hasFast -> SgTier.Q4
-                sg.hasQ16 -> SgTier.Q16
-                else -> SgTier.FP32_LEAN
-            }
-            "q8" -> if (sg.hasQ8) SgTier.Q8 else if (sg.hasFast) SgTier.Q4 else SgTier.FP32_LEAN
-            else -> if (sg.hasFast) SgTier.Q4 else if (sg.hasQ8) SgTier.Q8 else SgTier.FP32_LEAN
+        val tier = SgTierPolicy.pick(prec, sgEnv())
+        return tier to SgTierPolicy.needMb(tier) { sg.weightsMb(it) }
+    }
+
+    /** Stato per la scelta del livello: cosa è scaricato, cosa ha già chiuso l'app, memoria adesso. */
+    private fun sgEnv(): SgTierPolicy.Env {
+        val has = buildSet {
+            if (sg.hasFull) { add(SgTier.FP32); add(SgTier.FP32_LEAN) }
+            if (sg.hasQ16) add(SgTier.Q16); if (sg.hasQ8) add(SgTier.Q8); if (sg.hasFast) add(SgTier.Q4)
         }
-        // memoria «viva» da trovare libera: per la versione snella solo attivazioni e una parte dei pesi in cache
-        val need = when (tier) {
-            SgTier.FP32 -> 2 * sg.weightsMb(tier) + 1200
-            SgTier.FP32_LEAN -> 2500L
-            // snello: pesi mappati + una matrice dequantizzata alla volta + attivazioni di una chiamata da 1
-            SgTier.Q16 -> sg.weightsMb(tier) * 6 / 5 + 900
-            else -> sg.weightsMb(tier) + 900
+        val crashed = buildSet {
+            if (sgFp32Crashed) addAll(SgTierPolicy.crashSet(SgTier.FP32))
+            if (sgQ16Crashed) add(SgTier.Q16); if (sgQ8Crashed) add(SgTier.Q8)
         }
-        return tier to need
+        return SgTierPolicy.Env(has, crashed, availMb(), totalMb()) { sg.weightsMb(it) }
+    }
+
+    /** Codice dell'ultima chiusura dell'app (Android 11+), null se non si sa. */
+    private fun lastExitCode(): Int? {
+        if (android.os.Build.VERSION.SDK_INT < 30) return null
+        return runCatching {
+            val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            am.getHistoricalProcessExitReasons(ctx.packageName, 0, 1).firstOrNull()?.reason
+        }.getOrNull()
     }
 
     init {
-        // l'ultima volta la piena precisione è stata interrotta mentre caricava o calcolava: Android ha chiuso l'app
+        // l'ultima volta Android ha chiuso l'app mentre il trasformatore caricava o calcolava: si segna quel livello
+        // come «troppo pesante per questo telefono» e la catena scende (32 → 16 → 8 → 4 bit, mai al contrario).
+        // Una chiusura voluta (arresto forzato, aggiornamento dell'app) non conta.
         if (sgLoadingMark.exists()) {
-            val what = runCatching { sgLoadingMark.readText().trim() }.getOrDefault("")
+            val lines = runCatching { sgLoadingMark.readLines().map { it.trim() } }.getOrDefault(emptyList())
             sgLoadingMark.delete()
-            if (what == SgTier.Q16.name) {
-                sgQ16Crashed = true
-                prefs.edit().putBoolean("sgQ16Crashed", true).apply()
-                sgMsg = "Il 16 bit ha fatto chiudere l'app per memoria: da ora si usa da solo l'8 bit. Puoi riprovarlo in Opzioni."
-            } else {
-                sgFp32Crashed = true
-                prefs.edit().putBoolean("sgFp32Crashed", true).apply()
-                sgMsg = "La piena precisione ha fatto chiudere l'app: da ora si usa da sola la versione a 16 bit o a 8 bit (se scaricata). " +
-                    "Puoi riprovarla in Opzioni."
+            val tier = SgTier.entries.firstOrNull { it.name == lines.getOrNull(0) } ?: SgTier.FP32
+            val jobId = lines.getOrNull(1).orEmpty()
+            val code = lastExitCode()
+            val wanted = code == android.app.ApplicationExitInfo.REASON_USER_STOPPED ||
+                code == android.app.ApplicationExitInfo.REASON_USER_REQUESTED ||
+                code == android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED
+            if (jobId.isNotBlank()) runCatching {
+                MemLog(File(store.dir(jobId), "diagnosi/memoria.txt"), ctx)
+                    .note("CHIUSURA durante ${tier.name}: ${lastExitReason() ?: "motivo non noto"}" + (if (wanted) " (voluta: livello non segnato)" else ""))
+            }
+            if (!wanted) when (tier) {
+                SgTier.Q16 -> {
+                    sgQ16Crashed = true
+                    prefs.edit().putBoolean("sgQ16Crashed", true).apply()
+                    sgMsg = "Il 16 bit ha fatto chiudere l'app per memoria: da ora si usa da solo l'8 bit. Puoi riprovarlo in Opzioni."
+                }
+                SgTier.Q8 -> {
+                    sgQ8Crashed = true
+                    prefs.edit().putBoolean("sgQ8Crashed", true).apply()
+                    sgMsg = "L'8 bit ha fatto chiudere l'app per memoria: da ora si usa da solo il 4 bit. Puoi riprovarlo in Opzioni."
+                }
+                SgTier.Q4 -> sgMsg = "Il 4 bit ha fatto chiudere l'app: è il livello più leggero, chiudi le altre app o abbassa i gettoni in Opzioni."
+                else -> {
+                    sgFp32Crashed = true
+                    prefs.edit().putBoolean("sgFp32Crashed", true).apply()
+                    sgMsg = "La piena precisione ha fatto chiudere l'app: da ora si usa da sola la versione a 16 bit o a 8 bit (se scaricata). " +
+                        "Puoi riprovarla in Opzioni."
+                }
             }
         }
     }
@@ -868,18 +888,30 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Rapporto di prova (più le note di diagnosi dello scontorno) negli appunti, da incollare in chat:
      * più semplice del menu di condivisione. Testo compatto (senza rientri) per stare negli appunti.
      */
-    fun copyReport(id: String) {
+    /** Testo del rapporto (null se non c'è): lo stesso che va negli appunti, da mostrare prima di copiarlo. */
+    fun reportText(id: String): String? {
         val f = store.file(id, "rapporto.json")
-        if (!f.exists()) { toast = "Nessun rapporto: rielabora il modello con questa versione dell'app."; return }
+        if (!f.exists()) { toast = "Nessun rapporto: rielabora il modello con questa versione dell'app."; return null }
         val sb = StringBuilder()
         sb.append("RAPPORTO FOTO3D · ").append(jobs[id]?.engineLabel ?: "").append(" · app ").append(BuildConfig.VERSION_NAME).append('\n')
         sb.append(runCatching { JSONObject(f.readText()).toString() }.getOrElse { f.readText() })
         File(store.dir(id), "diagnosi").listFiles { x -> x.name.endsWith(".txt") }?.sortedBy { it.name }?.forEach { t ->
             sb.append("\n--- ").append(t.name).append('\n').append(t.readText().take(4000))
         }
+        // niente percorsi interni del telefono (contengono il nome del pacchetto e dell'utente Android)
+        return sb.toString().replace(ctx.filesDir.parent ?: "\u0000", "…").replace(ctx.cacheDir.path, "…")
+    }
+
+    /** Copia negli appunti il testo già mostrato all'utente (segnato come sensibile: Android 13+ non lo mostra in anteprima). */
+    fun copyReport(text: String) {
         val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
-        cm.setPrimaryClip(android.content.ClipData.newPlainText("Rapporto Foto3D", sb.toString()))
-        toast = "Rapporto copiato (${sb.length / 1000} kB di testo): incollalo nella chat con Claude"
+        val clip = android.content.ClipData.newPlainText("Rapporto Foto3D", text)
+        clip.description.extras = android.os.PersistableBundle().apply {
+            putBoolean(if (android.os.Build.VERSION.SDK_INT >= 33) android.content.ClipDescription.EXTRA_IS_SENSITIVE
+                       else "android.content.extra.IS_SENSITIVE", true)
+        }
+        cm.setPrimaryClip(clip)
+        toast = "Rapporto copiato (${text.length / 1000} kB di testo): incollalo nella chat con Claude"
     }
 
     fun shareReport(id: String, open: (Intent) -> Unit) {
@@ -2013,8 +2045,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     var (tier, needMb) = sgPickTier(prec)
                     val showWait: (String) -> Unit = { msg -> viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = msg), false) } } }
                     // 16 bit: si aspetta al massimo un minuto, poi si ripiega sull'8 bit invece di farsi chiudere da Android
-                    if (tier == SgTier.Q16 && sg.hasQ8 && !awaitMemory(needMb, "", giveUpSec = 60, show = showWait)) {
-                        tier = SgTier.Q8; needMb = sg.weightsMb(SgTier.Q8) + 900
+                    val mlog = MemLog(File(dir, "diagnosi/memoria.txt"), ctx)
+                    mlog.mark("scelto ${tier.name} (precisione chiesta $prec, servono ~$needMb MB)")
+                    val lighter = if (tier == SgTier.Q16) SgTierPolicy.lighter(tier, sgEnv()) else null
+                    if (lighter != null && !awaitMemory(needMb, "", giveUpSec = 60, show = showWait)) {
+                        tier = lighter; needMb = SgTierPolicy.needMb(lighter) { sg.weightsMb(it) }
+                        mlog.mark("dopo un minuto senza memoria: ripiego su ${tier.name}")
                     }
                     // se la memoria è occupata da altro, si aspetta invece di farsi chiudere da Android
                     awaitMemory(needMb, if (tier.file == "transformer_fp32.onnx") "In Opzioni puoi scegliere «16 bit» (metà memoria, forma quasi identica) o «8 bit» (un quarto)." else "", show = showWait)
@@ -2029,8 +2065,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                                  else "Forma 3D: carico il motore · ${tier.label}$why (${wMb} MB di pesi, liberi ${freeMb} MB)…")
                     }
                     // segno di caricamento: se Android chiude l'app durante la piena precisione, al prossimo avvio si sa
-                    val isFp32 = tier.file == "transformer_fp32.onnx" || tier == SgTier.Q16
-                    if (isFp32) runCatching { sgLoadingMark.writeText(tier.name) }
+                    // (vale per ogni livello: anche l'8 bit, se fa chiudere l'app, va segnato per scendere al 4)
+                    runCatching { sgLoadingMark.writeText(tier.name + "\n" + id) }
+                    mlog.mark("carico ${tier.name} (${wMb} MB di pesi)")
                     val tPass = System.currentTimeMillis()
                     var paused = 0L
                     val meta = JSONObject().put("steps", steps).put("prec", prec).put("full", prec == "fp32").put("tokens", tokens).put("cfg", cfg.toDouble()).put("seed", seed)
@@ -2043,6 +2080,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             }
                         }) { i, tot ->
                         Stop.check()
+                        if (i == startStep + 1 || i == tot || i % 5 == 0) mlog.mark("passo $i di $tot")
                         // rallentatore: memoria agli sgoccioli o telefono troppo caldo → pausa fra un passo e l'altro
                         val p0 = System.currentTimeMillis()
                         pauseWhileLowMemory { msg ->
@@ -2056,7 +2094,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             progress[id] = i.toFloat() / tot
                         }
                     }
-                    } finally { if (isFp32) sgLoadingMark.delete() }
+                    } finally { sgLoadingMark.delete() }
+                    mlog.mark("forma finita")
                     TripoEngine.saveFloats(File(dir, "latent.bin"), lat)
                     File(dir, "latent.json").writeText(JSONObject(meta.toString()).toString())
                     ckBin.delete(); ckJson.delete()
@@ -2330,17 +2369,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val tag = if (out.faces.size > 1) "Testa ${h + 1}" else "Testa"
                     when {
                         fit == null -> notesExtra.add("$tag: non adattata (il viso non incontra il volume).")
-                        fit.err > 0.06f -> notesExtra.add("$tag: non usata, i punti del viso non tornano con una testa (errore ${(fit.err * 100).roundToInt()}%).")
+                        fit.err > Thresholds.HEAD_FIT_MAX_ERROR -> notesExtra.add("$tag: non usata, i punti del viso non tornano con una testa (errore ${(fit.err * 100).roundToInt()}%).")
                         // la testa adattata ai punti è più affidabile della sagoma su cranio e nuca (capelli corti, colletto,
                         // testa tagliata dal bordo): sotto il 60% è un'altra cosa, sopra si usa ritagliata sulla sagoma
-                        agree < 0.6f -> notesExtra.add("$tag: non usata, cadrebbe fuori dalla sagoma (${(agree * 100).roundToInt()}%).")
+                        agree < Thresholds.HEAD_MIN_INSIDE -> notesExtra.add("$tag: non usata, cadrebbe fuori dalla sagoma (${(agree * 100).roundToInt()}%).")
                         else -> {
-                            val g = HeadFit.guide(fit, mf.view, 0.85f, k, thr, mf.photo.prep.mask)
+                            val g = HeadFit.guide(fit, mf.view, Thresholds.HEAD_STRENGTH, k, thr, mf.photo.prep.mask)
                             val ch = HeadFit.apply(grid, n, r, g)
-                            guides.add(g); js.put("celle_aggiunte", ch)
+                            guides.add(g); js.put("celle_aggiunte", ch).put("fascia", Thresholds.headBand(agree))
                             notesExtra.add("$tag: retro e lati completati dalla testa adattata ai punti del viso" +
                                 (if (fit.densePoints > 0) " (rifinita su ${fit.densePoints} punti)" else "") +
-                                " (accordo ${(agree * 100).roundToInt()}%" + (if (agree < 0.85f) ", ritagliata sulla sagoma della foto" else "") + ", " +
+                                " (accordo ${(agree * 100).roundToInt()}%: ${Thresholds.headBand(agree)}, " +
                                 "${ch} celle aggiunte; capelli e cappelli restano).")
                         }
                     }
@@ -2364,7 +2403,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val agree = hand?.let { HandParts.agreement(it, mf.view, mf.photo.prep.mask) } ?: 0f
                     report.put("mano_${h + 1}", JSONObject().put("messa", hand != null).put("accordo_sagoma", agree.toDouble()))
                     if (hand == null) notesExtra.add("Mano ${h + 1}: non ricostruita (il polso non incontra il volume).")
-                    else if (agree < 0.85f) notesExtra.add("Mano ${h + 1}: non ricostruita, cadrebbe fuori dalla sagoma (${(agree * 100).roundToInt()}%).")
+                    else if (agree < Thresholds.HAND_MIN_INSIDE) notesExtra.add("Mano ${h + 1}: non ricostruita, cadrebbe fuori dalla sagoma (${(agree * 100).roundToInt()}%).")
                     else {
                         HandParts.apply(grid, n, thr, r, hand, k)
                         placed.add(hand)

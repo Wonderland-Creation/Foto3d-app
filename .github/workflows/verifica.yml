@@ -21,5 +21,9 @@ jobs:
           chmod +x gradlew
           { ./gradlew --no-daemon assembleRelease -PversionCode="$GITHUB_RUN_NUMBER" -PmodelUrl="https://github.com/$GITHUB_REPOSITORY/releases/download/modello-v1" -PimageModelUrl="https://github.com/$GITHUB_REPOSITORY/releases/download/immagini-v1" ; } 2>&1 | tee log.txt || { echo "::error title=Compilazione::$(grep -E '^e: |error:|FAILED|What went wrong' -A3 log.txt | head -n 40 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
           cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Foto3D-prova.apk"
+      - name: Test (senza telefono)
+        shell: bash -eo pipefail {0}
+        run: |
+          { ./gradlew --no-daemon testReleaseUnitTest ; } 2>&1 | tee test.txt || { echo "::error title=Test::$(grep -E 'FAILED|AssertionError|expected|Exception' -A2 test.txt | head -n 40 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
       - uses: actions/upload-artifact@v4
         with: { name: Foto3D-prova-apk, path: Foto3D-prova.apk, retention-days: 7 }

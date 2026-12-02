@@ -71,6 +71,9 @@ dependencies {
     implementation("androidx.core:core-ktx:1.15.0")
     implementation("org.jetbrains.kotlinx:kotlinx-coroutines-android:1.9.0")
 
+    // test JVM (senza telefono): catena di ripiego della memoria, superficie chiusa, soglie
+    testImplementation("junit:junit:4.13.2")
+
     // IA sul telefono
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
     // scontorno soggetto on-device (Google Play services, gratuito, offline dopo il primo download)

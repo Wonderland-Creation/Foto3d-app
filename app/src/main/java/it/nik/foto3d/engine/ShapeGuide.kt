@@ -179,10 +179,10 @@ object ShapeGuide {
     }
 
     /** Accordo minimo fra stima di profondità e modello per usarla (sotto è rumore: illustrazioni, luce strana). */
-    var minCorr = 0.55f
+    var minCorr = Thresholds.DEPTH_MIN_AGREEMENT
 
     /** Fiducia 0..1 in una stima di profondità dall'accordo col modello: piena da 0,85 in su. */
-    fun trust(corr: Float) = ((corr - minCorr) / (0.85f - minCorr)).coerceIn(0f, 1f)
+    fun trust(corr: Float) = ((corr - minCorr) / (Thresholds.DEPTH_FULL_TRUST - minCorr)).coerceIn(0f, 1f)
 
     /**
      * Freno sulle pendenze: lo spostamento non può cambiare più di [maxStep] fra due pixel vicini (due passate,
