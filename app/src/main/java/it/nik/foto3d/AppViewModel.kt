@@ -1081,14 +1081,53 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** La ricodifica in JPEG perde l'EXIF: si riporta la focale equivalente (serve all'avviso «grandangolo»). */
+    /**
+     * La ricodifica in JPEG perde l'EXIF: si riportano la focale equivalente (serve all'avviso «grandangolo») e i dati
+     * dello scatto che servono a leggere il rapporto di prova (ISO, tempo, diaframma, flash), più il formato del file
+     * originale, scritto nella descrizione dell'immagine (la copia è sempre JPEG).
+     */
     private fun copyFocal(u: Uri, f: File) = runCatching {
-        val mm = ctx.contentResolver.openInputStream(u)?.use {
-            android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
-        } ?: 0
-        if (mm > 0) android.media.ExifInterface(f.path).apply {
-            setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, mm.toString()); saveAttributes()
+        val src = ctx.contentResolver.openInputStream(u)?.use { android.media.ExifInterface(it) }
+        val out = android.media.ExifInterface(f.path)
+        if (src != null) {
+            val mm = src.getAttributeInt(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
+            if (mm > 0) out.setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, mm.toString())
+            for (t in SHOT_TAGS) src.getAttribute(t)?.let { out.setAttribute(t, it) }
         }
+        val mime = ctx.contentResolver.getType(u) ?: u.lastPathSegment?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        if (mime.isNotEmpty()) out.setAttribute(android.media.ExifInterface.TAG_IMAGE_DESCRIPTION, "$SRC_PREFIX$mime")
+        out.saveAttributes()
+    }
+
+    /**
+     * Dati dello scatto di ogni foto del modello, per il rapporto: senza di questi, quando una foto va male non si
+     * capisce se è colpa della formula o dell'acquisizione (rumore ad ISO alto, flash frontale, HEIC ricompresso…).
+     */
+    private fun shotReport(dir: File): JSONArray {
+        val arr = JSONArray()
+        for (i in 0 until 8) {
+            val f = File(dir, "input_$i.jpg").takeIf { it.exists() } ?: continue
+            val o = JSONObject().put("foto", i + 1)
+            runCatching {
+                val e = android.media.ExifInterface(f.path)
+                fun put(k: String, v: Any?) { if (v != null) o.put(k, v) }
+                put("iso", e.getAttributeInt(android.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, 0).takeIf { it > 0 })
+                put("tempo_s", e.getAttributeDouble(android.media.ExifInterface.TAG_EXPOSURE_TIME, 0.0).takeIf { it > 0 }
+                    ?.let { if (it < 1) "1/${(1 / it).roundToInt()}" else "%.1f".format(it) })
+                put("diaframma", e.getAttributeDouble(android.media.ExifInterface.TAG_F_NUMBER, 0.0).takeIf { it > 0 }
+                    ?.let { "f/%.1f".format(it) })
+                // bit 0 del campo Flash: 1 = il flash è scattato
+                put("flash", e.getAttribute(android.media.ExifInterface.TAG_FLASH)?.toIntOrNull()?.let { (it and 1) == 1 })
+                put("focale_35mm", e.getAttributeInt(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0).takeIf { it > 0 })
+                put("formato", e.getAttribute(android.media.ExifInterface.TAG_IMAGE_DESCRIPTION)
+                    ?.takeIf { it.startsWith(SRC_PREFIX) }?.removePrefix(SRC_PREFIX))
+                put("lato_px", maxOf(e.getAttributeInt(android.media.ExifInterface.TAG_IMAGE_WIDTH, 0),
+                    e.getAttributeInt(android.media.ExifInterface.TAG_IMAGE_LENGTH, 0)).takeIf { it > 0 })
+            }
+            if (o.length() == 1) o.put("nota", "nessun dato di scatto (fotogramma di video o foto senza EXIF)")
+            arr.put(o)
+        }
+        return arr
     }
 
     /**
@@ -2423,6 +2462,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .put("opzioni", JSONObject().put("profondita", guideDepth).put("forza", guideStrength.toDouble()).put("viso", guideFace)
                     .put("preelaborazione", enhanceInput).put("mani", guideHands).put("mani_ricostruite", guideHandParts).put("testa_dai_punti", guideHead).put("retro_libreria", guideLib).put("acceleratore", accel)
                     .put("scalpello", refineSurface && sculptSurface).put("dettaglio_foto", photoDetail.toDouble()))
+                .put("scatto", shotReport(dir))
             File(dir, "rapporto.json").writeText(report.toString(2))
         }
         withContext(Dispatchers.Main) {
@@ -3072,6 +3112,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** Bianco PLA: non 1.0, altrimenti in luce piena il modello «brucia» e non si leggono i dettagli. */
         const val WHITE = 0.93f
+        /** Prefisso del formato originale nella descrizione EXIF della copia JPEG. */
+        private const val SRC_PREFIX = "Foto3D origine "
+        /** Dati dello scatto copiati dall'originale: servono a leggere il rapporto (rumore, flash). */
+        private val SHOT_TAGS = arrayOf(
+            android.media.ExifInterface.TAG_PHOTOGRAPHIC_SENSITIVITY, android.media.ExifInterface.TAG_EXPOSURE_TIME,
+            android.media.ExifInterface.TAG_F_NUMBER, android.media.ExifInterface.TAG_FLASH)
         fun fmtTime(s: Int) = if (s < 60) "$s s" else "${s / 60} min ${(s % 60).toString().padStart(2, '0')} s"
     }
 }
