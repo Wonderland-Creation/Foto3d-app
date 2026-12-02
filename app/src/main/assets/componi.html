@@ -1,0 +1,852 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Componi</title>
+<style>
+/* Componi: modello + oggetti aggiunti (cappello, borsa, ali…). Stesso stile del visore. */
+:root {
+  --bg: #eef0f2; --panel: #ffffff; --ink: #1b1f24; --muted: #5d6670; --line: #d9dde2; --chip: #f1f3f5;
+  --accent: #d9730d; --accent-ink: #ffffff; --stage: #e4e7ea; --sel: #2f7de1;
+  --f-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "IBM Plex Sans", "Segoe UI", Roboto, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #15181c; --panel: #1d2126; --ink: #e8eaed; --muted: #9aa3ad; --line: #2e343b; --chip: #262b31;
+    --accent: #f08a24; --accent-ink: #1a0d02; --stage: #101316; --sel: #5aa2ff; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #15181c; --panel: #1d2126; --ink: #e8eaed; --muted: #9aa3ad; --line: #2e343b; --chip: #262b31;
+  --accent: #f08a24; --accent-ink: #1a0d02; --stage: #101316; --sel: #5aa2ff; color-scheme: dark;
+}
+html, body { height: 100%; margin: 0; }
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+body { background: var(--bg); color: var(--ink); font: 15px var(--f-body); display: flex; flex-direction: column; overflow: hidden; }
+header { display: flex; align-items: center; gap: 10px; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--panel); }
+header h1 { font: 700 19px var(--f-display); margin: 0; }
+header h1 span { color: var(--accent); }
+#base-name { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.btn { appearance: none; border: 1px solid var(--line); background: var(--chip); color: var(--ink); font: 500 14px/1 var(--f-body);
+  padding: 10px 14px; border-radius: 10px; cursor: pointer; white-space: nowrap; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.btn.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+.btn:disabled { opacity: .45; }
+.btn.danger { color: #d33; }
+#stage { position: relative; flex: 1 1 auto; min-height: 240px; background: var(--stage); touch-action: none; }
+#stage canvas { display: block; width: 100%; height: 100%; }
+#hud { position: absolute; left: 10px; top: 10px; font: 500 12px var(--f-mono); color: var(--muted);
+  background: color-mix(in srgb, var(--panel) 85%, transparent); padding: 6px 8px; border-radius: 8px; pointer-events: none; }
+#modes { position: absolute; right: 10px; top: 10px; display: flex; gap: 6px; }
+#modes button { height: 36px; padding: 0 10px; border-radius: 9px; border: 1px solid var(--line);
+  background: color-mix(in srgb, var(--panel) 92%, transparent); color: var(--ink); font: 600 12px var(--f-body); }
+#modes button.on { border-color: var(--accent); color: var(--accent); }
+#busy { position: absolute; inset: 0; display: grid; place-items: center; background: color-mix(in srgb, var(--stage) 70%, transparent); }
+#busy div { background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px; font-weight: 600; }
+#panel { background: var(--panel); border-top: 1px solid var(--line); padding: 10px 16px calc(12px + env(safe-area-inset-bottom, 0px));
+  max-height: 48%; overflow-y: auto; flex: 0 0 auto; display: grid; gap: 10px; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.list { display: flex; gap: 8px; overflow-x: auto; padding-bottom: 2px; }
+.chip { appearance: none; border: 1px solid var(--line); background: var(--chip); color: var(--ink); border-radius: 999px;
+  padding: 8px 12px; font: 500 13px var(--f-body); cursor: pointer; white-space: nowrap; }
+.chip.on { border-color: var(--sel); background: color-mix(in srgb, var(--sel) 16%, var(--chip)); }
+.hint { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 0; }
+.msg { font-size: 13px; color: var(--accent); margin: 0; min-height: 1em; }
+input[type=text] { width: 100%; font: 15px var(--f-body); padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line);
+  background: var(--chip); color: var(--ink); }
+input[type=range] { flex: 1; accent-color: var(--accent); }
+h2 { font: 700 13px var(--f-body); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 8px 0 6px; }
+.swatch { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--line); padding: 0; cursor: pointer; }
+.swatch.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--panel) inset; }
+#sheet, #save-sheet { position: fixed; inset: 0; background: rgb(0 0 0 / .45); display: flex; align-items: flex-end; z-index: 5; }
+#sheet > div, #save-sheet > div { background: var(--panel); width: 100%; max-height: 82%; overflow-y: auto; border-radius: 18px 18px 0 0;
+  padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px)); display: grid; gap: 10px; }
+.tabs { display: flex; gap: 4px; }
+.tab { flex: 1; appearance: none; border: 0; background: none; color: var(--muted); font: 600 14px var(--f-body);
+  padding: 9px 4px; border-bottom: 2px solid transparent; }
+.tab.on { color: var(--ink); border-color: var(--accent); }
+.grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(100px, 1fr)); gap: 8px; }
+.pick { appearance: none; border: 1px solid var(--line); background: var(--chip); color: var(--ink); border-radius: 12px;
+  padding: 12px 8px; font: 500 13px var(--f-body); text-align: center; cursor: pointer; overflow: hidden; text-overflow: ellipsis; }
+.pick b { display: block; font-size: 22px; margin-bottom: 4px; }
+.pick.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+</style>
+</head>
+<body>
+<header>
+  <h1>Componi<span>3D</span></h1>
+  <div id="base-name">…</div>
+  <button class="btn primary" id="save" disabled>Salva</button>
+</header>
+
+<div id="stage">
+  <div id="hud"></div>
+  <div id="modes" hidden>
+    <button data-m="translate" class="on">Sposta</button><button data-m="rotate">Ruota</button><button data-m="scale">Scala</button>
+  </div>
+  <div id="busy"><div id="busy-t">Carico il modello…</div></div>
+</div>
+
+<section id="panel">
+  <div class="row">
+    <button class="btn primary" id="add">＋ Aggiungi oggetto</button>
+    <button class="btn" id="flip" title="Se destra e sinistra risultano scambiate">⇅ Il davanti è dietro</button>
+  </div>
+  <p class="msg" id="msg"></p>
+  <div id="objs-box" hidden>
+    <h2>Oggetti aggiunti</h2>
+    <div class="list" id="objs"></div>
+  </div>
+  <div id="sel-box" hidden>
+    <h2 id="sel-title">Oggetto</h2>
+    <div class="row" style="margin-top:6px">
+      <input type="text" id="where2" placeholder="Dove? es. in testa, nella mano sinistra, sulla schiena">
+    </div>
+    <div class="row" style="margin-top:8px">
+      <button class="btn" id="replace">↻ Posiziona di nuovo</button>
+      <button class="btn" id="mirror">⇋ Copia specchiata</button>
+      <button class="btn danger" id="del">Elimina</button>
+    </div>
+    <div class="row" style="margin-top:8px">
+      <span class="hint">Grandezza</span><input type="range" id="size" min="0.3" max="2.5" step="0.01" value="1">
+    </div>
+    <div class="row" style="margin-top:8px" id="swatches"></div>
+  </div>
+  <p class="hint">Tocca un oggetto per selezionarlo e trascina le frecce per spostarlo. Gli oggetti entrano di 1 mm nel
+    modello, così nella stampa si saldano. Il file salvato contiene tutto in un pezzo unico.</p>
+</section>
+
+<div id="sheet" hidden>
+  <div>
+    <div class="row" style="justify-content:space-between"><b style="font:700 17px var(--f-display)">Aggiungi un oggetto</b>
+      <button class="btn" id="sheet-x">Chiudi</button></div>
+    <div class="tabs">
+      <button class="tab on" data-t="mine">Modelli</button>
+      <button class="tab" data-t="text">Da testo</button>
+      <button class="tab" data-t="shapes">Forme</button>
+      <button class="tab" data-t="file">Da file</button>
+    </div>
+    <div id="t-mine"><div class="grid" id="mine"></div><p class="hint" id="mine-empty" hidden>Nessun altro modello pronto.
+      Crea l'oggetto (es. un cappello) da una foto con «Nuovo», oppure da una descrizione con «Immagini», poi torna qui.</p>
+      <button class="btn" id="go-images" style="margin-top:8px">Crea un oggetto da una descrizione…</button></div>
+    <div id="t-text" hidden>
+      <input type="text" id="t3d" maxlength="120" placeholder="es. cappello da cowboy marrone · ali di angelo · a red umbrella">
+      <p class="hint" style="margin-top:6px">Descrivi l'oggetto: il telefono disegna un'immagine e la trasforma in 3D
+        (circa 1–3 minuti, offline). Capisce l'inglese e le parole italiane più comuni (cappello, borsa, ali, corona, colori…).</p>
+      <p class="hint" id="t3d-missing" hidden></p>
+    </div>
+    <div id="t-shapes" hidden><div class="grid" id="shapes"></div></div>
+    <div id="t-file" hidden>
+      <button class="btn" id="pick-file">Scegli un file (STL, OBJ, PLY, GLB, 3MF)</button>
+      <input type="file" id="file" hidden accept=".stl,.obj,.ply,.glb,.gltf,.3mf,model/*,application/octet-stream">
+      <p class="hint" id="file-name" style="margin-top:6px"></p>
+    </div>
+    <label class="hint" for="where">Dove va? (facoltativo: se lo lasci vuoto decide dal nome)</label>
+    <input type="text" id="where" placeholder="es. in testa · nella mano destra · sulla schiena · accanto ai piedi">
+    <input type="text" id="what" placeholder="Cos'è? (es. cappello, borsa, ali) – aiuta a scegliere il posto">
+    <button class="btn primary" id="sheet-ok" disabled>Aggiungi e posiziona</button>
+  </div>
+</div>
+
+<div id="save-sheet" hidden>
+  <div>
+    <b style="font:700 17px var(--f-display)">Salva come nuovo modello</b>
+    <input type="text" id="save-name" maxlength="60">
+    <p class="hint">Il modello originale resta com'è. Il nuovo compare nello Storico con STL e 3MF pronti per la stampa.</p>
+    <div class="row"><button class="btn primary" id="save-ok">Salva</button><button class="btn" id="save-x">Annulla</button></div>
+  </div>
+</div>
+
+<script type="importmap">
+{"imports": {"three": "./lib/three/build/three.module.js", "three/addons/": "./lib/three/examples/jsm/"}}
+</script>
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import {TransformControls} from 'three/addons/controls/TransformControls.js';
+
+const $ = s => document.querySelector(s);
+const APP = window.Foto3D || null;   // ponte con l'app Android (assente nel browser di prova)
+const q = new URLSearchParams(location.search);
+const BASE_ID = q.get('base') || '';
+const msg = t => { $('#msg').textContent = t || '' };
+const busy = t => { $('#busy').hidden = !t; if (t) $('#busy-t').textContent = t };
+
+// ------------------------------------------------------------------ scena (Z in su, mm, davanti verso −Y)
+const stage = $('#stage');
+const renderer = new THREE.WebGLRenderer({antialias: true});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+stage.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(40, 1, 0.5, 5000);
+camera.up.set(0, 0, 1);
+const orbit = new OrbitControls(camera, renderer.domElement);
+orbit.enableDamping = true;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x445566, 1.1));
+const sun = new THREE.DirectionalLight(0xffffff, 1.6); sun.position.set(-1, -2, 3); scene.add(sun);
+const fill = new THREE.DirectionalLight(0xffffff, 0.5); fill.position.set(2, 1, 1); scene.add(fill);
+const gizmo = new TransformControls(camera, renderer.domElement);
+gizmo.setSize(1.15);
+gizmo.addEventListener('dragging-changed', e => { orbit.enabled = !e.value; if (!e.value) afterEdit() });
+scene.add(gizmo);
+let grid = null;
+
+function themeStage() {
+  const c = getComputedStyle(document.documentElement).getPropertyValue('--stage').trim();
+  scene.background = new THREE.Color(c || '#e4e7ea');
+}
+themeStage();
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeStage);
+function resize() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  renderer.setSize(w, h, false); camera.aspect = w / Math.max(h, 1); camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(stage);
+
+const state = {base: null, baseV: null, objs: [], sel: null, flipped: false};
+const COLORS = ['#c9ccd1', '#f2f2f2', '#2b2b2b', '#d23c3c', '#e08a1e', '#f0c419', '#3aa655', '#2f7de1', '#8c4fd1', '#8b5a2b'];
+
+// ------------------------------------------------------------------ lettura dei modelli dell'app (preview.bin)
+function parseBin(buf) {
+  const dv = new DataView(buf);
+  if (dv.getInt32(0, true) !== 0x4D334446) throw new Error('file non valido');
+  const nv = dv.getInt32(4, true), nt = dv.getInt32(8, true), hasC = dv.getInt32(12, true) === 1;
+  let o = 16;
+  const pos = new Float32Array(buf.slice(o, o + nv * 12)); o += nv * 12;
+  const idx = new Uint32Array(buf.slice(o, o + nt * 12)); o += nt * 12;
+  const col = hasC ? new Float32Array(buf.slice(o, o + nv * 12)) : null;
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setIndex(new THREE.BufferAttribute(idx, 1));
+  if (col) g.setAttribute('color', new THREE.BufferAttribute(col, 3));
+  g.computeVertexNormals();
+  return g;
+}
+async function fetchJob(id) {
+  const r = await fetch('/lavoro/' + encodeURIComponent(id) + '.bin');
+  if (!r.ok) throw new Error('modello non trovato');
+  return parseBin(await r.arrayBuffer());
+}
+
+// ------------------------------------------------------------------ forme base (in mm, appoggiate su z = 0)
+const SHAPES = [
+  ['sfera', '●', 'palla', () => new THREE.SphereGeometry(10, 48, 32)],
+  ['cubo', '■', 'cubo', () => new THREE.BoxGeometry(20, 20, 20)],
+  ['cilindro', '▮', 'bastone', () => new THREE.CylinderGeometry(4, 4, 40, 40).rotateX(Math.PI / 2)],
+  ['cono', '▲', 'cappello a punta', () => new THREE.ConeGeometry(10, 22, 48).rotateX(Math.PI / 2)],
+  ['ciambella', '◯', 'aureola', () => new THREE.TorusGeometry(10, 2.4, 20, 64)],
+  ['cuore', '♥', 'cuore', heart],
+  ['stella', '★', 'stella', star],
+  ['capsula', '⬭', 'oggetto', () => new THREE.CapsuleGeometry(5, 14, 8, 24).rotateX(Math.PI / 2)],
+];
+function extrude(shape, depth) {
+  const g = new THREE.ExtrudeGeometry(shape, {depth, bevelEnabled: true, bevelSize: 0.8, bevelThickness: 0.8, bevelSegments: 3, curveSegments: 24});
+  return g.rotateX(Math.PI / 2);  // in piedi, rivolto verso −Y
+}
+function heart() {
+  const s = new THREE.Shape();
+  s.moveTo(0, -9); s.bezierCurveTo(-2, -6, -11, -1, -11, 5); s.bezierCurveTo(-11, 10, -5, 12, 0, 7);
+  s.bezierCurveTo(5, 12, 11, 10, 11, 5); s.bezierCurveTo(11, -1, 2, -6, 0, -9);
+  return extrude(s, 5);
+}
+function star() {
+  const s = new THREE.Shape();
+  for (let i = 0; i < 10; i++) {
+    const r = i % 2 ? 5 : 12, a = Math.PI / 2 + i * Math.PI / 5;
+    i ? s.lineTo(r * Math.cos(a), r * Math.sin(a)) : s.moveTo(r * Math.cos(a), r * Math.sin(a));
+  }
+  return extrude(s, 4);
+}
+
+// ------------------------------------------------------------------ file 3D
+async function parseFile(file) {
+  const ext = file.name.split('.').pop().toLowerCase();
+  const buf = await file.arrayBuffer();
+  if (ext === 'stl') return stlGeometry(buf);
+  if (ext === '3mf') throw new Error('Per i 3MF usa «I miei modelli» o esporta in STL.');
+  let root;
+  if (ext === 'obj') { const {OBJLoader} = await import('three/addons/loaders/OBJLoader.js'); root = new OBJLoader().parse(new TextDecoder().decode(buf)) }
+  else if (ext === 'ply') { const {PLYLoader} = await import('three/addons/loaders/PLYLoader.js'); root = new THREE.Mesh(new PLYLoader().parse(buf)) }
+  else if (ext === 'glb' || ext === 'gltf') {
+    const {GLTFLoader} = await import('three/addons/loaders/GLTFLoader.js');
+    root = await new Promise((ok, ko) => new GLTFLoader().parse(ext === 'glb' ? buf : new TextDecoder().decode(buf), '', g => ok(g.scene), ko));
+    root.rotation.x = Math.PI / 2;  // glTF ha Y in su
+  } else throw new Error('formato non supportato: .' + ext);
+  return mergeTree(root);
+}
+function stlGeometry(buf) {
+  const dv = new DataView(buf);
+  const n = buf.byteLength >= 84 ? dv.getUint32(80, true) : 0;
+  let pos;
+  if (n > 0 && buf.byteLength === 84 + n * 50) {
+    pos = new Float32Array(n * 9);
+    for (let i = 0; i < n; i++) for (let k = 0; k < 9; k++) pos[i * 9 + k] = dv.getFloat32(84 + i * 50 + 12 + k * 4, true);
+  } else {
+    const t = new TextDecoder().decode(buf), a = [];
+    const re = /vertex\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)\s+([-+0-9.eE]+)/g; let m;
+    while ((m = re.exec(t))) a.push(+m[1], +m[2], +m[3]);
+    if (!a.length) throw new Error('STL non leggibile');
+    pos = new Float32Array(a);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+}
+function mergeTree(root) {
+  root.updateMatrixWorld(true);
+  const parts = [];
+  root.traverse(o => {
+    if (!o.isMesh || !o.geometry) return;
+    const g = (o.geometry.index ? o.geometry.toNonIndexed() : o.geometry.clone());
+    g.applyMatrix4(o.matrixWorld);
+    parts.push(g.attributes.position.array);
+  });
+  if (!parts.length) throw new Error('nessuna superficie nel file');
+  const pos = new Float32Array(parts.reduce((s, p) => s + p.length, 0));
+  let o = 0; for (const p of parts) { pos.set(p, o); o += p.length }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.computeVertexNormals();
+  return g;
+}
+
+// ------------------------------------------------------------------ dove va (porta di piazza.py del Mac)
+const ZONES = {
+  terra: ['accanto', 'vicino', 'di fianco', 'a terra', 'per terra', 'sulla base', 'beside', 'next to', 'ground'],
+  testa: ['testa', 'capo', 'head', 'in cima', 'sopra la testa', 'on top', 'top of'],
+  viso: ['viso', 'faccia', 'occhi', 'naso', 'face', 'eyes', 'nose'],
+  collo: ['collo', 'neck', 'gola'],
+  mano: ['mano', 'mani', 'hand', 'hands', 'in pugno', 'tiene', 'tenere', 'holding', 'hold'],
+  spalla: ['spalla', 'shoulder', 'sulla spalla'],
+  schiena: ['schiena', 'spalle', 'dietro', 'back', 'behind', 'shoulders'],
+  vita: ['vita', 'fianchi', 'cintura', 'waist', 'hips'],
+  piedi: ['piedi', 'piede', 'feet', 'foot', 'ai piedi'],
+  orecchie: ['orecchie', 'orecchio', 'ear', 'ears'],
+  petto: ['petto', 'pancia', 'davanti', 'chest', 'belly', 'front'],
+};
+const OBJECTS = [
+  [['cappello', 'cappellino', 'berretto', 'cuffia', 'hat', 'cap', 'beanie', 'sombrero', 'cilindro', 'elmo', 'helmet', 'casco',
+    'turbante', 'bandana', 'fiocco', 'bow', 'corna', 'horns', 'aureola', 'halo', 'cappello a punta'], 'testa', 'cappello'],
+  [['corona', 'coroncina', 'crown', 'tiara', 'diadema'], 'testa', 'corona'],
+  [['occhiali', 'occhialini', 'glasses', 'sunglasses', 'goggles', 'maschera', 'mask', 'monocolo'], 'viso', 'occhiali'],
+  [['collana', 'ciondolo', 'medaglia', 'necklace', 'pendant', 'medal', 'sciarpa', 'scarf', 'cravatta', 'tie', 'papillon',
+    'bowtie', 'collare', 'collar'], 'collo', 'collana'],
+  [['ali', 'ala', 'wings', 'wing', 'mantello', 'cape', 'cloak', 'zaino', 'backpack', 'faretra', 'quiver'], 'schiena', 'ali'],
+  [['scarpe', 'scarpa', 'stivali', 'stivale', 'shoes', 'shoe', 'boots', 'boot', 'pantofole', 'slippers', 'pattini', 'skates'], 'piedi', 'scarpe'],
+  [['orecchini', 'orecchino', 'earrings', 'earring'], 'orecchie', 'orecchini'],
+  [['cintura', 'belt', 'cinturone'], 'vita', 'cintura'],
+  [['spada', 'sword', 'bastone', 'stick', 'staff', 'ombrello', 'umbrella', 'bandiera', 'flag', 'scettro', 'scepter', 'bacchetta',
+    'wand', 'lancia', 'spear', 'scopa', 'broom', 'chitarra', 'guitar', 'mazza', 'bat', 'racchetta', 'racket', 'canna', 'rod',
+    'torcia', 'torch', 'candela', 'candle'], 'mano', 'lungo'],
+  [['borsa', 'borsetta', 'bag', 'handbag', 'purse', 'valigia', 'suitcase', 'cestino', 'basket', 'secchiello', 'bucket',
+    'lanterna', 'lantern'], 'mano', 'borsa'],
+  [['fiore', 'fiori', 'flower', 'bouquet', 'mazzo', 'tazza', 'cup', 'mug', 'bicchiere', 'glass', 'telefono', 'phone', 'libro',
+    'book', 'palloncino', 'balloon', 'gelato', 'ice cream', 'mela', 'apple', 'regalo', 'gift', 'pacchetto', 'biscotto', 'cookie',
+    'cuore', 'heart', 'carota', 'carrot', 'osso', 'bone', 'stella', 'star'], 'mano', 'piccolo'],
+  [['palla', 'pallone', 'ball', 'cane', 'cagnolino', 'dog', 'gatto', 'cat', 'riccio', 'hedgehog', 'tartaruga', 'turtle',
+    'coniglio', 'rabbit', 'orsetto', 'teddy', 'pianta', 'plant', 'vaso', 'pot', 'cesto', 'zucca', 'pumpkin', 'albero', 'tree',
+    'casetta', 'house', 'macchina', 'car', 'moto', 'cubo'], 'terra', 'terra'],
+];
+const RIGHT = ['destra', 'destro', 'right', 'dx'], LEFT = ['sinistra', 'sinistro', 'left', 'sx'];
+const BOTH = ['entrambe', 'entrambi', 'tutte e due', 'tutti e due', 'due mani', 'both', 'ai lati', 'coppia', 'pair'];
+const norm = t => ' ' + (t || '').normalize('NFKD').replace(/[̀-ͯ]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, ' ') + ' ';
+const has = (text, words) => words.some(w => text.includes(' ' + norm(w).trim() + ' '));
+
+function interpret(name, instruction) {
+  const ins = norm(instruction), nam = norm(name);
+  let kind = null, zone = null;
+  for (const [words, z, k] of OBJECTS) if (has(nam, words) || has(ins, words)) { kind = k; zone = z; break }
+  for (const [z, words] of Object.entries(ZONES)) if (has(ins, words)) { zone = z; break }
+  if (!zone) { zone = 'terra'; kind = kind || 'terra' }
+  kind = kind || {testa: 'cappello', viso: 'occhiali', mano: 'piccolo', schiena: 'ali', collo: 'collana', piedi: 'scarpe',
+    spalla: 'piccolo', orecchie: 'orecchini', vita: 'cintura', petto: 'piccolo', terra: 'terra'}[zone];
+  const side = has(ins, LEFT) ? 'sinistra' : 'destra';
+  let mirror = ['piedi', 'orecchie'].includes(zone) || has(ins, BOTH);
+  if (mirror && !['mano', 'piedi', 'orecchie', 'terra'].includes(zone)) mirror = false;
+  return {zone, kind, side, mirror};
+}
+
+// misure su una nuvola di punti (array di [x,y,z])
+const median = a => { if (!a.length) return 0; const s = Float64Array.from(a).sort(); return s[s.length >> 1] };
+const ptp = a => a.length ? Math.max(...a) - Math.min(...a) : 0;
+const col = (P, k) => P.map(p => p[k]);
+class Body {
+  constructor(V) {
+    this.V = V;
+    this.lo = [0, 1, 2].map(k => V.reduce((m, p) => Math.min(m, p[k]), Infinity));
+    this.hi = [0, 1, 2].map(k => V.reduce((m, p) => Math.max(m, p[k]), -Infinity));
+    const H = this.H = this.hi[2] - this.lo[2];
+    const top = V.filter(p => p[2] > this.hi[2] - 0.18 * H);
+    const apex = V.reduce((a, p) => p[2] > a[2] ? p : a, V[0]);
+    const near = top.filter(p => Math.hypot(p[0] - apex[0], p[1] - apex[1]) < 0.22 * H);
+    const head = near.length > 30 ? near : top;
+    this.head_c = [median(col(head, 0)), median(col(head, 1)), 0];
+    this.head_top = Math.max(...col(head, 2));
+    this.head_w = ptp(col(head, 0)); this.head_d = ptp(col(head, 1));
+    let best = null;
+    for (let i = 0; i <= 12; i++) {
+      const zz = this.lo[2] + (0.6 + 0.3 * i / 12) * H;
+      const sl = V.filter(p => Math.abs(p[2] - zz) < 0.02 * H && Math.hypot(p[0] - this.head_c[0], p[1] - this.head_c[1]) < 0.3 * H);
+      if (sl.length < 20) continue;
+      const w = ptp(col(sl, 0));
+      if (!best || w < best[0]) best = [w, zz, sl];
+    }
+    if (!best) best = [this.head_w * 0.6, this.hi[2] - 0.25 * H, top];
+    [this.neck_w, this.neck_z] = best;
+    this.neck_front = Math.min(...col(best[2], 1));
+    this.head_h = Math.max(this.head_top - this.neck_z, 1e-3);
+    this.head_cz = (this.head_top + this.neck_z) / 2;
+  }
+  slab(zz, half) { return this.V.filter(p => Math.abs(p[2] - zz) < half) }
+  surfaceFront(x, zz, tol) { const s = this.V.filter(p => Math.abs(p[2] - zz) < tol && Math.abs(p[0] - x) < tol); return s.length ? Math.min(...col(s, 1)) : this.lo[1] }
+  surfaceBack(x, zz, tol) { const s = this.V.filter(p => Math.abs(p[2] - zz) < tol && Math.abs(p[0] - x) < tol); return s.length ? Math.max(...col(s, 1)) : this.hi[1] }
+  hand(side) {
+    const z0 = this.lo[2] + 0.25 * this.H, z1 = this.lo[2] + 0.75 * this.H;
+    let mid = this.V.filter(p => p[2] > z0 && p[2] < z1); if (!mid.length) mid = this.V;
+    const xs = col(mid, 0), mn = Math.min(...xs), mx = Math.max(...xs);
+    const ext = side === 'destra' ? mid.filter(p => p[0] < mn + 0.04 * this.H) : mid.filter(p => p[0] > mx - 0.04 * this.H);
+    return [0, 1, 2].map(k => ext.reduce((s, p) => s + p[k], 0) / ext.length);
+  }
+  feet(side) {
+    const low = this.V.filter(p => p[2] < this.lo[2] + 0.08 * this.H);
+    const mx = median(col(low, 0));
+    let sel = side === 'destra' ? low.filter(p => p[0] < mx) : low.filter(p => p[0] >= mx);
+    if (!sel.length) sel = low;
+    return [median(col(sel, 0)), median(col(sel, 1)), this.lo[2]];
+  }
+  widthAt(zz) { const s = this.slab(zz, 0.03 * this.H); return s.length ? ptp(col(s, 0)) : ptp(col(this.V, 0)) }
+}
+
+/** Matrice (righe) che porta l'oggetto al suo posto. A = punti dell'oggetto nel suo sistema. */
+function place(baseV, A, name, instruction, flipped) {
+  const R = flipped ? [[-1, 0, 0], [0, -1, 0], [0, 0, 1]] : [[1, 0, 0], [0, 1, 0], [0, 0, 1]];
+  const rot = p => [R[0][0] * p[0] + R[0][1] * p[1], R[1][0] * p[0] + R[1][1] * p[1], p[2]];
+  const B = new Body(baseV.map(rot));
+  const {zone, kind, side, mirror} = interpret(name, instruction);
+  const alo = [0, 1, 2].map(k => A.reduce((m, p) => Math.min(m, p[k]), Infinity));
+  const ahi = [0, 1, 2].map(k => A.reduce((m, p) => Math.max(m, p[k]), -Infinity));
+  const ext = [0, 1, 2].map(k => Math.max(ahi[k] - alo[k], 1e-6));
+  const H = B.H, ov = 1.0;
+  const sc = (size, axis) => size / ext[axis];
+  let s, anchor, target, where;
+  if (zone === 'testa') {
+    s = sc(B.head_w * (kind === 'corona' ? 0.85 : 1.08), 0); anchor = 'bottom';
+    const sink = (kind === 'corona' ? 0.12 : 0.22) * ext[2] * s;
+    target = [B.head_c[0], B.head_c[1], B.head_top - sink]; where = 'in testa';
+  } else if (zone === 'viso') {
+    s = sc(B.head_w * 1.02, 0); anchor = 'back';
+    const zz = B.head_cz + 0.08 * B.head_h, tol = Math.max(1.5, 0.08 * B.head_w);
+    const eyes = [-1, 1].map(d => B.surfaceFront(B.head_c[0] + d * 0.25 * B.head_w, zz, tol));
+    target = [B.head_c[0], Math.max(...eyes) + ov, zz]; where = "sul viso, all'altezza degli occhi";
+  } else if (zone === 'collo') {
+    s = sc(Math.max(B.neck_w * 1.25, 0.5 * B.head_w), 0); anchor = 'top';
+    target = [B.head_c[0], B.neck_front + 0.25 * ext[1] * s, B.neck_z + 0.02 * H]; where = 'al collo';
+  } else if (zone === 'schiena') {
+    const zz = B.lo[2] + 0.62 * H;
+    s = sc((kind === 'ali' ? 0.65 : 0.45) * H, 2); anchor = 'front';
+    target = [B.head_c[0], B.surfaceBack(B.head_c[0], zz, 0.05 * H) - ov, zz]; where = 'sulla schiena';
+  } else if (zone === 'spalla') {
+    const zz = B.neck_z - 0.04 * H, w = B.widthAt(zz);
+    const x = B.head_c[0] + (side === 'destra' ? -1 : 1) * 0.33 * w;
+    const c = B.V.filter(p => Math.abs(p[0] - x) < 0.04 * H && p[2] < B.neck_z);
+    const topz = c.length ? Math.max(...col(c, 2)) : zz;
+    s = sc(0.2 * H, 2); anchor = 'bottom';
+    target = [x, c.length ? median(col(c, 1)) : B.head_c[1], topz - ov]; where = 'sulla spalla ' + side;
+  } else if (zone === 'vita') {
+    const zz = B.lo[2] + 0.48 * H;
+    s = sc(B.widthAt(zz) * 1.06, 0); anchor = 'center';
+    target = [B.head_c[0], (B.surfaceFront(B.head_c[0], zz, 0.05 * H) + B.surfaceBack(B.head_c[0], zz, 0.05 * H)) / 2, zz]; where = 'in vita';
+  } else if (zone === 'petto') {
+    const zz = B.lo[2] + 0.6 * H;
+    s = sc(0.18 * H, 2); anchor = 'back';
+    target = [B.head_c[0], B.surfaceFront(B.head_c[0], zz, 0.05 * H) + ov, zz]; where = 'sul petto';
+  } else if (zone === 'mano') {
+    const p = B.hand(side);
+    if (kind === 'lungo') { s = sc(0.6 * H, 2); anchor = 'grip' }
+    else if (kind === 'borsa') { s = sc(0.24 * H, 2); anchor = 'top' }
+    else { s = sc(0.16 * H, 2); anchor = 'bottom' }
+    target = p.slice();
+    if (anchor === 'top') target[2] += ov; else if (anchor === 'bottom') target[2] -= ov;
+    where = 'nella mano ' + side;
+  } else if (zone === 'piedi') {
+    s = sc(0.1 * H, 2); anchor = 'bottom';
+    const f = B.feet(side);
+    target = [f[0], f[1] - 0.15 * ext[1] * s, B.lo[2]]; where = 'ai piedi';
+  } else if (zone === 'orecchie') {
+    s = sc(0.3 * B.head_h, 2); anchor = 'top';
+    const hs = B.slab(B.head_cz, 0.08 * B.head_h), xs = col(hs, 0);
+    const x = side === 'destra' ? Math.min(...xs) : Math.max(...xs);
+    target = [x, B.head_c[1], B.head_cz - 0.15 * B.head_h]; where = 'alle orecchie';
+  } else {
+    s = sc(0.35 * H, 2); anchor = 'bottom';
+    const w = ext[0] * s;
+    const x = side === 'destra' ? B.lo[0] - w / 2 + ov : B.hi[0] + w / 2 - ov;
+    target = [x, (B.lo[1] + B.hi[1]) / 2, B.lo[2]]; where = 'accanto, alla ' + side + ' del personaggio';
+  }
+  const c = [0, 1, 2].map(k => (alo[k] + ahi[k]) / 2);
+  const a = {bottom: [c[0], c[1], alo[2]], top: [c[0], c[1], ahi[2]], center: c, back: [c[0], ahi[1], c[2]],
+    front: [c[0], alo[1], c[2]], grip: [c[0], c[1], alo[2] + 0.4 * (ahi[2] - alo[2])]}[anchor];
+  // M = R⁻¹ · (s·I + t) · R  (R è una rotazione di 0° o 180° attorno a Z)
+  const t = [target[0] - a[0] * s, target[1] - a[1] * s, target[2] - a[2] * s];
+  const m = new THREE.Matrix4().makeScale(s, s, s).setPosition(t[0], t[1], t[2]);
+  if (flipped) { const r = new THREE.Matrix4().makeRotationZ(Math.PI); m.premultiply(r).multiply(r) }
+  const label = (['lungo', 'piccolo', 'terra'].includes(kind) ? 'oggetto' : kind) + ' ' + where;
+  return {m, mirror, label, side};
+}
+
+// ------------------------------------------------------------------ modello base
+const baseMat = new THREE.MeshStandardMaterial({vertexColors: true, roughness: 0.75, metalness: 0});
+const plainMat = new THREE.MeshStandardMaterial({color: 0xc9ccd1, roughness: 0.75, metalness: 0});
+
+async function loadBase() {
+  busy('Carico il modello…');
+  try {
+    let g, name = q.get('nome') || 'modello';
+    if (BASE_ID) g = await fetchJob(BASE_ID);
+    else { g = new THREE.CapsuleGeometry(14, 40, 8, 32).rotateX(Math.PI / 2); g.translate(0, 0, 34); name = 'prova' }
+    $('#base-name').textContent = name;
+    const mesh = new THREE.Mesh(g, g.attributes.color ? baseMat : plainMat);
+    mesh.userData.base = true;
+    scene.add(mesh);
+    state.base = mesh;
+    // punti per le misure (al massimo 60 000: bastano e restano veloci)
+    const P = g.attributes.position.array, nv = P.length / 3, step = Math.max(1, Math.floor(nv / 60000));
+    state.baseV = []; for (let i = 0; i < nv; i += step) state.baseV.push([P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]);
+    frame();
+    msg('Tocca «Aggiungi oggetto»: un cappello va in testa da solo, una borsa in mano, le ali sulla schiena.');
+  } catch (e) { msg('Non riesco ad aprire il modello: ' + e.message) }
+  busy(null);
+}
+
+function frame() {
+  const box = new THREE.Box3().setFromObject(state.base);
+  state.objs.forEach(o => box.expandByObject(o.mesh));
+  const c = box.getCenter(new THREE.Vector3()), size = box.getSize(new THREE.Vector3());
+  const r = Math.max(size.x, size.y, size.z) || 50;
+  orbit.target.copy(c);
+  camera.position.set(c.x + r * 0.9, c.y - r * 1.9, c.z + r * 0.7);
+  camera.near = r / 100; camera.far = r * 50; camera.updateProjectionMatrix();
+  if (grid) scene.remove(grid);
+  const gs = Math.ceil(r * 2.4 / 10) * 10;
+  grid = new THREE.GridHelper(gs, gs / 5, 0x888888, 0x555555);
+  grid.rotation.x = Math.PI / 2; grid.position.set(c.x, c.y, box.min.z - 0.01);
+  grid.material.transparent = true; grid.material.opacity = 0.35;
+  scene.add(grid);
+  $('#hud').textContent = `${size.x.toFixed(1)} × ${size.y.toFixed(1)} × ${size.z.toFixed(1)} mm`;
+}
+
+// ------------------------------------------------------------------ oggetti
+function centerGeometry(g) {
+  g.computeBoundingBox();
+  const c = g.boundingBox.getCenter(new THREE.Vector3());
+  g.translate(-c.x, -c.y, -c.z);
+  g.computeBoundingBox();
+  return g;
+}
+function objPoints(g) {
+  const P = g.attributes.position.array, nv = P.length / 3, step = Math.max(1, Math.floor(nv / 20000)), A = [];
+  for (let i = 0; i < nv; i += step) A.push([P[i * 3], P[i * 3 + 1], P[i * 3 + 2]]);
+  return A;
+}
+function addObject(g, name, where) {
+  centerGeometry(g);
+  const colored = !!g.attributes.color;
+  const color = colored ? null : COLORS[(state.objs.length + 1) % COLORS.length];
+  const mat = colored ? new THREE.MeshStandardMaterial({vertexColors: true, roughness: 0.7})
+    : new THREE.MeshStandardMaterial({color, roughness: 0.6});
+  const mesh = new THREE.Mesh(g, mat);
+  const o = {mesh, name, where, color, A: objPoints(g), baseScale: 1};
+  scene.add(mesh);
+  state.objs.push(o);
+  autoPlace(o);
+  select(o);
+  frame();
+  $('#save').disabled = false;
+}
+function autoPlace(o) {
+  const r = place(state.baseV, o.A, o.name, o.where, state.flipped);
+  o.mesh.matrix.copy(r.m);
+  o.mesh.matrix.decompose(o.mesh.position, o.mesh.quaternion, o.mesh.scale);
+  o.baseScale = o.mesh.scale.x; $('#size').value = 1;
+  // la copia specchiata (scarpe, orecchini, «in entrambe le mani») la crea da sola
+  if (r.mirror && !o.twin) makeMirror(o);
+  else if (o.twin) syncMirror(o);
+  msg(`«${o.name}»: ${r.label}. Se non è perfetto, spostalo con le frecce o scrivi dove va e tocca «Posiziona di nuovo».`);
+  renderList();
+}
+function makeMirror(o) {
+  const mesh = new THREE.Mesh(o.mesh.geometry, o.mesh.material);
+  const t = {mesh, name: o.name + ' (specchio)', where: o.where, color: o.color, A: o.A, twinOf: o, baseScale: 1};
+  o.twin = t;
+  scene.add(mesh); state.objs.push(t);
+  syncMirror(o);
+}
+function mirrorX() {
+  if (state.mirrorCx == null) state.mirrorCx = state.baseV.length ? new Body(state.baseV).head_c[0] : 0;
+  const cx = state.mirrorCx;
+  return new THREE.Matrix4().makeTranslation(cx, 0, 0).multiply(new THREE.Matrix4().makeScale(-1, 1, 1))
+    .multiply(new THREE.Matrix4().makeTranslation(-cx, 0, 0));
+}
+function syncMirror(o) {
+  if (!o.twin) return;
+  o.mesh.updateMatrix();
+  const m = mirrorX().multiply(o.mesh.matrix);
+  const t = o.twin.mesh;
+  t.matrixAutoUpdate = false; t.matrix.copy(m); t.matrixWorldNeedsUpdate = true;
+}
+function select(o) {
+  state.sel = o && !o.twinOf ? o : (o && o.twinOf) || null;
+  const s = state.sel;
+  $('#sel-box').hidden = !s; $('#modes').hidden = !s;
+  if (s) { gizmo.attach(s.mesh); $('#sel-title').textContent = s.name; $('#where2').value = s.where || ''; renderSwatches() }
+  else gizmo.detach();
+  renderList();
+}
+function renderList() {
+  const box = $('#objs'); box.innerHTML = '';
+  const main = state.objs.filter(o => !o.twinOf);
+  $('#objs-box').hidden = !main.length;
+  main.forEach(o => {
+    const b = document.createElement('button');
+    b.className = 'chip' + (o === state.sel ? ' on' : '');
+    b.textContent = o.name + (o.twin ? ' ×2' : '');
+    b.onclick = () => select(o === state.sel ? null : o);
+    box.appendChild(b);
+  });
+  $('#mirror').textContent = state.sel && state.sel.twin ? '⇋ Togli la copia' : '⇋ Copia specchiata';
+}
+function renderSwatches() {
+  const box = $('#swatches'); box.innerHTML = '';
+  const s = state.sel; if (!s) return;
+  if (s.mesh.geometry.attributes.color) {
+    const b = document.createElement('button'); b.className = 'chip' + (s.color ? '' : ' on'); b.textContent = 'Colori originali';
+    b.onclick = () => { s.color = null; s.mesh.material = new THREE.MeshStandardMaterial({vertexColors: true, roughness: 0.7}); if (s.twin) s.twin.mesh.material = s.mesh.material; renderSwatches() };
+    box.appendChild(b);
+  }
+  COLORS.forEach(c => {
+    const b = document.createElement('button'); b.className = 'swatch' + (s.color === c ? ' on' : ''); b.style.background = c;
+    b.setAttribute('aria-label', 'colore ' + c);
+    b.onclick = () => { s.color = c; s.mesh.material = new THREE.MeshStandardMaterial({color: c, roughness: 0.6}); if (s.twin) { s.twin.mesh.material = s.mesh.material; s.twin.color = c } renderSwatches() };
+    box.appendChild(b);
+  });
+}
+function afterEdit() { if (state.sel) { syncMirror(state.sel); state.sel.baseScale = state.sel.mesh.scale.x / +$('#size').value } }
+gizmo.addEventListener('objectChange', () => state.sel && syncMirror(state.sel));
+
+$('#modes').onclick = e => {
+  const m = e.target.dataset.m; if (!m) return;
+  gizmo.setMode(m);
+  document.querySelectorAll('#modes button').forEach(b => b.classList.toggle('on', b.dataset.m === m));
+};
+$('#size').oninput = e => {
+  const s = state.sel; if (!s) return;
+  s.mesh.scale.setScalar(s.baseScale * +e.target.value);
+  syncMirror(s);
+};
+$('#replace').onclick = () => { const s = state.sel; if (!s) return; s.where = $('#where2').value; autoPlace(s) };
+$('#mirror').onclick = () => {
+  const s = state.sel; if (!s) return;
+  if (s.twin) { scene.remove(s.twin.mesh); state.objs = state.objs.filter(o => o !== s.twin); s.twin = null }
+  else makeMirror(s);
+  renderList();
+};
+$('#del').onclick = () => {
+  const s = state.sel; if (!s) return;
+  gizmo.detach();
+  [s, s.twin].filter(Boolean).forEach(o => scene.remove(o.mesh));
+  state.objs = state.objs.filter(o => o !== s && o !== s.twin);
+  select(null);
+  $('#save').disabled = !state.objs.length;
+};
+$('#flip').onclick = () => {
+  state.flipped = !state.flipped;
+  $('#flip').classList.toggle('on', state.flipped);
+  state.objs.filter(o => !o.twinOf).forEach(autoPlace);
+  msg(state.flipped ? 'Davanti e dietro scambiati: oggetti riposizionati.' : 'Orientamento normale.');
+};
+
+// tocco: seleziona l'oggetto toccato (non il modello base)
+const ray = new THREE.Raycaster(), ndc = new THREE.Vector2();
+let down = null;
+renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY] });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6 || gizmo.dragging) return;
+  const r = renderer.domElement.getBoundingClientRect();
+  ndc.set((e.clientX - r.left) / r.width * 2 - 1, -(e.clientY - r.top) / r.height * 2 + 1);
+  ray.setFromCamera(ndc, camera);
+  const hit = ray.intersectObjects(state.objs.map(o => o.mesh), false)[0];
+  if (hit) select(state.objs.find(o => o.mesh === hit.object));
+});
+
+// ------------------------------------------------------------------ foglio «Aggiungi»
+let pending = null;  // {make: () => geometry, name}
+function openSheet() {
+  $('#sheet').hidden = false; pending = null; $('#sheet-ok').disabled = true; $('#where').value = ''; $('#what').value = '';
+  $('#file-name').textContent = '';
+  const mine = $('#mine'); mine.innerHTML = '';
+  let list = [];
+  try { list = APP ? JSON.parse(APP.lavori()) : [] } catch { list = [] }
+  list = list.filter(j => j.id !== BASE_ID);
+  $('#mine-empty').hidden = !!list.length;
+  list.forEach(j => {
+    const b = document.createElement('button'); b.className = 'pick';
+    b.innerHTML = '<b>◈</b>'; b.appendChild(document.createTextNode(j.name));
+    b.onclick = () => choose(b, j.name, () => fetchJob(j.id));
+    mine.appendChild(b);
+  });
+  const sh = $('#shapes'); sh.innerHTML = '';
+  SHAPES.forEach(([label, icon, hint, make]) => {
+    const b = document.createElement('button'); b.className = 'pick';
+    b.innerHTML = `<b>${icon}</b>`; b.appendChild(document.createTextNode(label));
+    b.onclick = () => { choose(b, label, async () => make()); if (!$('#what').value) $('#what').placeholder = 'Cos\'è? (es. ' + hint + ')' };
+    sh.appendChild(b);
+  });
+}
+function choose(btn, name, make) {
+  document.querySelectorAll('#sheet .pick').forEach(b => b.classList.remove('on'));
+  btn && btn.classList.add('on');
+  pending = {name, make};
+  $('#sheet-ok').disabled = false;
+}
+$('#add').onclick = openSheet;
+function textMode(ok) {
+  document.querySelectorAll('#sheet .pick').forEach(b => b.classList.remove('on'));
+  pending = ok ? {text: true, name: ''} : null;
+  $('#sheet-ok').disabled = !ok || !$('#t3d').value.trim();
+}
+$('#t3d').oninput = () => { if (pending && pending.text) $('#sheet-ok').disabled = !$('#t3d').value.trim() };
+const sleep = ms => new Promise(r => setTimeout(r, ms));
+/** Testo → immagine → 3D sul telefono, poi l'oggetto entra in scena e si posiziona da solo. */
+async function fromText(text, where, what) {
+  const id = APP.creaDaTesto(text);
+  if (!id) throw new Error(APP.testo3dMancante() || 'non è partito');
+  for (;;) {
+    await sleep(800);
+    const st = JSON.parse(APP.stato(id));
+    if (st.status === 'done') break;
+    if (st.status === 'error' || st.status === 'missing') throw new Error(st.error || 'generazione non riuscita');
+    const pct = st.progress > 0 ? ' ' + Math.round(st.progress * 100) + '%' : '';
+    busy(`«${text}»: ${st.step}${pct}`);
+  }
+  busy('Aggiungo l\'oggetto…');
+  addObject(await fetchJob(id), (what || text).slice(0, 40), where);
+}
+$('#sheet-x').onclick = () => { $('#sheet').hidden = true };
+$('#sheet').onclick = e => { if (e.target.id === 'sheet') $('#sheet').hidden = true };
+document.querySelectorAll('#sheet .tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('#sheet .tab').forEach(x => x.classList.toggle('on', x === t));
+  ['mine', 'text', 'shapes', 'file'].forEach(k => $('#t-' + k).hidden = k !== t.dataset.t);
+  if (t.dataset.t === 'text') {
+    const miss = APP ? APP.testo3dMancante() : 'Disponibile solo nell\'app.';
+    $('#t3d-missing').hidden = !miss; $('#t3d-missing').textContent = miss;
+    textMode(!miss);
+  }
+});
+$('#go-images').onclick = () => APP && APP.apriImmagini();
+$('#pick-file').onclick = () => $('#file').click();
+$('#file').onchange = e => {
+  const f = e.target.files[0]; if (!f) return;
+  $('#file-name').textContent = f.name;
+  choose(null, f.name.replace(/\.[^.]+$/, ''), () => parseFile(f));
+};
+$('#sheet-ok').onclick = async () => {
+  if (!pending) return;
+  $('#sheet').hidden = true;
+  busy('Preparo l\'oggetto…');
+  try {
+    if (pending.text) {
+      await fromText($('#t3d').value.trim(), $('#where').value.trim(), $('#what').value.trim());
+      msg('Oggetto creato dal testo e posizionato. Lo trovi anche nello Storico, per riusarlo.');
+      busy(null); return;
+    }
+    const g = await pending.make();
+    const name = ($('#what').value.trim() || pending.name).slice(0, 40);
+    addObject(g, name, $('#where').value.trim());
+  } catch (e) { msg('Oggetto non aggiunto: ' + (e.message || e)) }
+  busy(null);
+};
+
+// ------------------------------------------------------------------ salvataggio: un'unica mesh (formato anteprima dell'app)
+function hexRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16 & 255) / 255, (n >> 8 & 255) / 255, (n & 255) / 255] }
+function mergeAll() {
+  const items = [state.base, ...state.objs.map(o => o.mesh)];
+  let nv = 0, nt = 0;
+  for (const m of items) { const g = m.geometry; nv += g.attributes.position.count; nt += g.index ? g.index.count / 3 : g.attributes.position.count / 3 }
+  const pos = new Float32Array(nv * 3), colA = new Float32Array(nv * 3), idx = new Uint32Array(nt * 3);
+  let vo = 0, to = 0;
+  const v = new THREE.Vector3();
+  const baseRgb = [0.79, 0.8, 0.82];
+  for (const m of items) {
+    m.updateMatrixWorld(true);
+    const g = m.geometry, P = g.attributes.position, C = g.attributes.color, n = P.count;
+    const o = state.objs.find(x => x.mesh === m);
+    const rgb = o && o.color ? hexRgb(o.color) : null;
+    for (let i = 0; i < n; i++) {
+      v.fromBufferAttribute(P, i).applyMatrix4(m.matrixWorld);
+      pos[(vo + i) * 3] = v.x; pos[(vo + i) * 3 + 1] = v.y; pos[(vo + i) * 3 + 2] = v.z;
+      const c = rgb || (C ? [C.getX(i), C.getY(i), C.getZ(i)] : baseRgb);
+      colA.set(c, (vo + i) * 3);
+    }
+    const flip = m.matrixWorld.determinant() < 0;  // copia specchiata: si gira l'ordine dei vertici
+    const tri = g.index ? g.index.count / 3 : n / 3;
+    for (let t = 0; t < tri; t++) {
+      const a = g.index ? g.index.getX(t * 3) : t * 3, b = g.index ? g.index.getX(t * 3 + 1) : t * 3 + 1, c = g.index ? g.index.getX(t * 3 + 2) : t * 3 + 2;
+      idx[(to + t) * 3] = vo + a;
+      idx[(to + t) * 3 + 1] = vo + (flip ? c : b);
+      idx[(to + t) * 3 + 2] = vo + (flip ? b : c);
+    }
+    vo += n; to += tri;
+  }
+  // tutto appoggiato sul piatto: niente sotto z = 0
+  let zmin = Infinity; for (let i = 2; i < pos.length; i += 3) zmin = Math.min(zmin, pos[i]);
+  if (zmin < 0) for (let i = 2; i < pos.length; i += 3) pos[i] -= zmin;
+  const out = new ArrayBuffer(16 + pos.byteLength + idx.byteLength + colA.byteLength);
+  const dv = new DataView(out);
+  dv.setInt32(0, 0x4D334446, true); dv.setInt32(4, nv, true); dv.setInt32(8, nt, true); dv.setInt32(12, 1, true);
+  new Uint8Array(out, 16).set(new Uint8Array(pos.buffer));
+  new Uint8Array(out, 16 + pos.byteLength).set(new Uint8Array(idx.buffer));
+  new Uint8Array(out, 16 + pos.byteLength + idx.byteLength).set(new Uint8Array(colA.buffer));
+  return out;
+}
+function toB64(u8) {
+  let s = '';
+  for (let i = 0; i < u8.length; i += 0x8000) s += String.fromCharCode.apply(null, u8.subarray(i, i + 0x8000));
+  return btoa(s);
+}
+$('#save').onclick = () => {
+  if (!state.objs.length) return;
+  const def = $('#base-name').textContent + ' + ' + state.objs.filter(o => !o.twinOf).map(o => o.name).join(', ');
+  $('#save-name').value = def.slice(0, 60);
+  $('#save-sheet').hidden = false;
+};
+$('#save-x').onclick = () => { $('#save-sheet').hidden = true };
+$('#save-ok').onclick = async () => {
+  $('#save-sheet').hidden = true;
+  const name = $('#save-name').value.trim() || $('#base-name').textContent + ' composto';
+  busy('Salvo…');
+  await new Promise(r => setTimeout(r, 30));
+  try {
+    const u8 = new Uint8Array(mergeAll());
+    if (!APP) { msg(`Prova nel browser: ${(u8.length / 1e6).toFixed(1)} MB pronti (nell'app diventa un nuovo modello).`); busy(null); return }
+    APP.salvaInizio();
+    const CH = 3 * 262144;
+    for (let i = 0; i < u8.length; i += CH) APP.salvaPezzo(toB64(u8.subarray(i, i + CH)));
+    const id = APP.salvaFine(name);
+    if (!id) throw new Error("l'app non ha accettato il file");
+    busy('Salvato: apro il nuovo modello…');
+    APP.apri(id);
+  } catch (e) { msg('Salvataggio non riuscito: ' + (e.message || e)); busy(null) }
+};
+
+function loop() { requestAnimationFrame(loop); orbit.update(); renderer.render(scene, camera) }
+resize(); loop();
+loadBase();
+window.__test = {state, addObject, interpret, place, mergeAll, SHAPES};
+</script>
+</body>
+</html>

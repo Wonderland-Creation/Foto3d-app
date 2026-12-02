@@ -1,0 +1,197 @@
+# Foto3D per Android
+
+App che trasforma foto in modelli 3D **sul telefono, offline**: TripoSR (veloce) e TripoSG (alta fedeltà).
+Restituisce 3MF/STL in mm, chiusi, con base piana, pronti per la stampante; OBJ, PLY e GLB per altri programmi.
+Le foto non escono dal telefono.
+
+Copyright © 2026 Wonderland-Creation. Tutti i diritti riservati (vedi `LICENSE` nel repository).
+
+## Installazione
+1. Dalla pagina **Releases** del repository (release «modello-v1») scarica **Foto3D.apk** dal telefono e aprilo.
+   HyperOS chiede di consentire l'installazione da quella sorgente: consenti.
+2. Nell'app, **Opzioni**, una volta sola e meglio in Wi-Fi:
+   - **Scarica il modello** (TripoSR, ~1,6 GB);
+   - **TripoSG**: «Veloce · 4 bit» oppure **«Alta · 8 bit»** (1,55 GB, forma uguale alla piena precisione al
+     96,8%: consigliata con 12 GB di RAM), «Molto alta · 16 bit» (~2,9 GB, forma quasi identica alla piena
+     precisione) o «Massima · 32 bit» (~5,8 GB, solo con molta memoria libera);
+   - **Guida della forma → Scarica gli aiuti** (~110 MB) e **Libreria → Scarica la libreria pronta**.
+3. Da lì tutto funziona senza rete. Lo scontorno usa ML Kit: al primo uso Google Play services scarica un
+   piccolo modulo.
+
+## Uso
+- **Nuovo**: scegli le foto (o dalla galleria *Condividi → Foto3D*), il motore, la quota reale → **Genera**.
+  Il calcolo continua in secondo piano; se la memoria è agli sgoccioli l'app aspetta invece di chiudersi.
+- **Più foto dello stesso oggetto** (davanti, lati, retro, dall'alto): l'app trova da sola da che lato è
+  ogni foto, le usa per colori, sagoma e forma. Le foto con il soggetto tagliato dal bordo vanno bene: conta
+  solo la parte dentro la foto.
+- **Risultato**: anteprima 3D, dimensioni, volume, grammi di PLA. *Invia 3MF* (Bambu Handy/Studio),
+  *Invia STL* o *Salva in Download/Foto3D*.
+- **Colori / Bianco (per la stampa)**, sotto l'anteprima: «Bianco» vale per anteprima, OBJ, PLY e GLB (STL e
+  3MF non hanno mai colori). Si cambia quando vuoi, senza rigenerare.
+- **Correggi senza rigenerare**: quota, base, orientamento in pochi secondi. **Rielabora** rifà un lavoro con
+  l'altro motore.
+
+## Foto buone per il 3D
+- **Persone e teste**: fotocamera posteriore, **zoom 2×, almeno 1 m**. Il selfie (grandangolo da vicino)
+  ingrandisce il naso e fa rientrare orecchie e guance: l'app lo segnala nelle note del modello.
+- **Testa ferma, giri tu** attorno al soggetto: se tra una foto e l'altra la testa si piega o si gira, le
+  viste non combaciano e l'app le pesa meno o le scarta.
+- Luce diffusa, sfondo semplice; il soggetto può uscire dal bordo, ma la parte importante deve essere dentro.
+
+## Generatore di immagini (scheda «Immagini»), offline
+Crea immagini dal testo direttamente sul telefono, senza internet. Usa SDXS-512-DreamShaper: un solo
+passo, 0,3 miliardi di parametri, licenza openrail++.
+- La prima volta: Opzioni → «Scarica il generatore da internet» (circa 1,4 GB, in Wi-Fi).
+- Scrivi in inglese, frasi brevi. Con «Per il 3D» chiede una statuina intera su fondo bianco, o un
+  gruppo unito se nomini più soggetti.
+- «Trasforma in 3D» manda l'immagine alla scheda Nuovo.
+- Qualità: è un modello piccolo e velocissimo, pensato per i telefoni, quindi i dettagli sono meno
+  curati di FLUX sul Mac. Va bene per soggetti semplici da stampare.
+- GitHub, quando lo prepara, salva due immagini di prova («prova-generatore» nella pagina dell'esecuzione):
+  una fatta dal percorso del telefono e una dall'originale, che devono essere uguali.
+
+## Visore 3D (scheda «Visore»)
+Il visore è dentro l'app e funziona offline. Apre STL, 3MF (anche enormi, con vista leggera automatica),
+OBJ, PLY, GLB, GLTF in un file unico, FBX, DAE, 3DS, AMF, WRL, USDZ e OFF. Ha misure in mm, volume e grammi,
+sezione, misura tra due punti, colori dei filamenti e viste rapide.
+- Da un lavoro: «Apri nel visore».
+- Da altre app: «Apri con → Foto3D» o «Condividi → Foto3D» su un file 3D. Le foto condivise invece
+  vanno, come prima, in «Nuovo».
+
+## Come lavora il motore del telefono
+Foto → scontorno ML Kit → ritaglio quadrato su sfondo grigio (come TripoSR) → encoder ONNX (triplane) → campionamento della densità su una griglia n³ → rimozione frammenti e riempimento cavità → taglio piano della base → superficie con Surface Nets (chiusa per costruzione) → levigatura Taubin con base bloccata → colori dal decoder → rotazione Z-su, scala in mm, centratura → STL + 3MF.
+
+## Se qualcosa non va
+- **Modello capovolto o sdraiato**: *Correggi → Avanzate → lato verso l'alto*.
+- **L'app si chiude con TripoSG a piena precisione**: passa a «Alta · 8 bit» (dal lavoro dopo lo fa da sola).
+- **Errore di memoria con risoluzione alta**: scendi di un livello (TripoSR 160, TripoSG 385).
+- **Lo sfondo finisce nel modello**: lo scontorno non ha riconosciuto il soggetto; sfondo più uniforme.
+- **Il modello non somiglia**: «Condividi diagnosi scontorno (zip)» e «Copia rapporto» nel modello, da mandarmi.
+
+## Libreria pronta e modelli dalla rete
+**Libreria pronta (v6).** Al primo caricamento su GitHub, dopo TripoSG, partono tre passaggi in più:
+- *libreria_piano*: fa l'elenco dei modelli. Sono circa 1000 oggetti scansionati da Google (CC-BY 4.0) e circa 6500 modelli Objaverse con licenza CC0, CC-BY o CC-BY-SA: cinque per categoria, fino a 32 per le categorie umane (persone, statue, busti, teste, mani, figurine). In più **131 parti generate da MakeHuman (CC0)**, tutte chiuse e in misura reale: 28 teste (7 forme del cranio × uomo/donna, giovane/anziano), 12 nasi, 12 orecchie, 8 bocche, 2 occhi, 7 mani, 6 piedi, 18 corpi interi (uomo/donna/bambino/anziano × magro/medio/robusto), 14 acconciature (rasati, corti, medi, voluminosi, caschetto, coda, chignon), 16 capi (maglietta, maglia, canottiera, giacca, pantaloni, pantaloncini, scarpe, gonna, collant) e 8 accessori (occhiali tondi e squadrati, berretto, cappello con tesa, anello, bracciale, orologio, collana). Lo stesso passaggio prepara la **testa deformabile** (`testa.bin`, 37 forme e 21 punti del viso) usata dalla guida.
+- *libreria*: 24 lavori in parallelo, circa 2-3 ore. Per ogni modello applica gli **standard d'ingresso**:
+  - **mesh pulita**: vertici uniti, triangoli degeneri e doppi tolti, frammenti volanti tolti, **buchi chiusi** (anelli di bordo quasi piani, chiusi a ventaglio col verso giusto; i bordi aperti per scelta, come foglie e gusci storti, restano); scarta mesh rotte, modelli piatti (quadri, decal) e troppo frammentati;
+  - **posa canonica**: Z in su, appoggiato a terra; se c'è un piano di simmetria verticale lo porta su X = 0 (davanti/dietro = ±Y); riconosce la simmetria di rotazione (vasi, tazze, ruote);
+  - **misura reale**: gli oggetti scansionati sono già in mm veri; gli altri vanno alla misura tipica della loro categoria (un'auto 4,5 m, una tazza 120 mm…), se nota;
+  - **famiglia con pesi e sottofamiglia** (duri, morbidi, abbigliamento, accessori, veicoli, astronavi, architettura, parti del viso e del corpo, capelli). Decide prima la categoria LVIS (scelta a mano); **CLIP** guarda il modello e pesa poco se la categoria è nota, tutto se non lo è, e scarta scene e stanze. Nella v2 CLIP metteva in Meccanica centinaia di oggetti grigi (armadi, scarpe, scatole): ora conta la frase più simile per famiglia e Meccanica ha frasi strette;
+  - poi alleggerisce a 40.000 triangoli e fa le **impronte**: 24 viste (8 azimut × alzi 5°, 22°, 45°), sagome 96×96, profondità 32×32 e impronte del lettore di TripoSG.
+- *libreria_pubblica*: crea la release **libreria-v6**, con autori e licenze in `ATTRIBUZIONI.txt` e il conteggio degli scartati per motivo. Sagome, profondità e impronte sono compresse e le impronte ridotte da 1024 a 256 numeri (componenti principali, errore medio sul confronto 0,007): l'indice da scaricare passa da circa 345 MB a circa 75 MB.
+
+**Ricerca in due passi.** «Cerca simili» confronta la foto con tutte le viste (sagoma, anche specchiata, e contenuto), poi sui migliori controlla contorno e profondità e affina l'angolo fra le viste vicine. Ogni risultato dice se la somiglianza è *affidabile* (da 80%), *discreta* o *debole* (sotto 60%; senza TripoSG installato le soglie salgono a 90% e 75%, perché la sola sagoma distingue poco). Soglie e pesi sono tarati sulla libreria vera: 400 modelli visti da angoli fuori dalle 24 viste, con sagoma rovinata e profondità stimata finta; il modello giusto esce primo l'89% delle volte con l'impronta di contenuto, il 50% con la sola forma. «Usa come base» allinea il modello vero alla sagoma della foto al grado (±30° di azimut, ±15° di alzo, specchio) prima di girarlo e adattarne la larghezza.
+
+**Impronte vecchie.** I modelli della tua libreria descritti col formato 1 (8 viste) funzionano ancora; in **Libreria** compare «Aggiorna le impronte di N modelli» per rifarle nel formato 2. Lo stesso pulsante appare quando aggiorni TripoSG e le impronte di contenuto vanno rifatte.
+
+Nell'app: **Libreria → Scarica la libreria pronta**. Scarica solo l'indice (col formato 2 circa 350 MB: sagome fini, profondità e impronte di 24 viste). Da quel momento «Cerca simili nella libreria» guarda anche lì, e «Usa come base» scarica soltanto quel modello.
+
+**Dalla rete.** Nella pagina «Nuovo», sotto i risultati della libreria, trovi **Cerca in rete**. L'app riconosce l'oggetto da sola (offline) oppure usa le parole che scrivi tu, in inglese. Poi cerca su Sketchfab e su Thingiverse e ordina i risultati in base alla somiglianza con la foto. Per scaricare servono le chiavi gratuite del tuo account, da inserire in **Libreria → Ricerca in rete**:
+- Sketchfab: sketchfab.com → Impostazioni → *Password & API* → **API Token**.
+- Thingiverse (facoltativa): thingiverse.com/developers → *Create an App* → **App Token**.
+
+Per rifare la libreria pronta, elimina la release *libreria-v6* e ricarica il progetto. *libreria-v5* resta come riserva per le app non aggiornate; le precedenti sono state eliminate.
+
+## Guida della forma
+Dopo il motore (TripoSG o TripoSR), la forma si corregge con la foto principale. Le superfici si spostano **solo lungo la direzione di vista**, quindi la sagoma vista dalla foto resta identica:
+- **Davanti dalla profondità della foto** (Depth Anything V2 Small). La stima è relativa: si adatta alla forma del motore (due passate, scartando i pixel che sbagliano di più) e si usa solo se l'accordo supera il 30%. La forza si regola in Opzioni (30–90%). Ai bordi della sagoma la correzione sfuma.
+- **Viso**: 478 punti di MediaPipe, ritaglio della foto ad alta risoluzione con la sua profondità. Il rilievo prende la scala dai punti 3D, così naso e occhi non escono né schiacciati né gonfiati. Peso 90%.
+- **Mani**: 21 punti per mano, stesso dettaglio fine (peso 75%). Dove la foto mostra lo spazio fra le dita, il volume lì si toglie («palmo palmato»), con un limite di sicurezza: se toglierebbe più del 30%, l'allineamento è sbagliato e non tocca niente.
+- **Retro dalla libreria**: il modello più simile (tuo o della libreria pronta, solo se la somiglianza è almeno «discreta»), allineato al grado, dà la forma del retro, che è dove il motore inventa. Peso 60% se affidabile, 35% se discreta. Se il modello è simmetrico e la foto lo vede di fronte o di schiena, la correzione si fa simmetrica destra/sinistra.
+- La rifinitura della superficie interroga il motore nel punto «di partenza» corrispondente, quindi non annulla le correzioni.
+
+- **Altre foto**: ogni foto allineata (di lato, di schiena) corregge con la sua profondità il lato che vede, dopo la foto principale. Con una foto di schiena il retro dalla libreria pesa meno (×0,3): la foto vera vale di più.
+- **Mani ricostruite dai 21 punti**: falangi come cilindri arrotondati con proporzioni anatomiche, palmo pieno, avambraccio. Vicino alla mano il volume del motore si sostituisce (raccordato), così le dita sono separate e del numero giusto. Solo se la mano, vista dalla foto, cade dentro la sagoma per almeno l'85%.
+- **Testa completa dai punti del viso** (serve la libreria pronta v5 o v6): la testa deformabile si adatta ai punti 3D del viso (posizione, rotazione, scala e 37 forme: larghezza, altezza, mento, naso, orecchie, donna/uomo, età). Dietro il piano del viso riempie nuca e lati dove il motore li ha fatti piatti o bucati; davanti non tocca niente (lo dà la foto) e non toglie mai volume, così capelli e cappelli restano. Si usa solo se i punti tornano con una testa (errore sotto il 6%) e se la testa cade nella sagoma per almeno l'85%. Prova sintetica: con la nuca tagliata, ne ricostruisce circa il 73% con forza 0,85 e il davanti resta identico.
+
+I modelli servono una volta: **Opzioni → Guida della forma → Scarica gli aiuti** (release *aiuti-v1*, circa 110 MB, licenze Apache 2.0). Ogni passo è descritto nelle note del modello.
+
+## Esportazione, rapporto, visualizzatore
+- **GLB con texture**: il colore del modello completo cotto su un'immagine (2048 o 4096 px), così il modello leggero tiene il dettaglio del colore e si vede colorato in Windows, Android e sui siti (molti ignorano i colori sui vertici). In prova su strisce sottili: colore giusto sul 97% dei triangoli, contro il 31% coi soli colori ai vertici.
+- **Rapporto di prova** (nel modello): motore, griglia, allineamento delle foto, candidati della libreria con le parti del punteggio, accordo della profondità, zone fini, mani, tempi e opzioni, in un file JSON da condividere per tarare le soglie sulle foto vere.
+- **Visualizzatore di immagini**: tocca una foto (nel modello, nell'elaborazione, nelle immagini generate) o la lente sulle miniature: schermo intero, due dita per ingrandire fino a 10×, doppio tocco per 3× nel punto toccato, scorrimento per passare alla foto dopo.
+- **Velocità di TripoSG**: in Opzioni si può provare XNNPACK (sperimentale); il rapporto di prova riporta i tempi per confrontare.
+
+## Scanner 3D (ARCore)
+Dalla schermata iniziale: **Scanner 3D · gira attorno all'oggetto**.
+1. Scegli la grandezza del cubo (≤ 25 cm, ≤ 50 cm, ≤ 1 m, ≤ 2,5 m): 128 voxel per lato, quindi 2 mm, 4 mm, 8 mm, 20 mm di dettaglio.
+2. Inquadra e **tocca il piano** su cui poggia l'oggetto (consigliato: la base viene tagliata piatta) oppure l'oggetto stesso.
+3. Gira attorno piano. La superficie cresce sopra l'oggetto: **rosso** = vista poco, **giallo**, **verde** = vista bene.
+   La cupola in basso mostra i lati già fotografati (spicchi = giro attorno, anelli = altezza; il pallino bianco sei tu);
+   in alto il suggerimento su dove andare e gli avvisi (troppo veloce, sfocato, poca luce).
+4. **Fine**: modello chiuso in millimetri, `scan.ply` (con i colori delle foto) e `scan.stl`, apribili nel visore.
+5. **Rifinitura fotogrammetrica** (automatica se hai scaricato gli «aiuti per la forma»): per ogni foto chiave
+   (fino a 48) Depth Anything stima una profondità fine, che si tara in metri sul volume di ARCore e si accetta
+   solo entro 2 voxel dalla superficie nota; le foto si fondono in un volume a **voxel metà** (1 mm nel cubo da
+   25 cm). La forma resta quella misurata, il dettaglio arriva dalle foto. Nel risultato: da quante foto.
+
+Ogni scansione resta in `files/scans/<data>/`: le foto chiave (`frames/`), `poses.json` e le pose in formato COLMAP
+(`colmap/sparse/0/`), in scala vera, pronte per una fotogrammetria densa (COLMAP / OpenMVS / Meshroom).
+Superfici lucide, trasparenti o tutte uguali vanno opacizzate (spray per scansioni). Serve ARCore (Google Play Services per AR):
+se manca, lo scanner chiede di installarlo; senza profondità salva solo foto e pose.
+
+## TripoSG: precisione e memoria
+In Opzioni → TripoSG: **Veloce · 4 bit**, **Alta · 8 bit**, **Molto alta · 16 bit**, **Massima · 32 bit**. L'app guarda la memoria libera prima di
+ogni lavoro e sceglie da sola: piena precisione normale, piena precisione *snella* (pesi letti dal file senza la seconda
+copia pre-impacchettata, guida con/senza foto in due tempi) oppure 8 bit. Se la piena precisione fa chiudere l'app,
+dal lavoro dopo usa da sola l'8 bit (pulsante «Riprova» per tornare indietro).
+L'8 bit lo crea GitHub (job `triposg_q8`) dalla piena precisione già pubblicata e lo pubblica solo se la forma
+coincide con la piena precisione almeno al 95% (IoU). È «solo pesi»: pesi int8 per canale (1/4 della memoria),
+calcolo a piena precisione. Risultato della prova: forma uguale al 96,8%, 1,55 GB, circa 1,5× il tempo per passo
+della piena precisione sul server. La quantizzazione dinamica (anche le attivazioni a 8 bit) si fermava all'85%.
+
+Il 16 bit è un'alternativa in più (non sostituisce niente): job `triposg_q16`, script `tools/quantize_triposg_q16.py`.
+Pesi int16 per canale + DequantizeLinear (~2,9 GB, metà della piena precisione), calcolo a 32 bit; si pubblica solo
+se la forma coincide con la piena precisione almeno al 99% (IoU). Non è float16 apposta: sul telefono ONNX Runtime
+converte i pesi float16 in float32 al caricamento e la memoria tornerebbe ~5,8 GB; DequantizeLinear invece resta a
+16 bit in memoria (stesso trucco dell'8 bit), e un intero a 16 bit per canale è più preciso del float16 sul peso.
+I dati superano i 2 GB di un file di release: sono in pezzi `transformer_q16.partN.data` che l'app riunisce.
+Con 12 GB di RAM sta tutto in memoria: niente modalità snella e niente letture dei pesi dal file a ogni passo.
+
+## Ricreare l'app da zero su GitHub
+Così l'app è del tutto indipendente: scarica il modello da internet una volta sola e poi lavora offline.
+1. Su github.com crea un account e un repository nuovo **pubblico** (es. `foto3d-app`), con la spunta
+   «Add a README». Deve essere pubblico perché l'app possa scaricare il modello senza password.
+   Pubblico non vuol dire libero: con il file `LICENSE` (tutti i diritti riservati) il codice resta tuo.
+2. **Add file → Upload files**: carica `Foto3D-Android.zip` così com'è → «Commit changes».
+3. **Add file → Create new file**: nome `.github/workflows/apk.yml`, incolla il contenuto di
+   `apk-foto3d.yml` → «Commit changes».
+4. Scheda **Actions** → «Crea app Foto3D». La prima volta prepara anche il modello: circa 20–30 minuti.
+5. Quando è verde, apri la pagina **Releases** del repository (colonna a destra), scarica **Foto3D.apk** dal
+   telefono e installalo, consentendo le app sconosciute.
+6. Nell'app: **Impostazioni → Scarica il modello da internet** (circa 1,6 GB, meglio in Wi-Fi), una volta sola.
+Da lì il motore del telefono funziona sempre, senza rete e senza Mac. Il Mac resta un'opzione in più
+per la qualità alta (TRELLIS.2), quando è raggiungibile.
+
+
+## Facoltativo: il Mac (TRELLIS.2)
+Il Mac non serve. Se vuoi usarlo come motore in più (TRELLIS.2, qualità alta) quando è nella stessa Wi-Fi:
+1. Sul Mac, con internet: `cd ~/foto3d && bash prepara_telefono.sh`. Prepara il modello 3D (TripoSR) e il
+   generatore di immagini (SDXS) per il telefono, circa 3 GB, e controlla che diano gli stessi risultati
+   degli originali.
+2. Crea l'APK con **Android Studio** sul Mac (Open → cartella `Foto3D-Android` → Build → Build APK(s)) e installalo.
+3. Avvia `start.sh`. Nell'app: Opzioni → indirizzo del Mac → Verifica, poi **«Scarica modello dal Mac»** e
+   **«Scarica il generatore dal Mac»**.
+Da quel momento il telefono genera 3D e immagini da solo: senza internet, senza Mac, senza GitHub.
+
+Poi **Opzioni → Indirizzo del Mac** (quello mostrato da `start.sh`, es. `192.168.1.23:8000`) → **Verifica**.
+Con il motore Mac puoi chiudere l'app: il lavoro continua sul Mac e il risultato si scarica quando riapri.
+
+## Somiglianza (busto e mini figura)
+Due motori nuovi nella pagina «Nuovo», senza IA pesante (circa un minuto, poca memoria):
+- **Somiglianza: busto** — la testa deformabile (MakeHuman, 37 forme) si adatta ai 478 punti del viso di MediaPipe, in
+  millimetri veri (scala dalla distanza fra le pupille). Capelli dalla foto (zona né pelle né viso attaccata alla testa,
+  spessore dalla sagoma, capelli lunghi dietro e sulle spalle), busto dalla larghezza della sagoma riga per riga.
+- **Somiglianza: mini figura** — stessa testa con lineamenti ammorbiditi, corpo piccolo in proporzione (≈ 2,3 teste).
+Tutto finisce in un volume unico: superficie chiusa e stampabile, colori dalla foto davanti e colori medi dietro.
+Servono gli «aiuti per la forma» (punti del viso) e la testa deformabile (release testa-v2, si scarica da sola).
+La «Quota reale» con asse «altezza» decide l'altezza in mm (predefinita 120 per il busto, 90 per la mini figura).
+Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
+
+## Correzioni di dicembre 2026
+- **Anelli concentrici sulla superficie** (guida della forma): il davanti e il dietro del volume si leggevano a gradini
+  di mezza cella; spostando la superficie verso una profondità liscia, i gradini restavano impressi come curve di
+  livello. Ora si cerca il punto esatto lungo il raggio di vista (`ShapeGuide.refine`).
+- **Profondità che peggiora il modello**: si usa solo se segue la forma del motore (accordo ≥ 55%) e con un peso che
+  cresce con l'accordo; freno sulle pendenze (niente crepe fra mento e collo); retro dalla libreria più prudente.
+- **16 bit che faceva chiudere l'app**: modalità snella, memoria contata al netto della soglia di Android, dopo un
+  minuto di attesa si passa all'8 bit; se il 16 bit chiude comunque l'app, da lì si usa l'8 bit (Opzioni → Riprova).

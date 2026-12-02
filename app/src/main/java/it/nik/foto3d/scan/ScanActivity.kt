@@ -1,0 +1,304 @@
+@file:OptIn(androidx.compose.material3.ExperimentalMaterial3Api::class)
+
+package it.nik.foto3d.scan
+
+import android.Manifest
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.opengl.GLSurfaceView
+import android.os.Bundle
+import android.view.MotionEvent
+import android.view.WindowManager
+import android.widget.Toast
+import androidx.activity.ComponentActivity
+import androidx.activity.compose.setContent
+import androidx.compose.foundation.Canvas
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.Button
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.Text
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.content.FileProvider
+import com.google.ar.core.ArCoreApk
+import com.google.ar.core.Session
+import it.nik.foto3d.MainActivity
+import it.nik.foto3d.ui.Foto3DTheme
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.concurrent.thread
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.sin
+
+/** Stato dello scanner mostrato sopra la camera (aggiornato dal thread principale). */
+class ScanUi(private val act: ComponentActivity) {
+    var phase by mutableStateOf("aim")          // aim · scan · work · done · error
+    var msg by mutableStateOf("Avvio della camera…")
+    var warn by mutableStateOf("")
+    var frames by mutableIntStateOf(0)
+    var fused by mutableIntStateOf(0)
+    var cov by mutableStateOf(IntArray(Coverage.AZ * Coverage.EL))
+    var share by mutableStateOf(0f)
+    var here by mutableStateOf<Pair<Int, Int>?>(null)
+    var work by mutableStateOf(0f)
+    var result by mutableStateOf("")
+    var hasPlane by mutableStateOf(false)
+
+    fun update(m: String, w: String, nk: Int, c: IntArray, s: Float, fr: Int, h: Pair<Int, Int>?) {
+        if (phase != "aim" && phase != "scan") return
+        msg = m; warn = w; frames = nk; cov = c; share = s; fused = fr; here = h
+    }
+    fun started(plane: Boolean, depth: Boolean) {
+        phase = "scan"; hasPlane = plane
+        if (!depth) warn = "Profondità non disponibile su questo telefono: salvo solo foto e pose (per la fotogrammetria)"
+    }
+    fun toast(t: String) = Toast.makeText(act, t, Toast.LENGTH_SHORT).show()
+}
+
+/**
+ * Scanner 3D: ARCore (posizione della camera in scala vera + profondità) con fusione volumetrica in tempo reale.
+ * Si vede crescere la superficie sopra l'oggetto, colorata da rosso (poco vista) a verde (vista bene), con una
+ * cupola che mostra i lati già fotografati e un suggerimento su dove girare. Alla fine: modello chiuso in mm
+ * (PLY con colori + STL) e foto con pose per la fotogrammetria densa.
+ */
+class ScanActivity : ComponentActivity() {
+    private lateinit var ui: ScanUi
+    private lateinit var engine: ScanEngine
+    private var glView: GLSurfaceView? = null
+    private var session: Session? = null
+    private var installAsked = false
+    private val outDir by lazy {
+        File(filesDir, "scans/" + SimpleDateFormat("yyyyMMdd_HHmmss", Locale.ITALY).format(Date())).also { it.mkdirs() }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        ui = ScanUi(this)
+        engine = ScanEngine(ui, outDir)
+        setContent { Foto3DTheme { Screen() } }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (checkSelfPermission(Manifest.permission.CAMERA) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.CAMERA), 7); return
+        }
+        if (ui.phase == "work" || ui.phase == "done") return
+        if (session == null) {
+            try {
+                when (ArCoreApk.getInstance().requestInstall(this, !installAsked)) {
+                    ArCoreApk.InstallStatus.INSTALL_REQUESTED -> { installAsked = true; return }
+                    else -> {}
+                }
+                val s = Session(this)
+                engine.depthSupported = ScanEngine.configure(s)
+                session = s
+                engine.session = s
+            } catch (e: Exception) {
+                ui.phase = "error"
+                ui.msg = "ARCore non disponibile su questo telefono (${e.javaClass.simpleName}). " +
+                    "Serve «Google Play Services per AR» dal Play Store."
+                return
+            }
+        }
+        try { session?.resume() } catch (e: Exception) { ui.phase = "error"; ui.msg = "Camera non disponibile: ${e.message}"; return }
+        glView?.onResume()
+    }
+
+    override fun onPause() {
+        super.onPause()
+        glView?.onPause()
+        session?.pause()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        session?.close()
+    }
+
+    @Deprecated("Deprecated in Java")
+    override fun onRequestPermissionsResult(requestCode: Int, permissions: Array<String>, grantResults: IntArray) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
+        if (grantResults.firstOrNull() != PackageManager.PERMISSION_GRANTED) {
+            ui.phase = "error"; ui.msg = "Senza il permesso della camera lo scanner non può funzionare."
+        }
+    }
+
+    private fun finishScan() {
+        if (ui.phase != "scan") return
+        ui.phase = "work"; ui.msg = "Chiudo l'acquisizione…"
+        thread(name = "scan-export") {
+            engine.stop()
+            runOnUiThread { glView?.onPause(); session?.pause() }
+            val kfs = synchronized(engine.keyframes) { engine.keyframes.toList() }
+            // rifinitura fotogrammetrica (serve Depth Anything, «aiuti per la forma»): volume a voxel metà
+            val coarse = engine.fusion
+            val dep = it.nik.foto3d.engine.DepthEngine.get(this)
+            var refNote = if (coarse != null && coarse.frames > 0 && !dep.ready)
+                " · rifinitura fine non fatta: scarica gli «aiuti per la forma» in Opzioni" else ""
+            val refined = if (coarse != null && coarse.frames > 0 && dep.ready) runCatching {
+                Refine.run(coarse, kfs, java.io.File(outDir, "frames"), dep) { m, p -> runOnUiThread { ui.msg = m; ui.work = p } }
+            }.getOrNull() else null
+            if (refined != null) refNote = " · rifinita da ${refined.used} foto (voxel %.1f mm)".format(refined.fusion.voxel * 1000f)
+            else if (coarse != null && coarse.frames > 0 && dep.ready) refNote = " · rifinitura fine non riuscita: tenuto il volume di ARCore"
+            val r = runCatching {
+                ScanExport.run(refined?.fusion ?: coarse, kfs, outDir) { m, p -> runOnUiThread { ui.msg = m; ui.work = p } }
+            }
+            runOnUiThread {
+                r.onFailure { ui.phase = "error"; ui.msg = "Errore nella ricostruzione: ${it.message}" }
+                r.onSuccess { res ->
+                    ui.phase = "done"; ui.work = 1f
+                    ui.result = if (res.ply != null) {
+                        val s = res.sizeMm!!
+                        "Modello pronto: %.0f × %.0f × %.0f mm · %,d triangoli · %d foto chiave".format(s[0], s[1], s[2], res.triangles, res.frames) + refNote
+                    } else "Nessuna superficie (profondità non disponibile): salvate ${res.frames} foto con le pose per la fotogrammetria."
+                    ui.msg = "Salvato in ${outDir.name}"
+                }
+            }
+        }
+    }
+
+    private fun openInViewer() {
+        val f = File(outDir, "scan.ply").takeIf { it.exists() } ?: return
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+        startActivity(Intent(this, MainActivity::class.java).apply {
+            action = Intent.ACTION_VIEW
+            setDataAndType(uri, "application/octet-stream")
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        })
+        finish()
+    }
+
+    private fun share(name: String, type: String) {
+        val f = File(outDir, name).takeIf { it.exists() } ?: return
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+        startActivity(Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            this.type = type; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, "Invia $name"))
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun Screen() {
+        Box(Modifier.fillMaxSize().background(Color.Black)) {
+            if (ui.phase != "error") AndroidView(factory = { ctx ->
+                GLSurfaceView(ctx).apply {
+                    preserveEGLContextOnPause = true
+                    setEGLContextClientVersion(2)
+                    setEGLConfigChooser(8, 8, 8, 8, 16, 0)
+                    setRenderer(engine)
+                    renderMode = GLSurfaceView.RENDERMODE_CONTINUOUSLY
+                    setOnTouchListener { v, e ->
+                        if (e.action == MotionEvent.ACTION_UP) { engine.tap(e.x, e.y); v.performClick() }
+                        true
+                    }
+                    glView = this
+                    if (session != null) onResume()
+                }
+            }, modifier = Modifier.fillMaxSize())
+            Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
+                Panel {
+                    Text(ui.msg, color = Color.White, fontWeight = FontWeight.SemiBold)
+                    if (ui.warn.isNotBlank()) Text(ui.warn, color = Color(0xFFFFC857), style = MaterialTheme.typography.bodySmall)
+                    if (ui.phase == "scan") Text(
+                        "Foto chiave ${ui.frames} · copertura ${(ui.share * 100).toInt()}% · profondità fuse ${ui.fused}" +
+                            if (ui.hasPlane) " · base sul piano" else "",
+                        color = Color(0xFFCFD8DC), style = MaterialTheme.typography.bodySmall)
+                }
+                if (ui.phase == "aim") {
+                    Spacer(Modifier.padding(4.dp))
+                    Panel {
+                        Text("Grandezza dell'oggetto", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        var sel by androidx.compose.runtime.remember { mutableStateOf(engine.boxSize) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(0.25f to "≤ 25 cm", 0.5f to "≤ 50 cm", 1f to "≤ 1 m", 2.5f to "≤ 2,5 m").forEach { (s, l) ->
+                                FilterChip(sel == s, { sel = s; engine.boxSize = s }, label = { Text(l) })
+                            }
+                        }
+                        Text("Dettaglio: ${"%.1f".format(sel * 1000 / ScanEngine.N)} mm per voxel. " +
+                            "Più piccolo il cubo, più fine il dettaglio.", color = Color(0xFFCFD8DC), style = MaterialTheme.typography.bodySmall)
+                    }
+                }
+                Spacer(Modifier.weight(1f))
+                if (ui.phase == "scan") Row(verticalAlignment = Alignment.Bottom) {
+                    Dome(ui.cov, ui.here)
+                    Spacer(Modifier.width(12.dp))
+                    Column(Modifier.weight(1f)) {
+                        Button({ finishScan() }, Modifier.fillMaxWidth()) { Text("Fine · crea il modello") }
+                        OutlinedButton({ finish() }, Modifier.fillMaxWidth()) { Text("Annulla", color = Color.White) }
+                    }
+                }
+                if (ui.phase == "work") Panel { LinearProgressIndicator({ ui.work }, Modifier.fillMaxWidth()) }
+                if (ui.phase == "done") Panel {
+                    Text(ui.result, color = Color.White)
+                    if (File(outDir, "scan.ply").exists()) {
+                        Button({ openInViewer() }, Modifier.fillMaxWidth()) { Text("Apri nel visore (misure, sezione)") }
+                        OutlinedButton({ share("scan.stl", "application/sla") }, Modifier.fillMaxWidth()) { Text("Invia STL (mm)", color = Color.White) }
+                        OutlinedButton({ share("scan.ply", "application/octet-stream") }, Modifier.fillMaxWidth()) { Text("Invia PLY con colori", color = Color.White) }
+                    }
+                    OutlinedButton({ finish() }, Modifier.fillMaxWidth()) { Text("Chiudi", color = Color.White) }
+                }
+                if (ui.phase == "error") Panel {
+                    Text(ui.msg, color = Color.White)
+                    OutlinedButton({ finish() }, Modifier.fillMaxWidth()) { Text("Chiudi", color = Color.White) }
+                }
+            }
+        }
+    }
+
+    @androidx.compose.runtime.Composable
+    private fun Panel(content: @androidx.compose.runtime.Composable () -> Unit) {
+        Column(Modifier.fillMaxWidth().background(Color(0xAA000000), RoundedCornerShape(12.dp)).padding(10.dp)) { content() }
+    }
+
+    /** Cupola vista dall'alto: anelli = altezza (fuori orizzontale, centro dall'alto), spicchi = giro attorno. */
+    @androidx.compose.runtime.Composable
+    private fun Dome(cov: IntArray, here: Pair<Int, Int>?) {
+        Canvas(Modifier.size(120.dp).background(Color(0xAA000000), RoundedCornerShape(60.dp))) {
+            val r0 = size.minDimension / 2 - 4f
+            val c = Offset(size.width / 2, size.height / 2)
+            val az = Coverage.AZ; val el = Coverage.EL
+            for (e in 0 until el) for (a in 0 until az) {
+                val n = cov[e * az + a]
+                val color = when { n == 0 -> Color(0x33FFFFFF); n == 1 -> Color(0xCCFFC857); else -> Color(0xCC4CAF50) }
+                val ro = r0 * (el - e) / el; val ri = r0 * (el - e - 1) / el
+                val start = a * 360f / az - 90f
+                drawArc(color, start, 360f / az - 2f, useCenter = false, topLeft = Offset(c.x - (ro + ri) / 2, c.y - (ro + ri) / 2),
+                    size = androidx.compose.ui.geometry.Size(ro + ri, ro + ri), style = Stroke(width = (ro - ri) * 0.85f))
+            }
+            here?.let { (a, e) ->
+                val ang = ((a + 0.5f) * 360f / az - 90f) * PI.toFloat() / 180f
+                val rr = r0 * (el - e - 0.5f) / el
+                drawCircle(Color.White, 6f, Offset(c.x + rr * cos(ang), c.y + rr * sin(ang)))
+            }
+        }
+    }
+}

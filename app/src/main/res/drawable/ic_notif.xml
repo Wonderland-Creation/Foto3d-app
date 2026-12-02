@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- icona della notifica di calcolo: il cubo del logo, bianco (Android colora da sé) -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="24dp" android:height="24dp"
+    android:viewportWidth="512" android:viewportHeight="512">
+    <path android:pathData="M256,64 L424,160 L424,352 L256,448 L88,352 L88,160 Z"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="40" android:strokeLineJoin="round" />
+    <path android:pathData="M88,160 L256,256 L424,160 M256,256 L256,448"
+        android:strokeColor="#FFFFFFFF" android:strokeWidth="40" android:strokeLineJoin="round" />
+</vector>

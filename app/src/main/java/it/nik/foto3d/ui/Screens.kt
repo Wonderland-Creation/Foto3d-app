@@ -1,0 +1,1177 @@
+@file:OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
+
+package it.nik.foto3d.ui
+
+import android.graphics.BitmapFactory
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.border
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.material3.CardDefaults
+import androidx.compose.material3.Checkbox
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.NavigationBarItemDefaults
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.lerp
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.withStyle
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.isSystemInDarkTheme
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
+import androidx.compose.material3.Card
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.FilterChip
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.OutlinedButton
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.SnackbarHost
+import androidx.compose.material3.SnackbarHostState
+import androidx.compose.material3.Slider
+import androidx.compose.material3.Switch
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.TopAppBar
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import it.nik.foto3d.AppViewModel
+import it.nik.foto3d.Screen
+import it.nik.foto3d.data.Job
+import it.nik.foto3d.data.Params
+import it.nik.foto3d.mesh.Mesh
+import it.nik.foto3d.mesh.Up
+import it.nik.foto3d.view.MeshView
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+
+private val AXES = listOf("altezza" to "Altezza", "larghezza" to "Larghezza", "profondita" to "Profondità", "max" to "Lato più lungo")
+private val MAC_ROT = listOf("nessuna" to "Nessuna", "x+90" to "X +90°", "x-90" to "X −90°", "x180" to "X 180°", "y+90" to "Y +90°", "y-90" to "Y −90°")
+
+@Composable
+fun App(vm: AppViewModel) {
+    val snack = remember { SnackbarHostState() }
+    LaunchedEffect(Unit) {
+        if (vm.lastCrash != null) vm.toast = "L'app si era chiusa per un errore: il dettaglio è in Opzioni, in cima."
+    }
+    LaunchedEffect(vm.toast) { vm.toast?.let { snack.showSnackbar(it); vm.toast = null } }
+    BackHandler(enabled = vm.screen != Screen.Home) {
+        vm.screen = when (val s = vm.screen) {
+            is Screen.Compose -> Screen.Detail(s.baseId)
+            is Screen.Detail -> Screen.History
+            Screen.Library -> Screen.History
+            Screen.Drawing -> Screen.Home
+            else -> Screen.Home
+        }
+    }
+    Scaffold(
+        topBar = {
+            val back: (() -> Unit)? = when (val s = vm.screen) {
+                is Screen.Detail -> ({ vm.screen = Screen.History })
+                is Screen.Compose -> ({ vm.screen = Screen.Detail(s.baseId) })
+                Screen.Library -> ({ vm.screen = Screen.History })
+                Screen.Drawing -> ({ vm.screen = Screen.Home })
+                else -> null
+            }
+            TopAppBar(
+                title = {
+                    Column {
+                        Text(buildAnnotatedString {
+                            append("Foto")
+                            withStyle(SpanStyle(color = MaterialTheme.colorScheme.primary)) { append("3D") }
+                        }, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.ExtraBold)
+                        Text(subtitle(vm.screen), style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                },
+                navigationIcon = {
+                    if (back != null) IconButton(back) { Icon(Ico.Back, "Indietro") }
+                },
+                colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
+            )
+        },
+        bottomBar = {
+            NavigationBar(containerColor = MaterialTheme.colorScheme.surfaceContainer, tonalElevation = 0.dp) {
+                val s = vm.screen
+                val itemColors = NavigationBarItemDefaults.colors(
+                    selectedIconColor = MaterialTheme.colorScheme.onPrimary,
+                    indicatorColor = MaterialTheme.colorScheme.primary,
+                    selectedTextColor = MaterialTheme.colorScheme.primary,
+                )
+                listOf(
+                    Triple(s == Screen.Home || s == Screen.Drawing, Ico.Camera, "Nuovo") to Screen.Home,
+                    Triple(s == Screen.History || s is Screen.Detail || s is Screen.Compose || s == Screen.Library, Ico.Stack, "Storico") to Screen.History,
+                    Triple(s == Screen.Images, Ico.Sparkle, "Immagini") to Screen.Images,
+                    Triple(s == Screen.Viewer, Ico.Cube, "Visore") to Screen.Viewer,
+                    Triple(s == Screen.Settings, Ico.Gear, "Opzioni") to Screen.Settings,
+                ).forEach { (t, dest) ->
+                    NavigationBarItem(t.first, { vm.screen = dest }, icon = { Icon(t.second, null) },
+                        label = { Text(t.third) }, colors = itemColors)
+                }
+            }
+        },
+        snackbarHost = { SnackbarHost(snack) },
+        containerColor = MaterialTheme.colorScheme.background,
+    ) { pad ->
+        Box(Modifier.padding(pad).fillMaxSize()) {
+            when (val s = vm.screen) {
+                Screen.Home -> HomeScreen(vm)
+                Screen.History -> HistoryScreen(vm)
+                Screen.Settings -> SettingsScreen(vm)
+                is Screen.Detail -> DetailScreen(vm, s.id)
+                Screen.Viewer -> ViewerScreen(vm)
+                Screen.Images -> ImagesScreen(vm)
+                is Screen.Compose -> ComposeScreen(vm, s.baseId)
+                Screen.Library -> LibraryScreen(vm)
+                Screen.Drawing -> DrawingScreen(vm)
+            }
+        }
+    }
+}
+
+private fun subtitle(s: Screen) = when (s) {
+    Screen.Home -> "Da una foto a un modello da stampare"
+    Screen.History -> "I tuoi modelli"
+    Screen.Settings -> "Motori, modelli e qualità"
+    is Screen.Detail -> "Modello"
+    Screen.Viewer -> "Apri e misura file 3D"
+    Screen.Images -> "Dal testo a un'immagine, offline"
+    is Screen.Compose -> "Aggiungi oggetti al modello"
+    Screen.Library -> "Modelli veri da cui attingere"
+    Screen.Drawing -> "Banco 2D · disegno in millimetri"
+}
+
+@Composable
+internal fun Section(title: String, icon: androidx.compose.ui.graphics.vector.ImageVector? = null, content: @Composable () -> Unit) {
+    Card(
+        Modifier.fillMaxWidth().padding(bottom = 14.dp),
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(Modifier.padding(18.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                if (icon != null) {
+                    Box(
+                        Modifier.size(30.dp).clip(RoundedCornerShape(10.dp)).background(MaterialTheme.colorScheme.primaryContainer),
+                        contentAlignment = Alignment.Center,
+                    ) { Icon(icon, null, Modifier.size(18.dp), tint = MaterialTheme.colorScheme.primary) }
+                    Spacer(Modifier.width(10.dp))
+                }
+                Text(title.uppercase(), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            Spacer(Modifier.height(12.dp))
+            content()
+        }
+    }
+}
+
+@Composable
+internal fun Hint(text: String) =
+    Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant, modifier = Modifier.padding(top = 6.dp))
+
+/** Pulsante principale grande, con sfumatura arancio. */
+@Composable
+internal fun BigButton(text: String, enabled: Boolean = true, modifier: Modifier = Modifier, onClick: () -> Unit) {
+    val cs = MaterialTheme.colorScheme
+    Box(
+        modifier.fillMaxWidth().height(56.dp).clip(RoundedCornerShape(18.dp))
+            .background(if (enabled) Brush.horizontalGradient(listOf(cs.primary, lerp(cs.primary, Color(0xFFFFB347), 0.45f)))
+                        else Brush.horizontalGradient(listOf(cs.surfaceVariant, cs.surfaceVariant)))
+            .clickable(enabled = enabled, onClick = onClick),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(text, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium,
+            color = if (enabled) cs.onPrimary else cs.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun StatusPill(status: String) {
+    val cs = MaterialTheme.colorScheme
+    val (txt, bg, fg) = when (status) {
+        "done" -> Triple("Pronto", cs.secondaryContainer, cs.onSecondaryContainer)
+        "error" -> Triple("Errore", cs.error.copy(alpha = 0.15f), cs.error)
+        "stopped" -> Triple("Fermato", cs.surfaceVariant, cs.onSurfaceVariant)
+        else -> Triple("In corso", cs.primaryContainer, cs.onPrimaryContainer)
+    }
+    Text(txt, Modifier.clip(RoundedCornerShape(50)).background(bg).padding(horizontal = 10.dp, vertical = 4.dp),
+        color = fg, style = MaterialTheme.typography.labelMedium)
+}
+
+// ====================================================================== NUOVO
+@Composable
+private fun HomeScreen(vm: AppViewModel) {
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(8)) { vm.pickPhotos(it) }
+    val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { vm.pickVideo(it) }
+    val options = vm.engineOptions()
+    var engineKey by rememberSaveable { mutableStateOf(vm.defaultEngine()) }
+    LaunchedEffect(vm.macEngines, vm.phoneReady, vm.sgReady) {
+        if (options.none { it.key == engineKey && it.enabled }) engineKey = vm.defaultEngine()
+    }
+    var name by rememberSaveable { mutableStateOf("") }
+    val ps = remember { ParamsState(Params(up = vm.defaultUp())) }
+    val isPhone = engineKey.startsWith("phone")
+    // ogni motore ha il suo «su» naturale (TripoSR: Z, TripoSG: Y)
+    LaunchedEffect(engineKey) { ps.up = vm.defaultUp(engineKey) }
+
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(horizontal = 16.dp, vertical = 8.dp)) {
+        // riquadro grande per le foto: vuoto invita a sceglierle, pieno le mostra
+        val cs = MaterialTheme.colorScheme
+        val pick = { picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }
+        val pickVideo = { videoPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)) }
+        vm.videoBusy?.let { msg ->
+            LinearProgressIndicator(Modifier.fillMaxWidth().padding(bottom = 4.dp))
+            Hint(msg)
+        }
+        if (vm.thumbs.isEmpty()) {
+            Box(
+                Modifier.fillMaxWidth().height(190.dp).padding(bottom = 14.dp).clip(RoundedCornerShape(24.dp))
+                    .background(Brush.linearGradient(listOf(cs.primaryContainer, cs.secondaryContainer)))
+                    .clickable(onClick = pick),
+                contentAlignment = Alignment.Center,
+            ) {
+                Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                    Box(Modifier.size(64.dp).clip(RoundedCornerShape(20.dp)).background(cs.primary), contentAlignment = Alignment.Center) {
+                        Icon(Ico.Camera, null, Modifier.size(32.dp), tint = cs.onPrimary)
+                    }
+                    Spacer(Modifier.height(12.dp))
+                    Text("Scegli una o più foto", style = MaterialTheme.typography.titleMedium, color = cs.onPrimaryContainer)
+                    Text("oggetto intero · sfondo uniforme · luce diffusa", style = MaterialTheme.typography.bodySmall,
+                        color = cs.onPrimaryContainer.copy(alpha = 0.75f))
+                }
+            }
+            OutlinedButton(pickVideo, Modifier.fillMaxWidth().padding(bottom = 4.dp), enabled = vm.videoBusy == null) {
+                Text("Oppure da un video girato attorno all'oggetto")
+            }
+            Hint("Un giro lento e completo, 10–30 secondi, iniziando dal davanti: l'app sceglie 8 fotogrammi nitidi " +
+                "distribuiti lungo il giro e li usa come foto. Tieni fermo il soggetto (una persona non deve girare la testa).")
+            Spacer(Modifier.height(10.dp))
+        } else Section("Foto", Ico.Image) {
+            var zoomAt by remember { mutableStateOf<Int?>(null) }
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                itemsIndexed(vm.thumbs) { i, bmp ->
+                    val main = i == vm.mainPhoto
+                    Box(
+                        Modifier.size(96.dp).clip(RoundedCornerShape(16.dp))
+                            .border(BorderStroke(3.dp, if (main) cs.primary else cs.outlineVariant), RoundedCornerShape(16.dp))
+                            .clickable { vm.mainPhoto = i }
+                    ) {
+                        Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        // lente: apre la foto a schermo intero con lo zoom
+                        Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).size(28.dp).clip(RoundedCornerShape(14.dp))
+                            .background(Color.Black.copy(alpha = 0.55f)).clickable { zoomAt = i }, contentAlignment = Alignment.Center) {
+                            Text("⌕", color = Color.White)
+                        }
+                    }
+                }
+            }
+            zoomAt?.let { z -> ZoomViewer(vm.picked.toList(), z) { zoomAt = null } }
+            if (vm.thumbs.size > 1) Hint("La foto con il bordo arancio è quella da cui parte la generazione: tocca per cambiarla.")
+            Row {
+                TextButton(pick) { Text("Cambia foto") }
+                TextButton(pickVideo, enabled = vm.videoBusy == null) { Text("Da un video") }
+            }
+        }
+
+        Section("Motore", Ico.Cube) {
+            options.forEach { o ->
+                val sel = o.key == engineKey
+                Row(
+                    Modifier.fillMaxWidth().padding(vertical = 4.dp).clip(RoundedCornerShape(14.dp))
+                        .border(BorderStroke(if (sel) 2.dp else 1.dp, if (sel) cs.primary else cs.outlineVariant), RoundedCornerShape(14.dp))
+                        .background(if (sel) cs.primaryContainer.copy(alpha = 0.35f) else Color.Transparent)
+                        .selectable(sel, enabled = o.enabled) { engineKey = o.key }.padding(12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(if (o.key.startsWith("phone")) Ico.Phone else Ico.Laptop, null, Modifier.size(26.dp),
+                        tint = if (o.enabled) cs.primary else cs.onSurfaceVariant)
+                    Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                        Text(o.label, fontWeight = FontWeight.SemiBold, color = if (o.enabled) cs.onSurface else cs.onSurfaceVariant)
+                        Text(o.note, style = MaterialTheme.typography.bodySmall, color = cs.onSurfaceVariant)
+                    }
+                    RadioButton(sel, null, enabled = o.enabled)
+                }
+            }
+            if (vm.macEngines == null) TextButton({ vm.checkMac() }) { Text("Riprova collegamento al Mac") }
+        }
+
+        Section("Stampa", Ico.Printer) {
+            OutlinedTextField(name, { name = it.take(60) }, Modifier.fillMaxWidth(), label = { Text("Nome") }, singleLine = true,
+                shape = RoundedCornerShape(14.dp))
+            Spacer(Modifier.height(8.dp))
+            ParamsEditor(ps, isPhone)
+        }
+
+        LibrarySuggest(vm, name) { ps.toParams() }
+
+        BigButton("Genera modello 3D", enabled = vm.picked.isNotEmpty() && options.any { it.key == engineKey && it.enabled }) {
+            vm.generate(engineKey, name, ps.toParams()); name = ""
+        }
+        Spacer(Modifier.height(14.dp))
+        Section("Pezzo tecnico, senza foto", Ico.Cube) {
+            Hint("Piastre, staffe, flange, distanziali: disegni il profilo in millimetri (fori, asole, esagoni, serie di fori) " +
+                "e diventa un pezzo 3D da stampare, oppure G-code per la fresa CNC.")
+            OutlinedButton({ vm.screen = Screen.Drawing }, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Apri il Banco 2D") }
+            val sctx = androidx.compose.ui.platform.LocalContext.current
+            OutlinedButton({ sctx.startActivity(android.content.Intent(sctx, it.nik.foto3d.scan.ScanActivity::class.java)) },
+                Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Scanner 3D · gira attorno all'oggetto") }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+class ParamsState(p: Params) {
+    var dim by mutableStateOf(p.dimMm?.let { if (it % 1f == 0f) it.toInt().toString() else it.toString() } ?: "")
+    var axis by mutableStateOf(p.dimAxis)
+    var flat by mutableStateOf(p.flatBase)
+    var cut by mutableStateOf(p.cutMm.toString())
+    var up by mutableStateOf(p.up)
+    var rotate by mutableStateOf(p.rotate)
+
+    fun toParams() = Params(
+        dimMm = dim.replace(',', '.').toFloatOrNull()?.takeIf { it > 0f },
+        dimAxis = axis, flatBase = flat,
+        cutMm = cut.replace(',', '.').toFloatOrNull()?.takeIf { it > 0f } ?: 1f,
+        up = up, rotate = rotate,
+    )
+}
+
+@Composable
+private fun ParamsEditor(s: ParamsState, phone: Boolean) {
+    OutlinedTextField(
+        s.dim, { s.dim = it.filter { c -> c.isDigit() || c == ',' || c == '.' }.take(7) }, Modifier.fillMaxWidth(),
+        label = { Text("Quota reale (mm)") }, placeholder = { Text("es. 80") }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+    )
+    Hint("Riferita a:")
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        AXES.forEach { (k, l) -> FilterChip(s.axis == k, { s.axis = k }, label = { Text(l) }) }
+    }
+    Hint("Vuota = lato più lungo a 80 mm. Si corregge anche dopo, senza rigenerare.")
+    Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+        Text("Base piana per l'appoggio", Modifier.weight(1f), fontWeight = FontWeight.SemiBold)
+        Switch(s.flat, { s.flat = it })
+    }
+    var adv by remember { mutableStateOf(false) }
+    TextButton({ adv = !adv }) { Text(if (adv) "Nascondi avanzate" else "Avanzate") }
+    if (adv) {
+        OutlinedTextField(
+            s.cut, { s.cut = it.filter { c -> c.isDigit() || c == ',' || c == '.' }.take(5) }, Modifier.fillMaxWidth(),
+            label = { Text("Taglio della base (mm)") }, singleLine = true,
+            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+        )
+        Hint(if (phone) "Lato del modello che va verso l'alto:" else "Correggi orientamento:")
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (phone) Up.entries.forEach { u -> FilterChip(s.up == u, { s.up = u }, label = { Text(u.label) }) }
+            else MAC_ROT.forEach { (k, l) -> FilterChip(s.rotate == k, { s.rotate = k }, label = { Text(l) }) }
+        }
+    }
+}
+
+// ====================================================================== DETTAGLIO
+@Composable
+private fun DetailScreen(vm: AppViewModel, id: String) {
+    val j = vm.jobs[id]
+    if (j == null) { Text("Modello non trovato", Modifier.padding(16.dp)); return }
+    val ctx = LocalContext.current
+    val view = LocalView.current
+    LaunchedEffect(j.isRunning) { view.keepScreenOn = j.isRunning && j.isPhone }
+
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Text(j.name, style = MaterialTheme.typography.headlineSmall)
+                Text(j.engineLabel, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+            StatusPill(if (j.status == "error" && j.error?.startsWith("Fermato") == true) "stopped" else j.status)
+        }
+        Spacer(Modifier.height(12.dp))
+
+        when (j.status) {
+            "running" -> {
+                Section("In corso") {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp)
+                        Text(j.step, Modifier.padding(start = 12.dp), fontWeight = FontWeight.SemiBold)
+                    }
+                    val p = vm.progress[id] ?: 0f
+                    Spacer(Modifier.height(12.dp))
+                    if (p > 0f) LinearProgressIndicator({ p }, Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
+                    if (j.isPhone) RunInfo(vm, j, p)
+                    Hint(if (j.isPhone) "Puoi uscire dall'app o spegnere lo schermo: il calcolo continua e l'avanzamento è nella notifica. " +
+                            "Non chiuderla dalle app recenti."
+                         else "Puoi chiudere l'app: il Mac continua e il risultato lo ritrovi nello Storico.")
+                    StopButtons(vm, j)
+                }
+                val img = remember(id) {
+                    runCatching {
+                        BitmapFactory.decodeFile(vm.store.file(id, "input_0.jpg").path, BitmapFactory.Options().apply { inSampleSize = 2 })?.asImageBitmap()
+                    }.getOrNull()
+                }
+                var zoom by remember { mutableStateOf(false) }
+                img?.let { Image(it, null, Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp)).clickable { zoom = true }, contentScale = ContentScale.FillWidth) }
+                if (zoom) ZoomViewer((0 until 8).map { vm.store.file(id, "input_$it.jpg") }.filter { it.exists() }, 0) { zoom = false }
+            }
+            "error" -> {
+                Section("Errore") {
+                    Text(j.error ?: "Errore sconosciuto", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
+                }
+                if (vm.canResume(j)) {
+                    Button({ vm.resume(id) }, Modifier.fillMaxWidth().padding(bottom = 4.dp)) { Text("Riprendi da dove era arrivato") }
+                    Hint("Punto salvato: ${vm.resumePoint(j)}.")
+                    Spacer(Modifier.height(6.dp))
+                }
+                if (vm.canRestart(j)) {
+                    if (vm.canResume(j)) OutlinedButton({ vm.restart(id) }, Modifier.fillMaxWidth().padding(bottom = 10.dp)) { Text("Rifai da capo (stesse foto)") }
+                    else Button({ vm.restart(id) }, Modifier.fillMaxWidth().padding(bottom = 10.dp)) { Text("Rifai da capo (stesse foto)") }
+                }
+                if (vm.canReprocess(j)) ReprocessCard(vm, j)
+                RedoCard(vm, j)
+            }
+            else -> ResultView(vm, j, ctx)
+        }
+        if (!j.isRunning) {
+            Spacer(Modifier.height(8.dp))
+            OutlinedButton({ vm.delete(id) }, Modifier.fillMaxWidth()) { Text("Elimina", color = MaterialTheme.colorScheme.error) }
+        }
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
+    val dark = isSystemInDarkTheme()
+    var mesh by remember(j.id) { mutableStateOf<Mesh?>(null) }
+    LaunchedEffect(j.id, vm.meshVersion) { mesh = vm.loadMesh(j.id) }
+    val st = j.stats
+
+    Section("Anteprima", Ico.Cube) {
+        AndroidView(
+            factory = { MeshView(it, dark) },
+            update = { it.setMesh(vm.shown(mesh)) },
+            modifier = Modifier.fillMaxWidth().height(340.dp).clip(RoundedCornerShape(18.dp)),
+        )
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+            FilterChip(!vm.whiteFinish, { vm.updateWhiteFinish(false) }, label = { Text("Colori") })
+            FilterChip(vm.whiteFinish, { vm.updateWhiteFinish(true) }, label = { Text("Bianco (per la stampa)") })
+        }
+        Hint("Trascina per ruotare, pizzica per lo zoom. «Bianco» vale per anteprima, OBJ, PLY e GLB; " +
+            "STL e 3MF sono sempre senza colori. Si cambia quando vuoi, senza rigenerare.")
+        if (st != null) {
+            Spacer(Modifier.height(10.dp))
+            StatRow("Dimensioni L × P × A", st.dims.joinToString(" × ") { "%.1f".format(Locale.ITALY, it) } + " mm")
+            StatRow("Mesh", (if (st.closed) "chiusa ✓" else "aperta ⚠") + " · ${st.faces / 1000}k triangoli")
+            StatRow("Volume pieno", st.volumeCm3?.let { "%.1f cm³".format(Locale.ITALY, it) } ?: "–")
+            StatRow("PLA se pieno al 100%", st.grams?.let { "$it g" } ?: "–")
+            st.genSeconds?.let { StatRow("Tempo di generazione", AppViewModel.fmtTime(it)) }
+            st.warnings.forEach { Hint("• $it") }
+        }
+    }
+
+    Section("Stampa", Ico.Printer) {
+        val has3mf = vm.store.file(j.id, "modello.3mf").exists()
+        if (has3mf) Button({ vm.shareIntent(j.id, "3mf")?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) { Text("Invia 3MF (Bambu Handy, Studio…)") }
+        OutlinedButton({ vm.shareIntent(j.id, "stl")?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) { Text("Invia STL") }
+        OutlinedButton({ vm.saveToDownloads(j.id) }, Modifier.fillMaxWidth()) { Text("Salva in Download/Foto3D") }
+        OutlinedButton({ vm.openViewer(j.id) }, Modifier.fillMaxWidth()) { Text("Apri nel visore (misure, sezione, colori)") }
+        if (vm.hasDiagnostics(j.id)) OutlinedButton({ vm.shareDiagnostics(j.id)?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) {
+            Text("Condividi diagnosi scontorno (zip)")
+        }
+    }
+
+    Section("Esporta", Ico.Stack) {
+        var faces by remember { mutableStateOf(50_000) }
+        val total = j.stats?.faces ?: 0
+        Text("Versione leggera", style = MaterialTheme.typography.labelLarge)
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            listOf(10_000 to "10k · giochi, web", 50_000 to "50k · bilanciata", 150_000 to "150k · dettaglio").forEach { (f, l) ->
+                FilterChip(faces == f, { faces = f }, label = { Text(l) }, enabled = total == 0 || f < total)
+            }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton({ vm.export(j.id, "stl", faces, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text("STL leggero") }
+            OutlinedButton({ vm.export(j.id, "3mf", faces, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text("3MF leggero") }
+        }
+        Hint("Meno facce = file piccolo, apertura veloce nel programma di stampa; le forme principali restano. " +
+            "Per stampare al massimo dettaglio usa il file completo qui sopra.")
+        Text("Per altri programmi (Blender, ZBrush, giochi)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+            OutlinedButton({ vm.export(j.id, "obj", null, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text(if (vm.whiteFinish) "OBJ bianco" else "OBJ colori") }
+            OutlinedButton({ vm.export(j.id, "ply", null, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text(if (vm.whiteFinish) "PLY bianco" else "PLY colori") }
+        }
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            OutlinedButton({ vm.export(j.id, "glb", faces, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text(if (vm.whiteFinish) "GLB bianco" else "GLB con texture") }
+            OutlinedButton({ vm.shareReport(j.id, ctx::startActivity) }, Modifier.weight(1f)) { Text("Rapporto di prova") }
+        }
+        Button({ vm.copyReport(j.id) }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Copia rapporto (da incollare in chat)") }
+        Hint("GLB con texture: il colore del modello completo su un'immagine, si vede colorato in tutti i visualizzatori " +
+            "(Windows, Android, siti) anche con poche facce. Rapporto di prova: i numeri della generazione, da mandarmi per tarare l'app.")
+        val inputs = remember(j.id) { (0 until 8).map { vm.store.file(j.id, "input_$it.jpg") }.filter { it.exists() } + listOf(vm.store.file(j.id, "prep.png")).filter { it.exists() } }
+        if (inputs.isNotEmpty()) {
+            var zoomAt by remember { mutableStateOf<Int?>(null) }
+            Text("Foto del modello (tocca per ingrandire)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 4.dp)) {
+                itemsIndexed(inputs) { i, f ->
+                    val t = remember(f.path) { runCatching { BitmapFactory.decodeFile(f.path, BitmapFactory.Options().apply { inSampleSize = 8 })?.asImageBitmap() }.getOrNull() }
+                    if (t != null) Image(t, null, Modifier.size(72.dp).clip(RoundedCornerShape(12.dp)).clickable { zoomAt = i }, contentScale = ContentScale.Crop)
+                }
+            }
+            zoomAt?.let { z -> ZoomViewer(inputs, z) { zoomAt = null } }
+        }
+        if (vm.exportBusy) LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
+    }
+
+    Section("Aggiungi dettagli", Ico.Wand) {
+        BigButton("＋ Aggiungi oggetti") { vm.openCompose(j.id) }
+        Hint("Mettili al posto giusto da soli: un cappello va in testa, una borsa in mano, le ali sulla schiena. " +
+            "Puoi scrivere dove («nella mano sinistra») e poi rifinire con le frecce. Il risultato è un nuovo modello.")
+    }
+    LibraryAddCard(vm, j)
+    if (vm.canReprocess(j)) ReprocessCard(vm, j)
+    RedoCard(vm, j)
+}
+
+/** Rifai lo stesso lavoro (stesse foto e misure) con un altro motore, e passa da una versione all'altra. */
+@Composable
+private fun RedoCard(vm: AppViewModel, j: Job) {
+    val engines = vm.redoEngines(j)
+    val related = vm.relatedJobs(j)
+    if (engines.isEmpty() && related.size < 2) return
+    Section("Rielabora con un altro motore", Ico.Stack) {
+        if (related.size > 1) {
+            Text("Versioni dello stesso soggetto:", style = MaterialTheme.typography.bodyMedium)
+            related.forEach { r ->
+                val cur = r.id == j.id
+                val info = r.stats?.let { st -> " · ${st.faces} facce" + (st.genSeconds?.let { s -> " · ${AppViewModel.fmtTime(s)}" } ?: "") }
+                    ?: if (r.isRunning) " · in corso" else if (r.status == "error") " · non riuscito" else ""
+                Text((if (cur) "▶ " else "• ") + r.engineLabel.substringAfter("· ") + info,
+                    Modifier.fillMaxWidth().clickable(enabled = !cur) { vm.screen = Screen.Detail(r.id) }.padding(vertical = 6.dp),
+                    fontWeight = if (cur) FontWeight.SemiBold else FontWeight.Normal,
+                    color = if (cur) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary)
+            }
+            Spacer(Modifier.height(8.dp))
+        }
+        if (engines.isNotEmpty()) {
+            Text("Stesse foto, stesse misure: nasce un nuovo modello e questo resta com'è.", style = MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                engines.forEach { e ->
+                    OutlinedButton({ vm.redoWith(j.id, e.key) }, Modifier.padding(top = 6.dp)) {
+                        Text(if (e.key == j.engine) "Riprova con ${e.label.substringAfter("· ").substringBefore(" (")}"
+                             else e.label.substringAfter("· ").substringBefore(" ("))
+                    }
+                }
+            }
+            Hint("Se il telefono sta già calcolando un altro modello, il nuovo aspetta il suo turno.")
+        }
+    }
+}
+
+@Composable
+private fun StatRow(label: String, value: String) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 3.dp)) {
+        Text(label, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant)
+        Text(value, fontWeight = FontWeight.SemiBold)
+    }
+}
+
+@Composable
+private fun ReprocessCard(vm: AppViewModel, j: Job) {
+    val ps = remember(j.id, j.params) { ParamsState(j.params) }
+    if (j.isSg) {
+        val cur = remember(j.id, j.status) { vm.gridRes(j.id) }
+        val opts = listOf(257 to "257", 385 to "385", 513 to "513").filter { it.first <= vm.sgMaxRes }
+        var res by remember(j.id, cur) { mutableStateOf(opts.lastOrNull { it.first != cur }?.first ?: 257) }
+        Section("Più dettaglio", Ico.Wand) {
+            Text("Superficie calcolata a ${cur ?: "?"}³. La forma è salvata: si rifà solo la superficie, senza ripetere i passi.",
+                style = MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                opts.forEach { (r, l) -> FilterChip(res == r, { res = r }, label = { Text(l) }, enabled = r != cur) }
+            }
+            Hint("Più fine = spigoli, dita e pieghe più nitidi. Il massimo dipende dalla memoria che Android dà all'app (qui ${vm.sgMaxRes}³).")
+            Spacer(Modifier.height(8.dp))
+            Button({ vm.reprocess(j.id, j.params, res) }, Modifier.fillMaxWidth(), enabled = res != cur) { Text("Ricalcola a ${res}³") }
+        }
+    }
+    if (j.isPhone && !j.isMech && !j.isLib && !j.isLike) {
+        var head by remember { mutableStateOf(true) }
+        var hands by remember { mutableStateOf(true) }
+        Section("Testa e mani a parte", Ico.Wand) {
+            Text("Viso e mani occupano pochi pixel della foto intera. Qui si ritagliano dalla foto a piena risoluzione, " +
+                "si ricostruiscono da sole su una griglia fine e si saldano al corpo.", style = MaterialTheme.typography.bodyMedium)
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Switch(head, { head = it }); Text("Testa", Modifier.padding(start = 8.dp, end = 20.dp))
+                Switch(hands, { hands = it }); Text("Mani e dita", Modifier.padding(start = 8.dp))
+            }
+            Text("Simmetria del viso", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("auto" to "Auto", "nessuna" to "Nessuna", "leggera" to "Leggera", "piena" to "Piena").forEach { (k, l) ->
+                    FilterChip(vm.partsSymmetry == k, { vm.updateSymmetry(k) }, label = { Text(l) })
+                }
+            }
+            Hint("Auto: misura quanto è storto il viso ricostruito e lo pareggia di più quanto più è storto, " +
+                "così resta fedele quando è venuto bene. Serve una figura di fronte con il viso visibile.")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Switch(vm.splitHead, { vm.updateSplitHead(it) })
+                Text("Stampa a pezzi: testa staccata con perno", Modifier.padding(start = 8.dp))
+            }
+            Hint("La testa si stampa da sola appoggiata sul taglio del collo: viso senza segni dei supporti. " +
+                "Perno nel corpo, foro con 0,2 mm di gioco nella testa; i due pezzi escono affiancati sullo stesso piatto.")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                Checkbox(vm.autoParts, { vm.updateAutoParts(it) })
+                Text("Automatico dopo ogni generazione col telefono")
+            }
+            Spacer(Modifier.height(8.dp))
+            val what = listOfNotNull("testa".takeIf { head }, "mani".takeIf { hands }).joinToString(" e ")
+            Button({ vm.refineParts(j.id, head, hands, split = vm.splitHead) }, Modifier.fillMaxWidth(), enabled = head || hands || vm.splitHead) {
+                Text(when {
+                    what.isNotEmpty() && vm.splitHead -> "Rifai $what e stacca la testa"
+                    what.isNotEmpty() -> "Rifai $what a parte"
+                    else -> "Stacca la testa con perno"
+                })
+            }
+            Hint((if (j.isSg) "Con TripoSG ogni parte rifà la sua forma (fino a 30 passi): qualche minuto per parte. "
+                else "Circa 1–3 minuti per parte. ") + "Per tornare al modello senza parti: «Correggi senza rigenerare» → Applica.")
+        }
+    }
+    if (j.isPhone && !j.isSg && !j.isMech && !j.isLib && !j.isLike) {
+        val cur = remember(j.id, j.status) { vm.gridRes(j.id) }
+        var res by remember(j.id, cur) { mutableStateOf(maxOf(cur ?: 160, 224)) }
+        Section("Più dettaglio", Ico.Wand) {
+            Text("Calcolato a ${cur ?: "?"}³. Si può ricalcolare più fine senza rifare l'analisi della foto.",
+                style = MaterialTheme.typography.bodyMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                listOf(192 to "192", 224 to "224", 256 to "256 · massimo").forEach { (r, l) ->
+                    FilterChip(res == r, { res = r }, label = { Text(l) }, enabled = r != cur)
+                }
+            }
+            Hint("Più fine = forme e colori più definiti (256 ≈ 4× il tempo di 160 e più memoria). " +
+                "Il limite resta il motore del telefono: per la massima definizione usa il Mac (TRELLIS.2).")
+            Spacer(Modifier.height(8.dp))
+            Button({ vm.reprocess(j.id, j.params, res) }, Modifier.fillMaxWidth(), enabled = res != cur) { Text("Ricalcola a ${res}³") }
+        }
+    }
+    Section("Correggi senza rigenerare", Ico.Gear) {
+        ParamsEditor(ps, j.isPhone)
+        Spacer(Modifier.height(8.dp))
+        Button({ vm.reprocess(j.id, ps.toParams()) }, Modifier.fillMaxWidth()) { Text("Applica") }
+    }
+}
+
+/** Ferma il lavoro in corso, oppure lo ferma e lo elimina (con conferma). */
+@Composable
+private fun StopButtons(vm: AppViewModel, j: Job) {
+    var ask by remember { mutableStateOf<Boolean?>(null) }  // false = ferma, true = ferma ed elimina
+    val busy = j.step == "Arresto in corso…"
+    val ghost = !vm.isComputing(j.id)
+    Spacer(Modifier.height(12.dp))
+    if (ghost) Hint("Questo lavoro risulta in corso ma nessun calcolo sta girando (interrotto a metà): puoi chiuderlo o eliminarlo.")
+    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedButton({ ask = false }, Modifier.weight(1f), enabled = !busy) {
+            Text(if (busy) "Arresto…" else if (ghost) "Chiudi" else "Ferma")
+        }
+        OutlinedButton({ ask = true }, Modifier.weight(1f), enabled = !busy) {
+            Text("Ferma ed elimina", color = MaterialTheme.colorScheme.error)
+        }
+    }
+    ask?.let { del ->
+        AlertDialog(
+            onDismissRequest = { ask = null },
+            title = { Text(if (del) "Fermare ed eliminare?" else "Fermare il lavoro?") },
+            text = { Text(if (del) "Il calcolo si interrompe e «${j.name}» viene cancellato con le sue foto. Non si può annullare."
+                          else "Il calcolo si interrompe subito. Le foto restano: potrai rifarlo da capo o eliminarlo." +
+                              (if (j.stats != null) " Se c'era già un modello finito, torna quello." else "")) },
+            confirmButton = { TextButton({ vm.stopJob(j.id, thenDelete = del); ask = null }) {
+                Text(if (del) "Ferma ed elimina" else "Ferma", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = { TextButton({ ask = null }) { Text("Continua") } },
+        )
+    }
+}
+
+// ====================================================================== STORICO
+@Composable
+private fun HistoryScreen(vm: AppViewModel) {
+    Column(Modifier.fillMaxSize()) {
+        LibraryEntry(vm)
+        HistoryList(vm)
+    }
+}
+
+@Composable
+private fun HistoryList(vm: AppViewModel) {
+    val list = vm.jobs.values.sortedByDescending { it.created }
+    if (list.isEmpty()) {
+        Column(Modifier.fillMaxSize().padding(32.dp), horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.Center) {
+            Icon(Ico.Cube, null, Modifier.size(56.dp), tint = MaterialTheme.colorScheme.primary)
+            Spacer(Modifier.height(12.dp))
+            Text("Nessun modello ancora", style = MaterialTheme.typography.titleMedium)
+            Hint("Parti da «Nuovo» con una foto, oppure da «Immagini» con una descrizione.")
+        }
+        return
+    }
+    val fmt = remember { SimpleDateFormat("d MMM · HH:mm", Locale.ITALY) }
+    val broken = remember(list) { vm.brokenCount() }
+    var askClean by remember { mutableStateOf(false) }
+    if (askClean) AlertDialog(
+        onDismissRequest = { askClean = false },
+        title = { Text("Pulire i lavori interrotti?") },
+        text = { Text("Si eliminano i $broken lavori con errore o fermati (con le loro foto) e le cartelle rimaste a metà. " +
+            "I modelli pronti e quelli in corso non si toccano.") },
+        confirmButton = { TextButton({ vm.cleanBroken(); askClean = false }) { Text("Pulisci", color = MaterialTheme.colorScheme.error) } },
+        dismissButton = { TextButton({ askClean = false }) { Text("Annulla") } },
+    )
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        if (broken > 0) item(key = "pulisci") {
+            OutlinedButton({ askClean = true }, Modifier.fillMaxWidth()) {
+                Text("Pulisci lavori interrotti ($broken)", color = MaterialTheme.colorScheme.error)
+            }
+        }
+        items(list, key = { it.id }) { j ->
+            val thumb = remember(j.id, j.status) {
+                runCatching {
+                    listOf("prep.png", "input_0.jpg").map { vm.store.file(j.id, it) }.firstOrNull { it.exists() }?.let {
+                        BitmapFactory.decodeFile(it.path, BitmapFactory.Options().apply { inSampleSize = 4 })?.asImageBitmap()
+                    }
+                }.getOrNull()
+            }
+            Card(
+                Modifier.fillMaxWidth().clickable { vm.screen = Screen.Detail(j.id) },
+                shape = MaterialTheme.shapes.large,
+                colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainer),
+                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+            ) {
+                Row(Modifier.padding(10.dp), verticalAlignment = Alignment.CenterVertically) {
+                    Box(
+                        Modifier.size(64.dp).clip(RoundedCornerShape(14.dp)).background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (thumb != null) Image(thumb, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        else Icon(Ico.Cube, null, Modifier.size(28.dp), tint = MaterialTheme.colorScheme.onSurfaceVariant)
+                    }
+                    Column(Modifier.weight(1f).padding(horizontal = 12.dp)) {
+                        Text(j.name, fontWeight = FontWeight.SemiBold, maxLines = 2)
+                        Text("${fmt.format(Date(j.created))} · ${j.engineLabel}", style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        j.stats?.dims?.takeIf { it.size == 3 }?.let { d ->
+                            Text(d.joinToString(" × ") { "%.0f".format(Locale.ITALY, it) } + " mm",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
+                    StatusPill(if (j.status == "error" && j.error?.startsWith("Fermato") == true) "stopped" else j.status)
+                }
+            }
+        }
+    }
+}
+
+// ====================================================================== IMPOSTAZIONI
+@Composable
+private fun GuideOpt(on: Boolean, set: (Boolean) -> Unit, label: String) =
+    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+        Switch(on, set); Spacer(Modifier.width(10.dp)); Text(label)
+    }
+
+@Composable
+private fun SettingsScreen(vm: AppViewModel) {
+    Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
+        vm.lastCrash?.let { crash ->
+            val ctxc = LocalContext.current
+            Section("L'app si è chiusa l'ultima volta", Ico.Gear) {
+                Text(crash.lineSequence().take(6).joinToString("\n"), style = MaterialTheme.typography.bodySmall,
+                    fontFamily = androidx.compose.ui.text.font.FontFamily.Monospace)
+                Hint("Mandalo a chi ti aiuta con l'app: dice esattamente dove si è fermata.")
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 8.dp)) {
+                    Button({
+                        ctxc.startActivity(android.content.Intent.createChooser(android.content.Intent(android.content.Intent.ACTION_SEND).apply {
+                            type = "text/plain"; putExtra(android.content.Intent.EXTRA_TEXT, crash)
+                        }, "Invia l'errore a…"))
+                    }) { Text("Condividi l'errore") }
+                    OutlinedButton({ vm.clearCrash() }) { Text("Cancella") }
+                }
+            }
+        }
+
+        Section("Mac (motore di qualità)", Ico.Laptop) {
+            OutlinedTextField(
+                vm.macUrl, { vm.updateMacUrl(it) }, Modifier.fillMaxWidth(),
+                label = { Text("Indirizzo del Mac") }, placeholder = { Text("192.168.1.23:8000") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            )
+            Hint("È l'indirizzo che mostra start.sh sul Mac. Fuori casa: indirizzo Tailscale del Mac.")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Button({ vm.checkMac() }) { Text("Verifica") }
+                Spacer(Modifier.width(12.dp))
+                Text(vm.macMessage, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+
+        Section("Informazioni e licenze") {
+            Text("Foto3D", fontWeight = FontWeight.SemiBold)
+            Hint("© 2026 Wonderland-Creation. Tutti i diritti riservati: l'app si può usare liberamente, " +
+                "il codice non si può copiare, modificare o ridistribuire senza permesso scritto.")
+            Hint("Tutto gira sul telefono: foto, immagini e modelli non vengono inviati a nessuno " +
+                "(tranne al tuo Mac, se lo colleghi).")
+            Hint("• TripoSR (3D sul telefono) – Stability AI e Tripo AI, licenza MIT.")
+            Hint("• TripoSG (3D ad alta fedeltà sul telefono) – VAST-AI, licenza MIT. Lettore d'immagine DINOv2 (Meta), Apache 2.0.")
+            Hint("• SDXS-512-DreamShaper (immagini) – licenza CreativeML OpenRAIL++-M: vietato usarlo per contenuti " +
+                "illegali, per danneggiare o discriminare persone, per disinformazione o per sfruttare minori.")
+            Hint("• ONNX Runtime (Microsoft) e three.js – licenza MIT. Scontorno: Google ML Kit.")
+            Hint("• Depth Anything V2 Small e MediaPipe (viso e mani) – licenza Apache 2.0.")
+            Hint("• Libreria pronta: Google Scanned Objects (CC-BY 4.0), Objaverse (CC0, CC-BY, CC-BY-SA; autori in " +
+                "ATTRIBUZIONI.txt nella release), parti e testa deformabile generate con MakeHuman (CC0).")
+            Hint("I modelli si scaricano dalla pagina Releases del progetto su GitHub, oppure dal proprio Mac.")
+        }
+
+        Section("TripoSG · alta fedeltà (telefono)", Ico.Cube) {
+            Text(when {
+                !vm.sgReady -> "TripoSG non installato"
+                else -> "TripoSG installato ✓ · " + listOfNotNull("veloce".takeIf { vm.sg.hasFast }, "8 bit".takeIf { vm.sgHasQ8 },
+                    "16 bit".takeIf { vm.sgHasQ16 }, "piena precisione".takeIf { vm.sgHasFull }).joinToString(" · ")
+            }, fontWeight = FontWeight.SemiBold)
+            Hint("Motore molto più preciso di TripoSR (VAST-AI, licenza MIT). Si scarica una volta, poi funziona senza rete.")
+            Text("Precisione del motore", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("q4" to "Veloce · 4 bit", "q8" to "Alta · 8 bit", "q16" to "Molto alta · 16 bit", "fp32" to "Massima · 32 bit").forEach { (k, l) ->
+                    FilterChip(vm.sgPrec == k, { vm.updateSgPrec(k) }, label = { Text(l) })
+                }
+            }
+            Hint(when (vm.sgPrec) {
+                "q8" -> "Pesi a 8 bit per canale: forma praticamente uguale alla piena precisione con circa 1,6 GB di memoria. " +
+                    "Consigliata con 12 GB di RAM."
+                "q16" -> "Pesi a 16 bit per canale (~2,9 GB, metà della piena precisione): forma quasi identica alla piena " +
+                    "precisione, i calcoli restano a 32 bit. Gira in modalità snella (niente seconda copia dei pesi, guida in due " +
+                    "tempi). Se dopo un minuto la memoria non basta usa l'8 bit invece di farsi chiudere da Android."
+                "fp32" -> "Pesi originali (~6 GB). L'app sceglie da sola: modalità normale se c'è memoria, altrimenti modalità " +
+                    "snella (pesi letti dal file, niente seconda copia, guida in due tempi). Se la memoria non basta usa l'8 bit."
+                else -> "Pesi a 4 bit: la più rapida, un po' meno fedele sui dettagli piccoli."
+            })
+            val tier = remember(vm.sgPrec, vm.sgReady, vm.sgHasQ8, vm.sgHasQ16, vm.sgHasFull, vm.sgFp32Crashed, vm.sgQ16Crashed) { if (vm.sgReady) vm.sgPickTier().first else null }
+            if (tier != null) Hint("Con la memoria libera adesso userebbe: ${tier.label}.")
+            if (vm.sgFp32Crashed || vm.sgQ16Crashed) Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(if (vm.sgQ16Crashed) "Il 16 bit aveva chiuso l'app per memoria: ora si usa da solo l'8 bit."
+                     else "La piena precisione aveva chiuso l'app: ora si passa da sola al 16 o all'8 bit.",
+                    style = MaterialTheme.typography.bodySmall, modifier = Modifier.weight(1f))
+                TextButton({ vm.retryFp32() }) { Text("Riprova") }
+            }
+            val sdl = vm.sgDl
+            if (sdl != null) LinearProgressIndicator({ sdl }, Modifier.fillMaxWidth().padding(top = 8.dp))
+            else if (vm.internetModel) Button({ vm.downloadSg() }, Modifier.padding(top = 8.dp)) {
+                Text(when {
+                    !vm.sgReady -> "Scarica TripoSG"
+                    vm.sgPrec == "fp32" && !vm.sgHasFull -> "Scarica la piena precisione"
+                    vm.sgPrec == "q8" && !vm.sgHasQ8 -> "Scarica la versione a 8 bit"
+                    vm.sgPrec == "q16" && !vm.sgHasQ16 -> "Scarica la versione a 16 bit"
+                    else -> "Riscarica / aggiorna TripoSG"
+                })
+            }
+            if (vm.sgMsg.isNotBlank()) Hint(vm.sgMsg)
+            Text("Finezza della forma (gettoni)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(512 to "512 · rapida", 1024 to "1024 · bilanciata", 2048 to "2048 · massima").forEach { (k, l) ->
+                    FilterChip(vm.sgTokens == k, { vm.updateSgTokens(k) }, label = { Text(l) })
+                }
+            }
+            Hint("Più gettoni = dettagli più piccoli, ma ogni passo costa di più (2048 ≈ 2,5× il tempo di 1024).")
+            Text("Passi di generazione", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(10 to "10", 15 to "15", 20 to "20", 30 to "30", 50 to "50 · originale").forEach { (k, l) ->
+                    FilterChip(vm.sgSteps == k, { vm.updateSgSteps(k) }, label = { Text(l) })
+                }
+            }
+            Hint("Ogni passo rifinisce la forma; con questo tipo di modello 15 passi sono già molto vicini ai 50 originali.")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 4.dp)) {
+                Switch(vm.sgShortCfg, { vm.updateSgShortCfg(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Guida solo nei primi passi (più veloce)")
+            }
+            Hint("La guida «con e senza foto» serve dove si decide la forma; negli ultimi passi si salta: quasi metà del calcolo in meno.")
+            Text("Griglia della superficie", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(257 to "257", 385 to "385", 513 to "513").filter { it.first <= vm.sgMaxRes }.forEach { (k, l) ->
+                    FilterChip(vm.sgRes == k, { vm.updateSgRes(k) }, label = { Text(l) })
+                }
+            }
+            Hint("Calcolata a strati: fitta solo vicino alla superficie. Con «Rifinitura sulla superficie vera» i vertici " +
+                "si posano sul modello esatto, più fini della griglia. Massimo consentito su questo telefono: ${vm.sgMaxRes}³.")
+        }
+
+        Section("Telefono (motore offline)", Ico.Phone) {
+            Text(if (vm.phoneReady) "Modello TripoSR installato ✓" else "Modello non installato", fontWeight = FontWeight.SemiBold)
+            Hint(if (vm.internetModel) "Si scarica una volta sola (circa 1,6 GB, meglio in Wi-Fi): da internet, senza Mac, " +
+                    "oppure dal Mac. Poi il motore del telefono funziona sempre, anche senza rete."
+                 else "Si scarica una volta dal Mac (circa 1,5 GB, in Wi-Fi). Prima lancia prepara_telefono.sh sul Mac.")
+            Spacer(Modifier.height(8.dp))
+            val dl = vm.modelDl
+            if (dl != null) {
+                LinearProgressIndicator({ dl }, Modifier.fillMaxWidth())
+            } else {
+                if (vm.internetModel) {
+                    Button({ vm.downloadModel(fromInternet = true) }) {
+                        Text(if (vm.phoneReady) "Riscarica il modello da internet" else "Scarica il modello da internet")
+                    }
+                    Spacer(Modifier.height(8.dp))
+                }
+                OutlinedButton({ vm.downloadModel() }, enabled = vm.macEngines != null) {
+                    Text(if (vm.phoneReady) "Aggiorna modello dal Mac" else "Scarica modello dal Mac")
+                }
+            }
+            if (vm.modelMsg.isNotBlank()) Hint(vm.modelMsg)
+
+            Spacer(Modifier.height(16.dp))
+            Text(if (vm.imagesReady) "Generatore di immagini installato ✓" else "Generatore di immagini non installato",
+                fontWeight = FontWeight.SemiBold)
+            Hint("SDXS (un solo passo, circa 1,4 GB): crea immagini dal testo sul telefono, senza internet.")
+            val idl = vm.imageModelDl
+            if (idl != null) LinearProgressIndicator({ idl }, Modifier.fillMaxWidth().padding(top = 8.dp))
+            else {
+                if (vm.imageModelOnline) Button({ vm.downloadImageModel() }, Modifier.padding(top = 8.dp)) {
+                    Text(if (vm.imagesReady) "Riscarica il generatore" else "Scarica il generatore da internet")
+                }
+                OutlinedButton({ vm.downloadImageModel(fromMac = true) }, Modifier.padding(top = 8.dp), enabled = vm.macEngines != null) {
+                    Text("Scarica il generatore dal Mac")
+                }
+            }
+            if (vm.imagesReady && vm.imageModelOnline && vm.imageModelDl == null) {
+                OutlinedButton({ vm.downloadImageHq() }, Modifier.padding(top = 8.dp)) {
+                    Text(if (vm.imagesHqReady) "Decoder di qualità installato ✓ (riscarica)" else "Scarica il decoder di qualità (~200 MB)")
+                }
+                Hint("Facoltativo: stesse immagini, ma molto più nitide (occhi, scritte, texture).")
+                OutlinedButton({ vm.downloadImageLcm() }, Modifier.padding(top = 8.dp)) {
+                    Text(if (vm.imagesLcmReady) "Generatore qualità installato ✓ (riscarica)" else "Scarica il generatore qualità (~1 GB)")
+                }
+                Hint("Facoltativo: un secondo motore (Stable Diffusion 1.5 + LCM, 4–8 passi). Immagini molto più coerenti, " +
+                    "ma circa un minuto per immagine invece di pochi secondi. In Wi-Fi.")
+            }
+            if (vm.imageModelMsg.isNotBlank()) Hint(vm.imageModelMsg)
+
+            Spacer(Modifier.height(16.dp))
+            Text("Risoluzione del volume", fontWeight = FontWeight.SemiBold)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(128 to "128 · veloce", 160 to "160 · bilanciata", 192 to "192 · dettaglio", 224 to "224 · massimo").forEach { (r, l) ->
+                    FilterChip(vm.resolution == r, { vm.setRes(r) }, label = { Text(l) })
+                }
+            }
+            Hint("Più alta = superfici più fini ma calcolo più lungo (192 ≈ 2× il tempo di 160, 224 ≈ 3×).")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.photoColors, { vm.updatePhotoColors(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Colori dalla foto vera")
+            }
+            Hint("La parte del modello che si vede nelle foto prende i colori nitidi delle foto (occhi, scritte, motivi). " +
+                "Con più foto dello stesso oggetto (lati, retro) si colorano anche fianchi e retro: il lato di ogni foto lo trova da solo.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.fitSilhouette, { vm.updateFitSilhouette(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Sagoma fedele alle foto")
+            }
+            Hint("Il motore tende a «gonfiare» i contorni: il volume viene rifilato sul profilo vero delle foto " +
+                "(con più foto, da più lati). Toglie solo l'eccesso; se l'allineamento non torna, non tocca niente.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.enhanceInput, { vm.updateEnhanceInput(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Prepara la foto per il motore")
+            }
+            Hint("Prima del 3D: chiude i buchi piccoli dello scontorno, toglie l'alone dello sfondo ai bordi, corregge " +
+                "dominanti di colore ed esposizione (con limiti stretti) e riduce la foto senza scalini. Vale per tutti i motori " +
+                "del telefono; cosa ha fatto lo trovi nella diagnosi del modello.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.delightPhotos, { vm.updateDelight(it) }, enabled = vm.photoColors)
+                Spacer(Modifier.width(10.dp))
+                Text("Togli ombre e riflessi delle foto")
+            }
+            Hint("Pareggia la luce a grande scala (ombre, zone bruciate) e lascia i dettagli: il colore resta quello del materiale.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Checkbox(vm.autoParts, { vm.updateAutoParts(it) })
+                Text("Testa e mani a parte in automatico")
+            }
+            Hint("Spuntato: dopo ogni generazione col telefono rifà da sola testa e mani (e stacca la testa se è scelto). " +
+                "Non spuntato: lo fai tu dalla pagina del modello quando vuoi.")
+            Text("Profilo di stampa nel 3MF", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("standard" to "Standard", "miniatura" to "Miniatura", "dettaglio" to "Dettaglio", "rapida" to "Rapida").forEach { (k, l) ->
+                    FilterChip(vm.printProfile == k, { vm.updatePrintProfile(k) }, label = { Text(l) })
+                }
+            }
+            Hint(when (vm.printProfile) {
+                "miniatura" -> "Strati 0,08 mm, 3 pareti, supporti ad albero. In Bambu Studio scegli l'ugello 0,2 per il massimo."
+                "dettaglio" -> "Strati 0,12 mm, 3 pareti, supporti ad albero: buon compromesso con l'ugello 0,4."
+                "rapida" -> "Strati 0,24 mm, 2 pareti, supporti ad albero: prove veloci."
+                else -> "Nessuna impostazione nel file: decide il programma di stampa."
+            } + " Vale per i 3MF creati da ora (Bambu Studio e Orca lo leggono).")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.refineSurface, { vm.updateRefine(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Rifinitura sulla superficie vera")
+            }
+            Hint("Dopo la griglia, ogni punto della superficie viene riportato dove il modello la vede davvero: " +
+                "dettagli più netti e niente «scalini», al costo di qualche secondo in più. Vale anche per «Rielabora».")
+            var bgOk by remember { mutableStateOf(vm.backgroundAllowed) }
+            val bgLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) {
+                bgOk = vm.backgroundAllowed
+            }
+            OutlinedButton({ runCatching { bgLauncher.launch(vm.backgroundIntent()) } }, Modifier.padding(top = 8.dp), enabled = !bgOk) {
+                Text(if (bgOk) "Calcolo in secondo piano consentito ✓" else "Consenti il calcolo a schermo spento")
+            }
+            Hint("Toglie l'ottimizzazione della batteria per Foto3D, così il telefono non la ferma durante un calcolo lungo. " +
+                "Sugli Xiaomi conviene anche: Impostazioni → App → Foto3D → Risparmio batteria → «Nessuna restrizione».")
+        }
+
+        Section("Guida della forma", Ico.Cube) {
+            Text(if (vm.aiutiReady) "Aiuti installati ✓" else "Aiuti non installati", fontWeight = FontWeight.SemiBold)
+            Hint("Dopo il motore (TripoSG o TripoSR) la forma si corregge con la foto: il davanti segue la profondità " +
+                "stimata (Depth Anything V2), viso e mani si rifanno ad alta risoluzione con i loro punti 3D (MediaPipe), " +
+                "il retro segue il modello più simile della libreria. La sagoma vista dalla foto non cambia. " +
+                "Circa 110 MB da scaricare una volta, licenze Apache 2.0, poi tutto offline.")
+            val adl = vm.aiutiDl
+            if (adl != null) LinearProgressIndicator({ adl }, Modifier.fillMaxWidth().padding(top = 8.dp))
+            else if (vm.internetModel) Button({ vm.downloadAiuti() }, Modifier.padding(top = 8.dp)) {
+                Text(if (vm.aiutiReady) "Riscarica / aggiorna gli aiuti" else "Scarica gli aiuti")
+            }
+            if (vm.aiutiMsg.isNotBlank()) Hint(vm.aiutiMsg)
+            GuideOpt(vm.guideDepth, { vm.updateGuideDepth(it) }, "Davanti dalla profondità della foto")
+            GuideOpt(vm.guideFace, { vm.updateGuideFace(it) }, "Viso fine (478 punti)")
+            GuideOpt(vm.guideHands, { vm.updateGuideHands(it) }, "Mani fini e dita separate")
+            GuideOpt(vm.guideLib, { vm.updateGuideLib(it) }, "Retro dal modello della libreria")
+            GuideOpt(vm.guideHandParts, { vm.updateGuideHandParts(it) }, "Mani ricostruite dai 21 punti")
+            GuideOpt(vm.guideHead, { vm.updateGuideHead(it) }, "Testa completa dai punti del viso")
+            Hint("Le altre foto (di lato, di schiena) correggono il lato che vedono con la loro profondità; con una foto " +
+                "di schiena il retro dalla libreria pesa meno. Le mani si ricostruiscono solo se cadono dentro la sagoma della foto. " +
+                "La testa completa (dalla libreria pronta v5) riempie nuca e lati se il motore li ha fatti piatti: aggiunge soltanto, i capelli restano.")
+            Text("Forza della profondità: ${(vm.guideStrength * 100).toInt()}%", style = MaterialTheme.typography.labelLarge,
+                modifier = Modifier.padding(top = 10.dp))
+            Slider(vm.guideStrength, { vm.updateGuideStrength(((it * 20).toInt() / 20f)) }, valueRange = 0.3f..0.9f)
+            Hint("Più alta = il davanti segue di più la foto (rilievi più marcati, anche gli errori della stima). " +
+                "Il retro dalla libreria si usa solo se la somiglianza è almeno «discreta».")
+        }
+
+        Section("Velocità di TripoSG") {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FilterChip(vm.accel == "cpu", { vm.updateAccel("cpu") }, label = { Text("CPU") })
+                FilterChip(vm.accel == "xnnpack", { vm.updateAccel("xnnpack") }, label = { Text("XNNPACK (sperimentale)") })
+            }
+            Hint("XNNPACK usa codice ARM ottimizzato per le moltiplicazioni: su alcuni telefoni è più veloce, su altri uguale. " +
+                "Prova un modello con ognuna e confronta i tempi nel rapporto di prova. Se non parte, si torna alla CPU da solo.")
+        }
+
+        Section("Informazioni") {
+            Text("Foto3D genera modelli 3D da foto. Con il Mac usa TRELLIS.2, sul telefono TripoSR. " +
+                "Tutto gira sui tuoi dispositivi: nessun account, nessuna chiave, nessun dato in cloud. " +
+                "Lo scontorno usa ML Kit di Google, che lavora sul telefono.",
+                style = MaterialTheme.typography.bodyMedium)
+        }
+
+        // firma in fondo alle opzioni
+        Column(Modifier.fillMaxWidth().padding(top = 24.dp, bottom = 16.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+            Text("App di Nik Wonderland", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.SemiBold,
+                color = MaterialTheme.colorScheme.primary)
+            Text("Foto3D · versione ${it.nik.foto3d.BuildConfig.VERSION_NAME}", style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}
+
+@Composable
+private fun LibraryEntry(vm: AppViewModel) {
+    Card(
+        Modifier.fillMaxWidth().padding(start = 16.dp, end = 16.dp, top = 12.dp).clickable { vm.screen = Screen.Library },
+        shape = MaterialTheme.shapes.large,
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.primaryContainer),
+    ) {
+        Row(Modifier.padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(Ico.Stack, null, tint = MaterialTheme.colorScheme.primary)
+            Column(Modifier.padding(start = 12.dp).weight(1f)) {
+                Text("Libreria", fontWeight = FontWeight.SemiBold)
+                Text("${vm.libItems.size} modelli veri da cui attingere", style = MaterialTheme.typography.bodySmall)
+            }
+            Text("Apri", color = MaterialTheme.colorScheme.primary, fontWeight = FontWeight.SemiBold)
+        }
+    }
+}
+
+
+/** A che punto è il calcolo sul telefono: tempo trascorso, quota della fase, durata tipica, fasi fatte e in corso. */
+@Composable
+private fun RunInfo(vm: AppViewModel, j: it.nik.foto3d.data.Job, p: Float) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(j.id) { while (true) { kotlinx.coroutines.delay(1000); now = System.currentTimeMillis() } }
+    val phases = vm.phases[j.id].orEmpty()
+    val elapsed = ((now - vm.runStart(j.id)) / 1000).toInt().coerceAtLeast(0)
+    val typical = vm.typicalSeconds(j)
+    val line = buildString {
+        append("In corso da ${AppViewModel.fmtTime(elapsed)}")
+        if (p > 0f) append(" · questa fase al ${(p * 100).toInt()}%")
+        if (typical != null) {
+            append(" · di solito ~${AppViewModel.fmtTime(typical)}")
+            val left = typical - elapsed
+            if (left > 30) append(" (mancano circa ${AppViewModel.fmtTime(left)})")
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(line, style = MaterialTheme.typography.bodyMedium)
+    if (phases.isNotEmpty()) {
+        Spacer(Modifier.height(6.dp))
+        phases.forEachIndexed { i, ph ->
+            val secs = (((ph.end ?: now) - ph.start) / 1000).toInt().coerceAtLeast(0)
+            val current = ph.end == null
+            Text((if (current) "▶ " else "✓ ") + "${i + 1}. ${ph.name} — ${AppViewModel.fmtTime(secs)}",
+                style = MaterialTheme.typography.bodySmall,
+                fontWeight = if (current) FontWeight.SemiBold else FontWeight.Normal,
+                color = if (current) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+        }
+    }
+}

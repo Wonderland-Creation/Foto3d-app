@@ -1,0 +1,391 @@
+package it.nik.foto3d.engine
+
+import android.graphics.Bitmap
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.exp
+import kotlin.math.floor
+import kotlin.math.ln
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.sin
+
+/**
+ * Colori dalle foto vere («allineamento all'immagine»), da una o più foto.
+ *
+ * TripoSR stima i colori a bassa definizione. Ogni foto vede però una parte del modello in modo nitido:
+ * i punti della superficie visibili da quella foto prendono il colore del pixel corrispondente (a piena
+ * risoluzione); dove più foto vedono lo stesso punto si fa la media pesata, dove nessuna lo vede resta il
+ * colore stimato, con passaggi morbidi.
+ *
+ * Da che lato è stata scattata ogni foto si ricava da solo: si provano 8 direzioni attorno al modello e si
+ * tiene quella la cui sagoma combacia con la foto; fra davanti e dietro (sagome speculari) decidono i colori.
+ * Facoltativo: «togli le ombre» divide per la luce a grande scala della foto (resta il colore del materiale).
+ */
+class PhotoColor(
+    private val views: List<Photo>, private val tolerance: Float, private val delight: Boolean,
+    /** direzioni da provare per la foto principale (0 = davanti, 4 = dietro) */
+    private val mainAngles: List<Int> = listOf(0, 4),
+    /** false = il motore non ha colori (TripoSG): base neutra, niente correzione di esposizione sui colori stimati */
+    private val estimatedBase: Boolean = true,
+    /** retro senza foto: prende i colori della foto principale «in trasparenza» invece di restare neutro */
+    private val fillBack: Boolean = false,
+) {
+
+    /** Una foto: pixel a piena risoluzione + preparazione (maschera e corrispondenza con la foto). */
+    class Photo(bmp: Bitmap, val prep: Segmenter.Prepared, val scale: Float, val isMain: Boolean) {
+        val w = bmp.width
+        val h = bmp.height
+        val px = IntArray(w * h).also { bmp.getPixels(it, 0, w, 0, 0, w, h) }
+        internal var light: FloatArray? = null
+        internal var lw = 0
+        internal var lh = 0
+    }
+
+    private class Fit(val dx: Float, val dy: Float, val hx: Float, val hy: Float,
+                      val au: Float, val bu: Float, val av: Float, val bv: Float, val iou: Float = 1f) {
+        fun u(x: Float, y: Float) = au * (x * hx + y * hy) + bu
+        fun v(z: Float) = av * z + bv
+        fun depth(x: Float, y: Float) = x * dx + y * dy
+    }
+
+    private val fits = HashMap<Photo, Fit>()
+
+    /**
+     * Allinea le foto su un insieme di punti dell'oggetto intero (serve quando poi si colorano pezzi
+     * separati: corpo senza testa, testa, mani, che da soli non hanno la sagoma della foto).
+     */
+    fun prime(world: FloatArray, base: FloatArray, onPhoto: ((done: Int, tot: Int) -> Unit)? = null) {
+        for ((i, ph) in views.withIndex()) {
+            onPhoto?.invoke(i, views.size)
+            fit(ph, world, base)?.let { fits[ph] = it }
+        }
+        onPhoto?.invoke(views.size, views.size)
+    }
+
+    /** Quante foto ci sono e quante si sono allineate al volume (dopo prime). */
+    val photoCount get() = views.size
+    val fittedCount get() = fits.size
+
+    /** La foto principale e come vede il volume (dopo prime): serve alla guida della forma. */
+    class MainFit(val photo: Photo, val view: ShapeGuide.View, val iou: Float)
+
+    fun mainFit(): MainFit? = allFits().firstOrNull { it.photo.isMain }
+
+    /** Tutte le foto allineate al volume (la principale per prima): le altre guidano i lati e il retro. */
+    fun allFits(): List<MainFit> = views.sortedByDescending { it.isMain }.mapNotNull { ph ->
+        fits[ph]?.let { f -> MainFit(ph, ShapeGuide.View(f.dx, f.dy, f.hx, f.hy, f.au, f.bu, f.av, f.bv, ph.prep.size), f.iou) }
+    }
+
+    /**
+     * Sagoma fedele: toglie dal volume quello che, visto da una delle foto allineate, cadrebbe fuori dal
+     * soggetto (con un margine per l'errore di prospettiva). TripoSR tende a «gonfiare» i contorni; così il
+     * profilo torna quello della foto. Non aggiunge volume, toglie solo. Ritorna le celle tolte.
+     */
+    fun carve(field: FloatArray, n: Int, thr: Float, r: Float, marginPx: Int, minIou: Float = 0f): Int {
+        val cell = 2f * r / (n - 1)
+        var removed = 0
+        for ((ph, f) in fits) {
+            // allineamento non abbastanza sicuro: rifilare toglierebbe volume buono. Le viste in più (testa girata o
+            // piegata rispetto alla principale) rifilano solo se combaciano molto bene
+            if (f.iou < (if (ph.isMain) minIou else max(minIou, 0.75f))) continue
+            val size = ph.prep.size
+            // maschera allargata di marginPx (massimo locale separabile)
+            val m0 = BooleanArray(size * size) { ph.prep.mask[it] > 0.3f }
+            val tmp = BooleanArray(size * size); val dil = BooleanArray(size * size)
+            for (v in 0 until size) for (u in 0 until size) {
+                var any = false
+                for (k in -marginPx..marginPx) { val uu = u + k; if (uu in 0 until size && m0[v * size + uu]) { any = true; break } }
+                tmp[v * size + u] = any
+            }
+            for (v in 0 until size) for (u in 0 until size) {
+                var any = false
+                for (k in -marginPx..marginPx) { val vv = v + k; if (vv in 0 until size && tmp[vv * size + u]) { any = true; break } }
+                dil[v * size + u] = any
+            }
+            for (k in 0 until n) { val z = -r + k * cell; val vv = f.v(z).toInt()
+                for (j in 0 until n) { val y = -r + j * cell
+                    for (i in 0 until n) {
+                        val q = i + n * (j + n * k)
+                        if (field[q] <= thr) continue
+                        val uf = f.u(-r + i * cell, y); val u = uf.toInt()
+                        val inside = u in 0 until size && vv in 0 until size && dil[vv * size + u]
+                        // fuori dalla foto (soggetto tagliato dal bordo) non si sa niente: si lascia com'è
+                        if (!inside && inPhoto(ph, uf, f.v(z))) { field[q] = thr - 1f; removed++ }
+                    } } }
+        }
+        return removed
+    }
+
+    /** world = vertici (xyz piatti, coordinate modello, Z in su), base = colori stimati. */
+    fun apply(world: FloatArray, base: FloatArray): FloatArray {
+        val n = world.size / 3
+        val sum = FloatArray(n * 3)
+        val wsum = FloatArray(n)
+        var wMain: FloatArray? = null
+        for (ph in views.sortedByDescending { it.isMain }) {
+            if (delight && ph.light == null) buildLight(ph)
+            val fit = fits[ph] ?: fit(ph, world, base)?.also { fits[ph] = it } ?: continue
+            val col = FloatArray(n * 3)
+            val wt = weights(ph, fit, world, col)
+            if (ph.isMain) wMain = wt.copyOf()
+            else {
+                // le altre foto completano (fianchi, calotta, nuca): dove la principale vede bene vince lei, così una
+                // testa girata o piegata in un'altra foto non sposta occhi e bocca. Peso anche secondo l'allineamento.
+                val t = ((fit.iou - 0.62f) / 0.23f).coerceIn(0f, 1f)
+                val q = t * t * (3 - 2 * t)
+                val wm = wMain
+                for (v in 0 until n) wt[v] *= q * (if (wm != null) 1f - 0.85f * min(1f, wm[v]) else 1f)
+            }
+            // stessa esposizione per tutte le foto: guadagno per canale rispetto ai colori stimati
+            val gain = if (!estimatedBase) FloatArray(3) { 1f } else FloatArray(3) { c ->
+                var a = 0.0; var b = 0.0
+                for (v in 0 until n) if (wt[v] > 0.5f) { a += base[v * 3 + c]; b += col[v * 3 + c] }
+                if (b > 1e-6) (a / b).toFloat().coerceIn(0.75f, 1.35f) else 1f
+            }
+            for (v in 0 until n) {
+                val k = wt[v]; if (k <= 0f) continue
+                for (c in 0..2) sum[v * 3 + c] += k * (col[v * 3 + c] * gain[c]).coerceIn(0f, 1f)
+                wsum[v] += k
+            }
+            if (fillBack && ph.isMain) {
+                // stessa foto vista da dietro, stessi pixel: il retro riprende i colori del davanti (peso basso:
+                // una foto vera del retro, se c'è, vince)
+                val back = Fit(-fit.dx, -fit.dy, fit.hx, fit.hy, fit.au, fit.bu, fit.av, fit.bv)
+                val colB = FloatArray(n * 3)
+                val wb = weights(ph, back, world, colB)
+                for (v in 0 until n) {
+                    val k = wb[v] * 0.35f * (1f - min(1f, wt[v])); if (k <= 0f) continue
+                    for (c in 0..2) sum[v * 3 + c] += k * colB[v * 3 + c]
+                    wsum[v] += k
+                }
+            }
+        }
+        val out = FloatArray(n * 3)
+        for (v in 0 until n) {
+            val k = min(1f, wsum[v])
+            for (c in 0..2) {
+                val photo = if (wsum[v] > 0f) sum[v * 3 + c] / wsum[v] else base[v * 3 + c]
+                out[v * 3 + c] = base[v * 3 + c] * (1 - k) + photo * k
+            }
+        }
+        return out
+    }
+
+    // ------------------------------------------------------------------ da che lato è la foto
+    /**
+     * Il punto (u, v) dell'immagine preparata cade dentro la foto vera, lontano dai suoi bordi? Dove il soggetto è
+     * tagliato dal bordo della foto (busto, spalle, nuca) la sagoma non dice dove finisce l'oggetto: quella zona non
+     * conta né per allineare né per rifilare.
+     */
+    private fun inPhoto(ph: Photo, u: Float, v: Float): Boolean {
+        val pw = ph.w / ph.scale; val phh = ph.h / ph.scale
+        val m = 0.012f * max(pw, phh)
+        val x = ph.prep.toPhotoX(u); val y = ph.prep.toPhotoY(v)
+        return x >= m && y >= m && x <= pw - 1 - m && y <= phh - 1 - m
+    }
+
+    /**
+     * Allineamento di una foto al modello. Per ogni direzione: proiezione ortografica con UNA sola scala (prima
+     * larghezza e altezza si adattavano ognuna al riquadro, e con un soggetto tagliato dal bordo della foto il
+     * riquadro non è l'oggetto: scala e posizione venivano sbagliate). Punto di partenza dai lati del riquadro che
+     * non toccano il bordo della foto, poi ricerca di scala e spostamento (grossolana, poi fine) che massimizza
+     * l'IoU fra sagoma del modello e maschera, contata solo dentro la foto. Resta in gara anche l'allineamento
+     * vecchio sul riquadro: vince quello che combacia meglio.
+     */
+    private fun fit(ph: Photo, world: FloatArray, base: FloatArray): Fit? {
+        val n = world.size / 3
+        val size = ph.prep.size
+        var u0 = size; var u1 = -1; var v0 = size; var v1 = -1
+        for (v in 0 until size) for (u in 0 until size) if (ph.prep.mask[v * size + u] > 0.5f) {
+            u0 = min(u0, u); u1 = max(u1, u); v0 = min(v0, v); v1 = max(v1, v)
+        }
+        if (u1 < 0) return null
+        // lati del soggetto tagliati dal bordo della foto
+        val vm = (v0 + v1) / 2f; val um = (u0 + u1) / 2f
+        val cutL = !inPhoto(ph, u0.toFloat(), vm); val cutR = !inPhoto(ph, u1.toFloat(), vm)
+        val cutT = !inPhoto(ph, um, v0.toFloat()); val cutB = !inPhoto(ph, um, v1.toFloat())
+        // griglia di confronto: maschera e zona valida (dentro la foto)
+        val g = 96
+        val valid = BooleanArray(g * g) { inPhoto(ph, ((it % g) + 0.5f) * size / g, ((it / g) + 0.5f) * size / g) }
+        val msk = BooleanArray(g * g) {
+            ph.prep.mask[(((it / g) + 0.5f) * size / g).toInt() * size + (((it % g) + 0.5f) * size / g).toInt()] > 0.5f
+        }
+        // punti diradati per la ricerca (la sagoma a 96×96 non ha bisogno di tutti i 60 000)
+        val stride = max(1, n / 6000)
+        val m = (n + stride - 1) / stride
+        val px = FloatArray(m); val py = FloatArray(m); val pz = FloatArray(m)
+        for (k in 0 until m) { val v = k * stride; px[k] = world[v * 3]; py[k] = world[v * 3 + 1]; pz[k] = world[v * 3 + 2] }
+        var zA = Float.MAX_VALUE; var zB = -Float.MAX_VALUE
+        for (v in 0 until n) { zA = min(zA, world[v * 3 + 2]); zB = max(zB, world[v * 3 + 2]) }
+        val hit = BooleanArray(g * g); val row = BooleanArray(g * g); val occ = BooleanArray(g * g)
+        val hy0 = FloatArray(m)
+        fun iouOf(au: Float, bu: Float, av: Float, bv: Float): Float {
+            java.util.Arrays.fill(hit, false)
+            val k0 = g.toFloat() / size
+            for (k in 0 until m) {
+                val gu = ((au * hy0[k] + bu) * k0).toInt(); val gv = ((av * pz[k] + bv) * k0).toInt()
+                if (gu in 0 until g && gv in 0 until g) hit[gv * g + gu] = true
+            }
+            // sagoma allargata di una cella (come prima, ma separabile: molto più veloce)
+            for (y in 0 until g) for (x in 0 until g) { val i = y * g + x
+                row[i] = hit[i] || (x > 0 && hit[i - 1]) || (x < g - 1 && hit[i + 1]) }
+            for (y in 0 until g) for (x in 0 until g) { val i = y * g + x
+                occ[i] = row[i] || (y > 0 && row[i - g]) || (y < g - 1 && row[i + g]) }
+            var inter = 0; var uni = 0
+            for (c in 0 until g * g) { if (!valid[c]) continue
+                val mm = msk[c]; val o = occ[c]; if (mm && o) inter++; if (mm || o) uni++ }
+            return inter.toFloat() / max(1, uni)
+        }
+        val angles = if (ph.isMain) mainAngles else (0 until 8).toList()
+        data class Cand(val f: Fit, val iou: Float)
+        val cands = ArrayList<Cand>()
+        class Dir(val dx: Float, val dy: Float, val hx: Float, val hy: Float, val yA: Float, val yB: Float, var c: Cand)
+        val dirs = ArrayList<Dir>()
+        for (a in angles) {
+            val t = a * Math.PI.toFloat() / 4
+            val dx = cos(t); val dy = sin(t); val hx = -sin(t); val hy = cos(t)
+            var yA = Float.MAX_VALUE; var yB = -Float.MAX_VALUE
+            for (v in 0 until n) { val y = world[v * 3] * hx + world[v * 3 + 1] * hy; yA = min(yA, y); yB = max(yB, y) }
+            for (k in 0 until m) hy0[k] = px[k] * hx + py[k] * hy
+            // allineamento vecchio (riquadro su riquadro, scale separate): resta come candidato
+            val auO = (u1 - u0) / max(1e-6f, yB - yA); val buO = u0 - auO * yA
+            val avO = -(v1 - v0) / max(1e-6f, zB - zA); val bvO = v0 - avO * zB
+            val q = iouOf(auO, buO, avO, bvO)
+            dirs.add(Dir(dx, dy, hx, hy, yA, yB, Cand(Fit(dx, dy, hx, hy, auO, buO, avO, bvO, q), q)))
+        }
+        // ricerca a scala unica solo sulle 3 direzioni più promettenti (il telefono non deve aspettare)
+        for (d in dirs.sortedByDescending { it.c.iou }.take(3)) {
+            val yA = d.yA; val yB = d.yB
+            for (k in 0 until m) hy0[k] = px[k] * d.hx + py[k] * d.hy
+            // partenza a scala unica dai lati non tagliati
+            val sw = (u1 - u0) / max(1e-6f, yB - yA); val sh = (v1 - v0) / max(1e-6f, zB - zA)
+            val hOk = !cutL && !cutR; val vOk = !cutT && !cutB
+            val s0 = when { hOk && vOk -> kotlin.math.sqrt(sw * sh); hOk -> sw; vOk -> sh; else -> max(sw, sh) }
+            fun buFor(s: Float) = when { !cutL -> u0 - s * yA; !cutR -> u1 - s * yB; else -> (u0 + u1) / 2f - s * (yA + yB) / 2f }
+            fun bvFor(s: Float) = when { !cutT -> v0 + s * zB; !cutB -> v1 + s * zA; else -> (v0 + v1) / 2f + s * (zA + zB) / 2f }
+            // con un lato tagliato la parte visibile è più piccola dell'oggetto: la scala vera può essere più grande
+            val sLo = if (hOk || vOk) 0.85f else 0.95f; val sHi = if (hOk && vOk) 1.18f else 1.5f
+            var bi = -1f; var sC = s0; var buC = buFor(s0); var bvC = bvFor(s0)
+            for (si in 0..6) { val s = s0 * (sLo + (sHi - sLo) * si / 6f)
+                for (iu in -3..3) for (iv in -3..3) {
+                    val bu = buFor(s) + iu * 0.025f * size; val bv = bvFor(s) + iv * 0.025f * size
+                    val q = iouOf(s, bu, -s, bv)
+                    if (q > bi) { bi = q; sC = s; buC = bu; bvC = bv }
+                } }
+            // rifinitura: a scala diversa lo spostamento si riferisce al centro del modello, non all'origine
+            val cu = (yA + yB) / 2f; val cz = (zA + zB) / 2f
+            var fs = sC; var fbu = buC; var fbv = bvC
+            for (si in -1..1) { val s = sC * (1f + 0.02f * si)
+                val bu0 = buC + (sC - s) * cu; val bv0 = bvC - (sC - s) * cz
+                for (iu in -2..2) for (iv in -2..2) {
+                    val bu = bu0 + iu * 0.0075f * size; val bv = bv0 + iv * 0.0075f * size
+                    val q = iouOf(s, bu, -s, bv)
+                    if (q > bi) { bi = q; fs = s; fbu = bu; fbv = bv }
+                } }
+            if (bi > d.c.iou) d.c = Cand(Fit(d.dx, d.dy, d.hx, d.hy, fs, fbu, -fs, fbv, bi), bi)
+        }
+        dirs.forEach { cands.add(it.c) }
+        val best = cands.maxOf { it.iou }
+        // la foto non è di questo oggetto (o è troppo diversa). Per le viste in più la soglia è più alta: una vista
+        // con la testa girata o piegata rispetto alla principale combacia male e sporcherebbe colori e sagoma
+        if (best < (if (ph.isMain) 0.5f else 0.62f)) return null
+        // a parità di sagoma (davanti/dietro sono speculari) vince chi ha i colori più simili
+        // senza colori stimati decide la sagoma; a parità (oggetti simmetrici: davanti e dietro sono speculari)
+        // vince la direzione più vicina al davanti del modello, da cui si fotografa quasi sempre
+        if (!estimatedBase) return cands.filter { it.iou >= best - 0.03f }.maxByOrNull { it.f.dx }?.f
+        return cands.filter { it.iou >= best - 0.04f }.minByOrNull { colorError(ph, it.f, world, base) }?.f
+    }
+
+    private fun colorError(ph: Photo, f: Fit, world: FloatArray, base: FloatArray): Double {
+        val n = world.size / 3
+        val col = FloatArray(n * 3)
+        val wt = weights(ph, f, world, col)
+        var s = 0.0; var c = 0
+        for (v in 0 until n) if (wt[v] > 0.5f) {
+            s += abs(base[v * 3] - col[v * 3]) + abs(base[v * 3 + 1] - col[v * 3 + 1]) + abs(base[v * 3 + 2] - col[v * 3 + 2]); c++
+        }
+        return if (c < 50) Double.MAX_VALUE else s / c
+    }
+
+    /** Peso di visibilità per vertice (0..1) e colore della foto in col. */
+    private fun weights(ph: Photo, f: Fit, world: FloatArray, col: FloatArray): FloatArray {
+        val n = world.size / 3
+        val size = ph.prep.size
+        val g = 256
+        val cell = IntArray(n)
+        val front = FloatArray(g * g) { -Float.MAX_VALUE }
+        for (v in 0 until n) {
+            val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])
+            val gu = (u / size * g).toInt(); val gv = (vv / size * g).toInt()
+            cell[v] = if (gu in 0 until g && gv in 0 until g) gv * g + gu else -1
+            if (cell[v] >= 0) front[cell[v]] = max(front[cell[v]], f.depth(world[v * 3], world[v * 3 + 1]))
+        }
+        return FloatArray(n) { v ->
+            if (cell[v] < 0) 0f else {
+                val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])
+                val a = ph.prep.mask[vv.toInt().coerceIn(0, size - 1) * size + u.toInt().coerceIn(0, size - 1)]
+                sample(ph, ph.prep.toPhotoX(u) * ph.scale, ph.prep.toPhotoY(vv) * ph.scale, col, v * 3)
+                val d = front[cell[v]] - f.depth(world[v * 3], world[v * 3 + 1])
+                val t = (1f - d / tolerance).coerceIn(0f, 1f)
+                // ai bordi della sagoma la foto mescola lo sfondo: lì conta di più il colore stimato
+                t * t * (3 - 2 * t) * ((a - 0.5f) * 2f).coerceIn(0f, 1f) * (if (ph.isMain) 1f else 0.8f)
+            }
+        }
+    }
+
+    /** Colore bilineare in (x, y) della foto, diviso per la luce locale se «togli le ombre» è attivo. */
+    private fun sample(ph: Photo, x: Float, y: Float, out: FloatArray, o: Int) {
+        val w = ph.w; val h = ph.h; val px = ph.px
+        val xf = x.coerceIn(0f, w - 1.001f); val yf = y.coerceIn(0f, h - 1.001f)
+        val x0 = floor(xf).toInt(); val y0 = floor(yf).toInt()
+        val fx = xf - x0; val fy = yf - y0
+        val x1 = min(x0 + 1, w - 1); val y1 = min(y0 + 1, h - 1)
+        val c00 = px[y0 * w + x0]; val c10 = px[y0 * w + x1]; val c01 = px[y1 * w + x0]; val c11 = px[y1 * w + x1]
+        var gain = 1f
+        ph.light?.let { L ->
+            val lx = (xf / w * ph.lw).toInt().coerceIn(0, ph.lw - 1); val ly = (yf / h * ph.lh).toInt().coerceIn(0, ph.lh - 1)
+            gain = L[ly * ph.lw + lx]
+        }
+        for ((i, sh) in intArrayOf(16, 8, 0).withIndex()) {
+            val v = ((c00 shr sh) and 255) * (1 - fx) * (1 - fy) + ((c10 shr sh) and 255) * fx * (1 - fy) +
+                ((c01 shr sh) and 255) * (1 - fx) * fy + ((c11 shr sh) and 255) * fx * fy
+            out[o + i] = (v / 255f * gain).coerceIn(0f, 1f)
+        }
+    }
+
+    /**
+     * Luce a grande scala della foto, solo sul soggetto: media mobile della luminosità pesata dalla maschera.
+     * Il fattore porta ogni zona verso la luminosità media (ombre più chiare, riflessi più tenui), senza
+     * toccare i dettagli piccoli (occhi, scritte, motivi), che sono variazioni rapide.
+     */
+    private fun buildLight(ph: Photo) {
+        val lw = 96; val lh = max(1, (96f * ph.h / ph.w).toInt())
+        val lum = FloatArray(lw * lh); val msk = FloatArray(lw * lh)
+        for (gy in 0 until lh) for (gx in 0 until lw) {
+            val x = ((gx + 0.5f) / lw * ph.w).toInt().coerceIn(0, ph.w - 1); val y = ((gy + 0.5f) / lh * ph.h).toInt().coerceIn(0, ph.h - 1)
+            val c = ph.px[y * ph.w + x]
+            lum[gy * lw + gx] = (0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255)) / 255f
+            val u = ph.prep.toPrepU(x / ph.scale); val v = ph.prep.toPrepV(y / ph.scale)
+            val s = ph.prep.size
+            msk[gy * lw + gx] = if (u in 0f..(s - 1f) && v in 0f..(s - 1f)) ph.prep.mask[v.toInt() * s + u.toInt()] else 0f
+        }
+        val r = 5
+        fun blur(a: FloatArray): FloatArray {  // media mobile separabile
+            val t = FloatArray(a.size); val o = FloatArray(a.size)
+            for (y in 0 until lh) for (x in 0 until lw) { var s = 0f; for (k in -r..r) s += a[y * lw + (x + k).coerceIn(0, lw - 1)]; t[y * lw + x] = s }
+            for (y in 0 until lh) for (x in 0 until lw) { var s = 0f; for (k in -r..r) s += t[(y + k).coerceIn(0, lh - 1) * lw + x]; o[y * lw + x] = s }
+            return o
+        }
+        val num = blur(FloatArray(lum.size) { lum[it] * msk[it] }); val den = blur(msk)
+        var mean = 0.0; var cnt = 0.0
+        for (i in lum.indices) if (msk[i] > 0.5f) { mean += ln(max(lum[i], 0.02f).toDouble()); cnt++ }
+        val target = if (cnt > 0) exp(mean / cnt).toFloat() else 0.5f
+        ph.light = FloatArray(lum.size) { i ->
+            val local = if (den[i] > 1e-3f) num[i] / den[i] else target
+            (target / max(local, 0.03f)).pow(0.6f).coerceIn(0.65f, 1.6f)
+        }
+        ph.lw = lw; ph.lh = lh
+    }
+}

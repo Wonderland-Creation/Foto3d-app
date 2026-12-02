@@ -18,7 +18,7 @@ jobs:
       - name: Compila l'APK
         shell: bash -eo pipefail {0}
         run: |
-          unzip -q -o Foto3D-Android.zip && cd Foto3D-Android && chmod +x gradlew
+          chmod +x gradlew
           { ./gradlew --no-daemon assembleRelease -PversionCode="$GITHUB_RUN_NUMBER" -PmodelUrl="https://github.com/$GITHUB_REPOSITORY/releases/download/modello-v1" -PimageModelUrl="https://github.com/$GITHUB_REPOSITORY/releases/download/immagini-v1" ; } 2>&1 | tee log.txt || { echo "::error title=Compilazione::$(grep -E '^e: |error:|FAILED|What went wrong' -A3 log.txt | head -n 40 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
           cp app/build/outputs/apk/release/app-release.apk "$GITHUB_WORKSPACE/Foto3D-prova.apk"
       - uses: actions/upload-artifact@v4

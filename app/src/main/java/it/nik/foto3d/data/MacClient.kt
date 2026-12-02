@@ -1,0 +1,89 @@
+package it.nik.foto3d.data
+
+import okhttp3.MediaType.Companion.toMediaType
+import okhttp3.MultipartBody
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import okhttp3.RequestBody.Companion.asRequestBody
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** Parla col server Foto3D sul Mac (stessa Wi-Fi o Tailscale). */
+class MacClient(private val baseUrl: String) {
+    private val base = baseUrl.trim().trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
+
+    private val quick = OkHttpClient.Builder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
+    private val slow = OkHttpClient.Builder().connectTimeout(10, TimeUnit.SECONDS).readTimeout(5, TimeUnit.MINUTES)
+        .writeTimeout(5, TimeUnit.MINUTES).build()
+
+    data class Engine(val id: String, val label: String, val note: String)
+
+    private fun get(url: String, client: OkHttpClient = quick): String {
+        client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IOException(detail(body) ?: "Errore ${r.code}")
+            return body
+        }
+    }
+
+    private fun detail(body: String) = runCatching { JSONObject(body).optString("detail").ifBlank { null } }.getOrNull()
+
+    /** Motori disponibili sul Mac; eccezione se il Mac non risponde. */
+    fun engines(): List<Engine> {
+        val o = JSONObject(get("$base/api/config"))
+        val a: JSONArray = o.getJSONArray("engines")
+        return List(a.length()) { a.getJSONObject(it).let { e -> Engine(e.getString("id"), e.getString("label"), e.optString("note")) } }
+    }
+
+    private fun form(p: Params) = mapOf(
+        "dim_mm" to (p.dimMm?.toString() ?: ""), "dim_axis" to p.dimAxis,
+        "flat_base" to p.flatBase.toString(), "base_cut_mm" to p.cutMm.toString(), "rotate" to p.rotate,
+    )
+
+    fun submit(photos: List<File>, main: Int, engine: String, name: String, p: Params): String {
+        val b = MultipartBody.Builder().setType(MultipartBody.FORM)
+        photos.forEach { b.addFormDataPart("files", it.name, it.asRequestBody("image/jpeg".toMediaType())) }
+        b.addFormDataPart("main", main.toString()).addFormDataPart("engine", engine).addFormDataPart("name", name)
+        form(p).forEach { (k, v) -> b.addFormDataPart(k, v) }
+        slow.newCall(Request.Builder().url("$base/api/jobs").post(b.build()).build()).execute().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw IOException(detail(body) ?: "Errore ${r.code}")
+            return JSONObject(body).getString("id")
+        }
+    }
+
+    fun reprocess(remoteId: String, p: Params) {
+        val b = MultipartBody.Builder().setType(MultipartBody.FORM)
+        form(p).forEach { (k, v) -> b.addFormDataPart(k, v) }
+        quick.newCall(Request.Builder().url("$base/api/jobs/$remoteId/reprocess").post(b.build()).build()).execute().use { r ->
+            if (!r.isSuccessful) throw IOException(detail(r.body?.string().orEmpty()) ?: "Errore ${r.code}")
+        }
+    }
+
+    fun status(remoteId: String): JSONObject = JSONObject(get("$base/api/jobs/$remoteId"))
+
+    fun download(path: String, dest: File, progress: (Float) -> Unit = {}) {
+        slow.newCall(Request.Builder().url("$base$path").build()).execute().use { r ->
+            if (!r.isSuccessful) throw IOException(detail(r.body?.string().orEmpty()) ?: "Errore ${r.code}")
+            val body = r.body ?: throw IOException("Risposta vuota")
+            val total = body.contentLength()
+            val tmp = File(dest.path + ".part")
+            body.byteStream().use { inp ->
+                tmp.outputStream().use { out ->
+                    val buf = ByteArray(1 shl 16); var done = 0L; var last = 0L
+                    while (true) {
+                        val k = inp.read(buf); if (k < 0) break
+                        out.write(buf, 0, k); done += k
+                        if (total > 0 && done - last > (1 shl 20)) { last = done; progress(done.toFloat() / total) }
+                    }
+                }
+            }
+            if (!tmp.renameTo(dest)) { dest.delete(); tmp.renameTo(dest) }
+        }
+    }
+
+    fun mobileMeta(): JSONObject = JSONObject(get("$base/mobile/meta.json"))
+}

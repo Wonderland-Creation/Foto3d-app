@@ -1,0 +1,14 @@
+# file generati
+.gradle/
+build/
+app/build/
+local.properties
+*.apk
+*.aab
+__pycache__/
+*.pyc
+# modelli scaricati in fase di build (vanno nelle Releases, non nel repo)
+app/src/main/assets/lib/
+# chiavi di firma: mai nel repository
+*.jks
+*.keystore

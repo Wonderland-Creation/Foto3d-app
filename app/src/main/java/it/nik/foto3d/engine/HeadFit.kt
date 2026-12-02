@@ -1,0 +1,551 @@
+package it.nik.foto3d.engine
+
+import org.json.JSONObject
+import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.sqrt
+
+/**
+ * Testa completa dai punti del viso (Kotlin puro). La libreria pronta porta testa.bin: la testa di MakeHuman (CC0)
+ * con 37 forme (larghezza, altezza, mento, naso, orecchie, donna/uomo, età…) e i vertici che corrispondono ai punti
+ * di MediaPipe. Qui la testa si adatta ai punti 3D del viso della foto (posizione, rotazione, scala e forme), poi
+ * riempie il retro e i lati nascosti dove il motore li ha fatti piatti o bucati. Si aggiunge soltanto volume, mai si
+ * toglie: capelli, cappelli e acconciature del motore restano.
+ */
+object HeadFit {
+    /** Testa deformabile: posizioni base (mm, Z su, davanti −Y), triangoli, forme (k × n·3, mm), punti ↔ vertici. */
+    class Template(val n: Int, val p0: FloatArray, val tri: IntArray, val shapes: Array<FloatArray>, val names: List<String>,
+                   val lmMp: IntArray, val lmV: IntArray)
+
+    /** Testa messa nello spazio del volume: vertici, triangoli, pesi delle forme, errore medio (frazione dell'altezza). */
+    class Fit(val v: FloatArray, val tri: IntArray, val weights: FloatArray, val names: List<String>, val err: Float,
+              val height: Float, val mirrored: Boolean, val pose: Pose? = null,
+              /** distanza media dei punti fitti del viso dalla testa (frazione dell'altezza), se usati */
+              val denseErr: Float = -1f, val densePoints: Int = 0) {
+        fun topShapes(k: Int = 4): List<Pair<String, Float>> =
+            weights.indices.sortedByDescending { abs(weights[it]) }.take(k).filter { abs(weights[it]) >= 0.05f }.map { names[it] to weights[it] }
+    }
+
+    fun load(f: File): Template? = runCatching {
+        if (!f.exists()) return null
+        val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN)
+        val magic = ByteArray(4); b.get(magic)
+        if (String(magic) != "FD3H") return null
+        val jl = b.int
+        val js = ByteArray(jl); b.get(js)
+        val h = JSONObject(String(js, Charsets.UTF_8))
+        val n = h.getInt("n"); val t = h.getInt("t"); val k = h.getInt("k")
+        val p0 = FloatArray(n * 3) { b.float }
+        val tri = IntArray(t * 3) { b.int }
+        val shapes = Array(k) { FloatArray(n * 3) { b.short / 100f } }
+        val lm = h.getJSONArray("landmarks")
+        val names = h.getJSONArray("targets").let { a -> List(a.length()) { a.getString(it).substringAfterLast('/').removeSuffix(".target") } }
+        Template(n, p0, tri, shapes, names, IntArray(lm.length()) { lm.getJSONArray(it).getInt(0) },
+            IntArray(lm.length()) { lm.getJSONArray(it).getInt(1) })
+    }.getOrNull()
+
+    // ------------------------------------------------------------------ adattamento ai punti
+    /**
+     * Adatta la testa ai punti: alterna posa (scala, rotazione, spostamento: metodo di Horn) e forme (minimi quadrati
+     * con freno, pesi fra −1 e 1). Prova anche la testa specchiata (il verso degli assi della foto non è noto) e tiene
+     * la migliore. target = punto MediaPipe → (x, y, z) nello spazio del volume.
+     */
+    fun fit(t: Template, target: Map<Int, FloatArray>, iters: Int = 10, ridge: Float = 0.15f): Fit? {
+        val use = t.lmMp.indices.filter { target.containsKey(t.lmMp[it]) }
+        if (use.size < 8) return null
+        val a = fitOnce(t, target, use, iters, ridge, false)
+        val b = fitOnce(t, target, use, iters, ridge, true)
+        return if (a.err <= b.err) a else b
+    }
+
+    private fun fitOnce(t: Template, target: Map<Int, FloatArray>, use: List<Int>, iters: Int, ridge: Float, mirror: Boolean): Fit {
+        val L = use.size; val K = t.shapes.size
+        val sx = if (mirror) -1f else 1f
+        val Q = FloatArray(L * 3)
+        use.forEachIndexed { j, i -> val p = target[t.lmMp[i]]!!; Q[j * 3] = p[0]; Q[j * 3 + 1] = p[1]; Q[j * 3 + 2] = p[2] }
+        // matrice delle forme ai punti (3L × K), nel verso scelto
+        val A = Array(K) { k -> FloatArray(L * 3).also { col ->
+            use.forEachIndexed { j, i -> val v = t.lmV[i]; col[j * 3] = sx * t.shapes[k][v * 3]; col[j * 3 + 1] = t.shapes[k][v * 3 + 1]; col[j * 3 + 2] = t.shapes[k][v * 3 + 2] }
+        } }
+        val B = FloatArray(L * 3).also { o -> use.forEachIndexed { j, i -> val v = t.lmV[i]; o[j * 3] = sx * t.p0[v * 3]; o[j * 3 + 1] = t.p0[v * 3 + 1]; o[j * 3 + 2] = t.p0[v * 3 + 2] } }
+        val w = FloatArray(K)
+        var pose = Pose(1f, floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), FloatArray(3))
+        // AᵀA con freno: costante (le forme non cambiano)
+        val ata = Array(K) { a -> DoubleArray(K) { b -> dot(A[a], A[b]) } }
+        val tr = (0 until K).sumOf { ata[it][it] } / K
+        for (k in 0 until K) ata[k][k] += ridge * tr
+        repeat(iters) {
+            val S = FloatArray(L * 3) { q -> var s = B[q]; for (k in 0 until K) s += w[k] * A[k][q]; s }
+            pose = horn(S, Q, L)
+            // punti della foto riportati nello spazio della testa: Rᵀ(q − t)/s − base
+            val r = FloatArray(L * 3)
+            for (j in 0 until L) {
+                val qx = Q[j * 3] - pose.t[0]; val qy = Q[j * 3 + 1] - pose.t[1]; val qz = Q[j * 3 + 2] - pose.t[2]
+                for (c in 0..2) r[j * 3 + c] = (pose.R[c] * qx + pose.R[3 + c] * qy + pose.R[6 + c] * qz) / pose.s - B[j * 3 + c]
+            }
+            val atr = DoubleArray(K) { dot(A[it], r) }
+            val sol = solve(ata, atr)
+            for (k in 0 until K) w[k] = sol[k].toFloat().coerceIn(-1f, 1f)
+        }
+        // errore finale e testa intera nello spazio del volume
+        val S = FloatArray(L * 3) { q -> var s = B[q]; for (k in 0 until K) s += w[k] * A[k][q]; s }
+        var e2 = 0.0
+        for (j in 0 until L) {
+            val p = pose.apply(S[j * 3], S[j * 3 + 1], S[j * 3 + 2])
+            e2 += (0..2).sumOf { c -> ((p[c] - Q[j * 3 + c]) * (p[c] - Q[j * 3 + c])).toDouble() }
+        }
+        val V = FloatArray(t.n * 3)
+        var zMin = Float.MAX_VALUE; var zMax = -Float.MAX_VALUE
+        for (v in 0 until t.n) {
+            var x = t.p0[v * 3]; var y = t.p0[v * 3 + 1]; var z = t.p0[v * 3 + 2]
+            for (k in 0 until K) { val d = t.shapes[k]; x += w[k] * d[v * 3]; y += w[k] * d[v * 3 + 1]; z += w[k] * d[v * 3 + 2] }
+            val p = pose.apply(sx * x, y, z)
+            V[v * 3] = p[0]; V[v * 3 + 1] = p[1]; V[v * 3 + 2] = p[2]
+            zMin = min(zMin, z); zMax = max(zMax, z)
+        }
+        // specchiata: il verso dei triangoli si inverte
+        val tri = if (!mirror) t.tri else IntArray(t.tri.size) { q -> t.tri[q - q % 3 + (if (q % 3 == 1) 2 else if (q % 3 == 2) 1 else 0)] }
+        val height = (zMax - zMin) * pose.s
+        return Fit(V, tri, w, t.names, (sqrt(e2 / L) / max(1e-6f, height)).toFloat(), height, mirror, pose)
+    }
+
+    // ------------------------------------------------------------------ rifinitura con tutti i punti del viso
+    /**
+     * Dopo l'adattamento sui 21 punti con corrispondenza fissa, usa tutti i ~468 punti di MediaPipe: ogni punto si
+     * aggancia al vertice più vicino del davanti della testa (ICP), e posa e forme si risolvono di nuovo con i 21
+     * punti che pesano di più (sono sicuri). Così larghezza, mento, mascella, zigomi e naso seguono il viso vero e
+     * la parte nascosta (retro, lati) viene più giusta. Si tiene solo se migliora senza rovinare i 21 punti.
+     */
+    fun refineDense(t: Template, f0: Fit, target: Map<Int, FloatArray>, rounds: Int = 5, ridge: Float = 0.15f): Fit? {
+        val pose0 = f0.pose ?: return null
+        val dense = target.entries.filter { it.key < 468 }
+        if (dense.size < 200) return null
+        val use = t.lmMp.indices.filter { target.containsKey(t.lmMp[it]) }
+        if (use.size < 8) return null
+        val K = t.shapes.size
+        val sx = if (f0.mirrored) -1f else 1f
+        var w = f0.weights.copyOf(); var pose = pose0
+        val lmQ = FloatArray(use.size * 3).also { o -> use.forEachIndexed { j, i -> val p = target[t.lmMp[i]]!!; o[j * 3] = p[0]; o[j * 3 + 1] = p[1]; o[j * 3 + 2] = p[2] } }
+        val lmV = IntArray(use.size) { t.lmV[use[it]] }
+        var lastDense = Float.MAX_VALUE; var lastPairs = 0
+        fun headVerts(w: FloatArray) = FloatArray(t.n * 3).also { H ->
+            for (v in 0 until t.n) {
+                var x = t.p0[v * 3]; var y = t.p0[v * 3 + 1]; var z = t.p0[v * 3 + 2]
+                for (k in 0 until K) { val d = t.shapes[k]; if (w[k] != 0f) { x += w[k] * d[v * 3]; y += w[k] * d[v * 3 + 1]; z += w[k] * d[v * 3 + 2] } }
+                H[v * 3] = sx * x; H[v * 3 + 1] = y; H[v * 3 + 2] = z
+            }
+        }
+        repeat(rounds) {
+            val H = headVerts(w)
+            // vertici del davanti: dentro il riquadro dei 21 punti (allargato) e nella metà anteriore (−Y)
+            var x0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var z0 = Float.MAX_VALUE; var z1 = -Float.MAX_VALUE
+            for (v in lmV) { x0 = min(x0, H[v * 3]); x1 = max(x1, H[v * 3]); z0 = min(z0, H[v * 3 + 2]); z1 = max(z1, H[v * 3 + 2]) }
+            val gx = (x1 - x0) * 0.2f; val gz = (z1 - z0) * 0.2f
+            var yMean = 0.0; for (v in 0 until t.n) yMean += H[v * 3 + 1]; yMean /= t.n
+            val cand = (0 until t.n).filter { v ->
+                H[v * 3] in (x0 - gx)..(x1 + gx) && H[v * 3 + 2] in (z0 - gz)..(z1 + gz) && H[v * 3 + 1] < yMean
+            }
+            if (cand.size < 50) return null
+            val height = (z1 - z0).coerceAtLeast(1e-6f)
+            val maxD2 = (height * 0.06f).let { it * it }
+            // punti del viso nello spazio della testa
+            val pv = ArrayList<Int>(); val pq = ArrayList<FloatArray>(); var dsum = 0.0
+            for ((_, q) in dense) {
+                val qx = q[0] - pose.t[0]; val qy = q[1] - pose.t[1]; val qz = q[2] - pose.t[2]
+                val hx = (pose.R[0] * qx + pose.R[3] * qy + pose.R[6] * qz) / pose.s
+                val hy = (pose.R[1] * qx + pose.R[4] * qy + pose.R[7] * qz) / pose.s
+                val hz = (pose.R[2] * qx + pose.R[5] * qy + pose.R[8] * qz) / pose.s
+                var best = Float.MAX_VALUE; var bv = -1
+                for (v in cand) {
+                    val dx = H[v * 3] - hx; val dy = H[v * 3 + 1] - hy; val dz = H[v * 3 + 2] - hz
+                    val d2 = dx * dx + dy * dy + dz * dz
+                    if (d2 < best) { best = d2; bv = v }
+                }
+                if (bv >= 0 && best < maxD2) { pv.add(bv); pq.add(q); dsum += sqrt(best) }
+            }
+            if (pv.size < 120) return null
+            lastDense = (dsum / pv.size / height).toFloat(); lastPairs = pv.size
+            // insieme dei vincoli: i 21 punti valgono quanto ~1/3 dei punti densi (ripetuti), poi i punti densi
+            val rep = max(1, pv.size / (3 * use.size))
+            val L = use.size * rep + pv.size
+            val vIdx = IntArray(L); val Q = FloatArray(L * 3)
+            var j = 0
+            repeat(rep) { for (k in use.indices) { vIdx[j] = lmV[k]; System.arraycopy(lmQ, k * 3, Q, j * 3, 3); j++ } }
+            for (k in pv.indices) { vIdx[j] = pv[k]; val q = pq[k]; Q[j * 3] = q[0]; Q[j * 3 + 1] = q[1]; Q[j * 3 + 2] = q[2]; j++ }
+            val sol = solveShape(t, vIdx, Q, sx, w, 3, ridge)
+            w = sol.first; pose = sol.second
+        }
+        // testa intera e errore sui 21 punti con le nuove forme
+        val H = headVerts(w)
+        var e2 = 0.0
+        for (k in use.indices) {
+            val v = lmV[k]; val p = pose.apply(H[v * 3], H[v * 3 + 1], H[v * 3 + 2])
+            for (c in 0..2) { val d = p[c] - lmQ[k * 3 + c]; e2 += (d * d).toDouble() }
+        }
+        val V = FloatArray(t.n * 3)
+        var zMin = Float.MAX_VALUE; var zMax = -Float.MAX_VALUE
+        for (v in 0 until t.n) {
+            val p = pose.apply(H[v * 3], H[v * 3 + 1], H[v * 3 + 2])
+            V[v * 3] = p[0]; V[v * 3 + 1] = p[1]; V[v * 3 + 2] = p[2]
+            zMin = min(zMin, H[v * 3 + 2]); zMax = max(zMax, H[v * 3 + 2])
+        }
+        val height = (zMax - zMin) * pose.s
+        val err = (sqrt(e2 / use.size) / max(1e-6f, height)).toFloat()
+        // i 21 punti sicuri non devono peggiorare più del 20% (o oltre la soglia d'uso)
+        if (err > max(f0.err * 1.2f, f0.err + 0.005f) || err > 0.06f) return null
+        return Fit(V, f0.tri, w, t.names, err, height, f0.mirrored, pose, lastDense, lastPairs)
+    }
+
+    /** Posa (Horn) e forme (minimi quadrati con freno) per vertici e punti dati; parte dai pesi w0. */
+    private fun solveShape(t: Template, vIdx: IntArray, Q: FloatArray, sx: Float, w0: FloatArray, iters: Int, ridge: Float): Pair<FloatArray, Pose> {
+        val L = vIdx.size; val K = t.shapes.size
+        val A = Array(K) { k -> FloatArray(L * 3).also { col ->
+            for (j in 0 until L) { val v = vIdx[j]; col[j * 3] = sx * t.shapes[k][v * 3]; col[j * 3 + 1] = t.shapes[k][v * 3 + 1]; col[j * 3 + 2] = t.shapes[k][v * 3 + 2] }
+        } }
+        val B = FloatArray(L * 3).also { o -> for (j in 0 until L) { val v = vIdx[j]; o[j * 3] = sx * t.p0[v * 3]; o[j * 3 + 1] = t.p0[v * 3 + 1]; o[j * 3 + 2] = t.p0[v * 3 + 2] } }
+        val ata = Array(K) { a -> DoubleArray(K) { b -> dot(A[a], A[b]) } }
+        val tr = (0 until K).sumOf { ata[it][it] } / K
+        for (k in 0 until K) ata[k][k] += ridge * tr
+        val w = w0.copyOf()
+        var pose = Pose(1f, floatArrayOf(1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f), FloatArray(3))
+        repeat(iters) {
+            val S = FloatArray(L * 3) { q -> var s = B[q]; for (k in 0 until K) s += w[k] * A[k][q]; s }
+            pose = horn(S, Q, L)
+            val r = FloatArray(L * 3)
+            for (j in 0 until L) {
+                val qx = Q[j * 3] - pose.t[0]; val qy = Q[j * 3 + 1] - pose.t[1]; val qz = Q[j * 3 + 2] - pose.t[2]
+                for (c in 0..2) r[j * 3 + c] = (pose.R[c] * qx + pose.R[3 + c] * qy + pose.R[6 + c] * qz) / pose.s - B[j * 3 + c]
+            }
+            val sol = solve(ata, DoubleArray(K) { dot(A[it], r) })
+            for (k in 0 until K) w[k] = sol[k].toFloat().coerceIn(-1f, 1f)
+        }
+        val S = FloatArray(L * 3) { q -> var s = B[q]; for (k in 0 until K) s += w[k] * A[k][q]; s }
+        return w to horn(S, Q, L)
+    }
+
+    class Pose(val s: Float, val R: FloatArray, val t: FloatArray) {
+        fun apply(x: Float, y: Float, z: Float) = floatArrayOf(
+            s * (R[0] * x + R[1] * y + R[2] * z) + t[0], s * (R[3] * x + R[4] * y + R[5] * z) + t[1], s * (R[6] * x + R[7] * y + R[8] * z) + t[2])
+    }
+
+    /** Similitudine che porta P su Q (minimi quadrati), metodo dei quaternioni di Horn. */
+    fun horn(P: FloatArray, Q: FloatArray, L: Int): Pose {
+        val cp = DoubleArray(3); val cq = DoubleArray(3)
+        for (j in 0 until L) for (c in 0..2) { cp[c] += P[j * 3 + c].toDouble() / L; cq[c] += Q[j * 3 + c].toDouble() / L }
+        val M = Array(3) { DoubleArray(3) }
+        var sp = 0.0; var sq = 0.0
+        for (j in 0 until L) {
+            val a = DoubleArray(3) { P[j * 3 + it] - cp[it] }; val b = DoubleArray(3) { Q[j * 3 + it] - cq[it] }
+            for (r in 0..2) for (c in 0..2) M[r][c] += a[r] * b[c]
+            sp += a.sumOf { it * it }; sq += b.sumOf { it * it }
+        }
+        val (sxx, sxy, sxz) = Triple(M[0][0], M[0][1], M[0][2])
+        val (syx, syy, syz) = Triple(M[1][0], M[1][1], M[1][2])
+        val (szx, szy, szz) = Triple(M[2][0], M[2][1], M[2][2])
+        val N = arrayOf(
+            doubleArrayOf(sxx + syy + szz, syz - szy, szx - sxz, sxy - syx),
+            doubleArrayOf(syz - szy, sxx - syy - szz, sxy + syx, szx + sxz),
+            doubleArrayOf(szx - sxz, sxy + syx, -sxx + syy - szz, syz + szy),
+            doubleArrayOf(sxy - syx, szx + sxz, syz + szy, -sxx - syy + szz))
+        val q = topEigen(N)
+        val (w, x, y, z) = listOf(q[0], q[1], q[2], q[3])
+        val R = doubleArrayOf(
+            w * w + x * x - y * y - z * z, 2 * (x * y - w * z), 2 * (x * z + w * y),
+            2 * (x * y + w * z), w * w - x * x + y * y - z * z, 2 * (y * z - w * x),
+            2 * (x * z - w * y), 2 * (y * z + w * x), w * w - x * x - y * y + z * z)
+        val s = if (sp > 0) sqrt(sq / sp) else 1.0
+        val t = DoubleArray(3) { r -> cq[r] - s * (R[r * 3] * cp[0] + R[r * 3 + 1] * cp[1] + R[r * 3 + 2] * cp[2]) }
+        return Pose(s.toFloat(), FloatArray(9) { R[it].toFloat() }, FloatArray(3) { t[it].toFloat() })
+    }
+
+    /** Autovettore dell'autovalore più grande di una matrice simmetrica 4×4 (Jacobi). */
+    private fun topEigen(A0: Array<DoubleArray>): DoubleArray {
+        val A = Array(4) { A0[it].copyOf() }
+        val V = Array(4) { r -> DoubleArray(4) { c -> if (r == c) 1.0 else 0.0 } }
+        repeat(50) {
+            var off = 0.0
+            for (p in 0 until 4) for (q in p + 1 until 4) off += A[p][q] * A[p][q]
+            if (off < 1e-20) return@repeat
+            for (p in 0 until 4) for (q in p + 1 until 4) {
+                if (abs(A[p][q]) < 1e-30) continue
+                val th = (A[q][q] - A[p][p]) / (2 * A[p][q])
+                val tt = (if (th >= 0) 1.0 else -1.0) / (abs(th) + sqrt(th * th + 1))
+                val c = 1 / sqrt(tt * tt + 1); val s = tt * c
+                for (k in 0 until 4) { val akp = A[k][p]; val akq = A[k][q]; A[k][p] = c * akp - s * akq; A[k][q] = s * akp + c * akq }
+                for (k in 0 until 4) { val apk = A[p][k]; val aqk = A[q][k]; A[p][k] = c * apk - s * aqk; A[q][k] = s * apk + c * aqk }
+                for (k in 0 until 4) { val vkp = V[k][p]; val vkq = V[k][q]; V[k][p] = c * vkp - s * vkq; V[k][q] = s * vkp + c * vkq }
+            }
+        }
+        val best = (0 until 4).maxByOrNull { A[it][it] }!!
+        return DoubleArray(4) { V[it][best] }
+    }
+
+    private fun dot(a: FloatArray, b: FloatArray): Double { var s = 0.0; for (i in a.indices) s += a[i].toDouble() * b[i]; return s }
+
+    /** Sistema lineare piccolo (eliminazione di Gauss con pivot). */
+    private fun solve(A0: Array<DoubleArray>, b0: DoubleArray): DoubleArray {
+        val n = b0.size; val A = Array(n) { A0[it].copyOf() }; val b = b0.copyOf()
+        for (c in 0 until n) {
+            val p = (c until n).maxByOrNull { abs(A[it][c]) }!!
+            if (abs(A[p][c]) < 1e-12) continue
+            if (p != c) { val tA = A[p]; A[p] = A[c]; A[c] = tA; val tb = b[p]; b[p] = b[c]; b[c] = tb }
+            for (r in c + 1 until n) { val f = A[r][c] / A[c][c]; if (f == 0.0) continue; for (k in c until n) A[r][k] -= f * A[c][k]; b[r] -= f * b[c] }
+        }
+        val x = DoubleArray(n)
+        for (r in n - 1 downTo 0) {
+            if (abs(A[r][r]) < 1e-12) { x[r] = 0.0; continue }
+            var s = b[r]; for (k in r + 1 until n) s -= A[r][k] * x[k]; x[r] = s / A[r][r]
+        }
+        return x
+    }
+
+    // ------------------------------------------------------------------ dalla foto al volume
+    /**
+     * Punti del viso (immagine preparata: u, v, z in pixel, piccolo = vicino) → spazio del volume. La profondità si
+     * fissa sulla punta del naso: il davanti del volume lungo il suo raggio. null se il raggio non incontra il volume.
+     */
+    fun place(pts: FloatArray, view: ShapeGuide.View, field: FloatArray, n: Int, thr: Float, r: Float): Map<Int, FloatArray>? {
+        if (pts.size < 468 * 3) return null
+        val len = sqrt(view.dx * view.dx + view.dy * view.dy)
+        val dx = view.dx / len; val dy = view.dy / len
+        fun hOf(u: Float) = (u - view.bu) / view.au
+        fun zOf(v: Float) = (v - view.bv) / view.av
+        val cell = 2f * r / (n - 1)
+        fun frontAt(u: Float, v: Float): Float? {
+            val h = hOf(u); val z = zOf(v)
+            var d = r * 1.8f
+            while (d > -r * 1.8f) {
+                val x = d * dx + h * view.hx; val y = d * dy + h * view.hy
+                val ix = (x + r) / cell; val iy = (y + r) / cell; val iz = (z + r) / cell
+                if (ix in 0f..(n - 1f) && iy in 0f..(n - 1f) && iz in 0f..(n - 1f) && ShapeGuide.trilinear(field, n, ix, iy, iz) > thr) return d
+                d -= cell * 0.5f
+            }
+            return null
+        }
+        val f = frontAt(pts[3], pts[4]) ?: return null   // punto 1 = punta del naso
+        val zRef = pts[5]
+        val out = HashMap<Int, FloatArray>()
+        // tutti i punti del viso (non solo i 21 con corrispondenza fissa): servono alla rifinitura densa
+        for (j in 0 until min(468, pts.size / 3)) {
+            val d = f - (pts[j * 3 + 2] - zRef) * view.unit
+            val h = hOf(pts[j * 3])
+            out[j] = floatArrayOf(d * dx + h * view.hx, d * dy + h * view.hy, zOf(pts[j * 3 + 1]))
+        }
+        return out
+    }
+
+    /** I punti di MediaPipe che hanno un vertice nella testa (stessi di export_parts.py). */
+    val LANDMARKS = intArrayOf(1, 2, 10, 13, 14, 33, 61, 98, 105, 133, 152, 168, 172, 234, 263, 291, 327, 334, 362, 397, 454)
+
+    /** Frazione della testa (vista dalla foto) che cade dentro la sagoma. */
+    fun agreement(fit: Fit, view: ShapeGuide.View, mask: FloatArray): Float {
+        var inside = 0; var tot = 0
+        val size = view.size
+        val step = max(1, fit.v.size / 3 / 1500)
+        var v = 0
+        while (v < fit.v.size / 3) {
+            val u = view.u(fit.v[v * 3], fit.v[v * 3 + 1]).toInt(); val vv = view.v(fit.v[v * 3 + 2]).toInt()
+            tot++
+            if (u in 0 until size && vv in 0 until size && mask[vv * size + u] > 0.5f) inside++
+            v += step
+        }
+        return if (tot == 0) 0f else inside.toFloat() / tot
+    }
+
+    // ------------------------------------------------------------------ nel volume
+    /**
+     * Distanza con segno dalla testa (negativa dentro): triangoli in secchi, segno dalla normale del triangolo più
+     * vicino. Solo entro «reach»: oltre torna +reach.
+     */
+    class Sdf(val fit: Fit, val reach: Float) {
+        private val V = fit.v; private val T = fit.tri
+        val lo = FloatArray(3) { c -> (0 until V.size / 3).minOf { V[it * 3 + c] } - reach }
+        val hi = FloatArray(3) { c -> (0 until V.size / 3).maxOf { V[it * 3 + c] } + reach }
+        private val bs = max(reach, (hi[0] - lo[0]) / 24f)
+        private val nb = IntArray(3) { c -> ((hi[c] - lo[c]) / bs).toInt() + 1 }
+        private val buckets = HashMap<Int, MutableList<Int>>()
+        private val nrm = FloatArray(T.size)  // normale per triangolo (x, y, z)
+        init {
+            for (f in 0 until T.size / 3) {
+                val a = T[f * 3]; val b = T[f * 3 + 1]; val c = T[f * 3 + 2]
+                val ux = V[b * 3] - V[a * 3]; val uy = V[b * 3 + 1] - V[a * 3 + 1]; val uz = V[b * 3 + 2] - V[a * 3 + 2]
+                val vx = V[c * 3] - V[a * 3]; val vy = V[c * 3 + 1] - V[a * 3 + 1]; val vz = V[c * 3 + 2] - V[a * 3 + 2]
+                val nx = uy * vz - uz * vy; val ny = uz * vx - ux * vz; val nz = ux * vy - uy * vx
+                val l = sqrt(nx * nx + ny * ny + nz * nz).coerceAtLeast(1e-12f)
+                nrm[f * 3] = nx / l; nrm[f * 3 + 1] = ny / l; nrm[f * 3 + 2] = nz / l
+                val b0 = IntArray(3); val b1 = IntArray(3)
+                for (k in 0..2) {
+                    val mn = min(V[a * 3 + k], min(V[b * 3 + k], V[c * 3 + k])); val mx = max(V[a * 3 + k], max(V[b * 3 + k], V[c * 3 + k]))
+                    b0[k] = ((mn - lo[k]) / bs).toInt().coerceIn(0, nb[k] - 1); b1[k] = ((mx - lo[k]) / bs).toInt().coerceIn(0, nb[k] - 1)
+                }
+                for (i in b0[0]..b1[0]) for (j in b0[1]..b1[1]) for (k in b0[2]..b1[2]) buckets.getOrPut(i + nb[0] * (j + nb[1] * k)) { ArrayList() }.add(f)
+            }
+        }
+
+        fun at(x: Float, y: Float, z: Float): Float {
+            if (x < lo[0] || y < lo[1] || z < lo[2] || x > hi[0] || y > hi[1] || z > hi[2]) return reach
+            val i0 = ((x - reach - lo[0]) / bs).toInt().coerceIn(0, nb[0] - 1); val i1 = ((x + reach - lo[0]) / bs).toInt().coerceIn(0, nb[0] - 1)
+            val j0 = ((y - reach - lo[1]) / bs).toInt().coerceIn(0, nb[1] - 1); val j1 = ((y + reach - lo[1]) / bs).toInt().coerceIn(0, nb[1] - 1)
+            val k0 = ((z - reach - lo[2]) / bs).toInt().coerceIn(0, nb[2] - 1); val k1 = ((z + reach - lo[2]) / bs).toInt().coerceIn(0, nb[2] - 1)
+            var best = reach * reach; var bf = -1; val cp = FloatArray(3); val bp = FloatArray(3)
+            for (i in i0..i1) for (j in j0..j1) for (k in k0..k1) {
+                val l = buckets[i + nb[0] * (j + nb[1] * k)] ?: continue
+                for (f in l) {
+                    val d = closest(f, x, y, z, cp)
+                    if (d < best) { best = d; bf = f; bp[0] = cp[0]; bp[1] = cp[1]; bp[2] = cp[2] }
+                }
+            }
+            if (bf < 0) return reach
+            val dist = sqrt(best)
+            val side = (x - bp[0]) * nrm[bf * 3] + (y - bp[1]) * nrm[bf * 3 + 1] + (z - bp[2]) * nrm[bf * 3 + 2]
+            return if (side < 0) -dist else dist
+        }
+
+        /** Punto del triangolo f più vicino a p (Ericson), torna la distanza al quadrato. */
+        private fun closest(f: Int, px: Float, py: Float, pz: Float, out: FloatArray): Float {
+            val a = T[f * 3] * 3; val b = T[f * 3 + 1] * 3; val c = T[f * 3 + 2] * 3
+            val abx = V[b] - V[a]; val aby = V[b + 1] - V[a + 1]; val abz = V[b + 2] - V[a + 2]
+            val acx = V[c] - V[a]; val acy = V[c + 1] - V[a + 1]; val acz = V[c + 2] - V[a + 2]
+            val apx = px - V[a]; val apy = py - V[a + 1]; val apz = pz - V[a + 2]
+            val d1 = abx * apx + aby * apy + abz * apz; val d2 = acx * apx + acy * apy + acz * apz
+            fun set(x: Float, y: Float, z: Float): Float { out[0] = x; out[1] = y; out[2] = z; return (px - x) * (px - x) + (py - y) * (py - y) + (pz - z) * (pz - z) }
+            if (d1 <= 0 && d2 <= 0) return set(V[a], V[a + 1], V[a + 2])
+            val bpx = px - V[b]; val bpy = py - V[b + 1]; val bpz = pz - V[b + 2]
+            val d3 = abx * bpx + aby * bpy + abz * bpz; val d4 = acx * bpx + acy * bpy + acz * bpz
+            if (d3 >= 0 && d4 <= d3) return set(V[b], V[b + 1], V[b + 2])
+            val vc = d1 * d4 - d3 * d2
+            if (vc <= 0 && d1 >= 0 && d3 <= 0) { val v = d1 / (d1 - d3); return set(V[a] + v * abx, V[a + 1] + v * aby, V[a + 2] + v * abz) }
+            val cpx = px - V[c]; val cpy = py - V[c + 1]; val cpz = pz - V[c + 2]
+            val d5 = abx * cpx + aby * cpy + abz * cpz; val d6 = acx * cpx + acy * cpy + acz * cpz
+            if (d6 >= 0 && d5 <= d6) return set(V[c], V[c + 1], V[c + 2])
+            val vb = d5 * d2 - d1 * d6
+            if (vb <= 0 && d2 >= 0 && d6 <= 0) { val w = d2 / (d2 - d6); return set(V[a] + w * acx, V[a + 1] + w * acy, V[a + 2] + w * acz) }
+            val va = d3 * d6 - d5 * d4
+            if (va <= 0 && (d4 - d3) >= 0 && (d5 - d6) >= 0) {
+                val w = (d4 - d3) / ((d4 - d3) + (d5 - d6))
+                return set(V[b] + w * (V[c] - V[b]), V[b + 1] + w * (V[c + 1] - V[b + 1]), V[b + 2] + w * (V[c + 2] - V[b + 2]))
+            }
+            val den = 1f / (va + vb + vc); val v = vb * den; val w = vc * den
+            return set(V[a] + abx * v + acx * w, V[a + 1] + aby * v + acy * w, V[a + 2] + abz * v + acz * w)
+        }
+    }
+
+    /**
+     * Distanza con segno su una griglia rada (m³) attorno alla testa: il segno dal conteggio degli attraversamenti
+     * lungo la verticale (la testa è aperta solo sotto, al collo, e agli occhi, che guardano avanti), il valore dal
+     * triangolo più vicino, fermato a ±reach. Si calcola una volta, poi si legge per interpolazione.
+     */
+    class Grid(val sdf: Sdf, val m: Int = 64) {
+        val lo = sdf.lo; val hi = sdf.hi
+        val st = FloatArray(3) { (hi[it] - lo[it]) / (m - 1) }
+        val g = FloatArray(m * m * m)
+        init {
+            val V = sdf.fit.v; val T = sdf.fit.tri
+            // triangoli per colonna (i, j) della griglia
+            val cols = Array(m * m) { ArrayList<Int>(4) }
+            for (f in 0 until T.size / 3) {
+                val a = T[f * 3] * 3; val b = T[f * 3 + 1] * 3; val c = T[f * 3 + 2] * 3
+                val i0 = ((min(V[a], min(V[b], V[c])) - lo[0]) / st[0]).toInt().coerceIn(0, m - 1)
+                val i1 = (((max(V[a], max(V[b], V[c])) - lo[0]) / st[0]).toInt() + 1).coerceIn(0, m - 1)
+                val j0 = ((min(V[a + 1], min(V[b + 1], V[c + 1])) - lo[1]) / st[1]).toInt().coerceIn(0, m - 1)
+                val j1 = (((max(V[a + 1], max(V[b + 1], V[c + 1])) - lo[1]) / st[1]).toInt() + 1).coerceIn(0, m - 1)
+                for (j in j0..j1) for (i in i0..i1) cols[i + m * j].add(f)
+            }
+            val zs = ArrayList<Float>()
+            for (j in 0 until m) for (i in 0 until m) {
+                val x = lo[0] + i * st[0]; val y = lo[1] + j * st[1]
+                zs.clear()
+                for (f in cols[i + m * j]) {
+                    val a = T[f * 3] * 3; val b = T[f * 3 + 1] * 3; val c = T[f * 3 + 2] * 3
+                    // baricentriche nel piano XY
+                    val d = (V[b + 1] - V[c + 1]) * (V[a] - V[c]) + (V[c] - V[b]) * (V[a + 1] - V[c + 1])
+                    if (abs(d) < 1e-20f) continue
+                    val l1 = ((V[b + 1] - V[c + 1]) * (x - V[c]) + (V[c] - V[b]) * (y - V[c + 1])) / d
+                    val l2 = ((V[c + 1] - V[a + 1]) * (x - V[c]) + (V[a] - V[c]) * (y - V[c + 1])) / d
+                    val l3 = 1 - l1 - l2
+                    if (l1 < 0 || l2 < 0 || l3 < 0) continue
+                    zs.add(l1 * V[a + 2] + l2 * V[b + 2] + l3 * V[c + 2])
+                }
+                zs.sort()
+                for (k in 0 until m) {
+                    val z = lo[2] + k * st[2]
+                    var above = 0; for (zz in zs) if (zz > z) above++
+                    val dist = abs(sdf.at(x, y, z))
+                    g[i + m * (j + m * k)] = if (above % 2 == 1) -dist else dist
+                }
+            }
+        }
+
+        fun at(x: Float, y: Float, z: Float): Float {
+            val fx = (x - lo[0]) / st[0]; val fy = (y - lo[1]) / st[1]; val fz = (z - lo[2]) / st[2]
+            if (fx < 0 || fy < 0 || fz < 0 || fx > m - 1 || fy > m - 1 || fz > m - 1) return sdf.reach
+            return ShapeGuide.trilinear(g, m, fx, fy, fz)
+        }
+    }
+
+    /**
+     * Guida della testa nel volume: solo dietro il piano del viso (il davanti lo dà la foto) e solo per aggiungere.
+     * (dx, dy) = direzione verso la fotocamera (unitaria, nel piano), strength 0…1.
+     */
+    class Guide(val grid: Grid, val dx: Float, val dy: Float, val dCenter: Float, val depth: Float, val strength: Float, val k: Float, val thr: Float,
+                /** sagoma della foto: la testa non aggiunge niente dove, vista di fronte, cadrebbe fuori dal soggetto */
+                val view: ShapeGuide.View? = null, val mask: FloatArray? = null) {
+        private fun clip(x: Float, y: Float, z: Float): Float {
+            val m = mask ?: return 1f; val vw = view ?: return 1f
+            val u = vw.u(x, y).toInt(); val v = vw.v(z).toInt()
+            if (u !in 0 until vw.size || v !in 0 until vw.size) return 0f
+            val t = ((m[v * vw.size + u] - 0.3f) / 0.4f).coerceIn(0f, 1f)
+            return t * t * (3 - 2 * t)
+        }
+
+        val reach get() = grid.sdf.reach
+        /** Quanto conta la testa in questo punto: 0 davanti al centro della testa, pieno dietro. */
+        private fun side(x: Float, y: Float): Float {
+            val t = ((dCenter - (x * dx + y * dy)) / (0.35f * depth)).coerceIn(0f, 1f)
+            return t * t * (3 - 2 * t)
+        }
+
+        fun value(x: Float, y: Float, z: Float, orig: Float): Float {
+            var a = side(x, y) * strength
+            if (a <= 0f) return orig
+            a *= clip(x, y, z)
+            if (a <= 0f) return orig
+            val s = grid.at(x, y, z)
+            if (s >= reach) return orig
+            val head = thr - s * k
+            val fade = (1f - s / reach).coerceIn(0f, 1f)   // raccordo verso il bordo della zona
+            val add = max(0f, head - orig)
+            return orig + a * fade * add
+        }
+    }
+
+    fun guide(fit: Fit, view: ShapeGuide.View, strength: Float, k: Float, thr: Float, mask: FloatArray? = null): Guide {
+        val len = sqrt(view.dx * view.dx + view.dy * view.dy)
+        val dx = view.dx / len; val dy = view.dy / len
+        var dMin = Float.MAX_VALUE; var dMax = -Float.MAX_VALUE
+        for (v in 0 until fit.v.size / 3) { val d = fit.v[v * 3] * dx + fit.v[v * 3 + 1] * dy; dMin = min(dMin, d); dMax = max(dMax, d) }
+        return Guide(Grid(Sdf(fit, fit.height * 0.08f)), dx, dy, (dMin + dMax) / 2f, dMax - dMin, strength, k, thr,
+            if (mask != null) view else null, mask)
+    }
+
+    /** Scrive la testa nel volume (sul posto). Torna le celle cambiate. */
+    fun apply(field: FloatArray, n: Int, r: Float, g: Guide): Int {
+        val cell = 2f * r / (n - 1)
+        fun idx(v: Float) = ((v + r) / cell)
+        val lo = g.grid.lo; val hi = g.grid.hi
+        val i0 = idx(lo[0]).toInt().coerceIn(0, n - 1); val i1 = (idx(hi[0]) + 1).toInt().coerceIn(0, n - 1)
+        val j0 = idx(lo[1]).toInt().coerceIn(0, n - 1); val j1 = (idx(hi[1]) + 1).toInt().coerceIn(0, n - 1)
+        val k0 = idx(lo[2]).toInt().coerceIn(0, n - 1); val k1 = (idx(hi[2]) + 1).toInt().coerceIn(0, n - 1)
+        var changed = 0
+        for (kk in k0..k1) for (j in j0..j1) for (i in i0..i1) {
+            val q = i + n * (j + n * kk)
+            val v = g.value(-r + i * cell, -r + j * cell, -r + kk * cell, field[q])
+            if (v != field[q]) { if ((field[q] > g.thr) != (v > g.thr)) changed++; field[q] = v }
+        }
+        return changed
+    }
+}

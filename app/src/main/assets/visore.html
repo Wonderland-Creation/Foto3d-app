@@ -1,0 +1,1055 @@
+<!doctype html>
+<html lang="it">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#14161a">
+<title>Visore 3D</title>
+<style>
+/* Layout: app a tutto schermo – barra in alto, vista 3D al centro, pannello comandi in basso a schede */
+:root {
+  --bg: #eef0f2;
+  --panel: #ffffff;
+  --ink: #1b1f24;
+  --muted: #5d6670;
+  --line: #d9dde2;
+  --chip: #f1f3f5;
+  --accent: #d9730d;      /* arancio filamento */
+  --accent-ink: #ffffff;
+  --stage: #e4e7ea;
+  --warn: #b5470b;
+  --f-display: "Archivo", "Helvetica Neue", Arial, sans-serif;
+  --f-body: "IBM Plex Sans", "Segoe UI", Roboto, sans-serif;
+  --f-mono: "IBM Plex Mono", ui-monospace, "SFMono-Regular", Menlo, monospace;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    --bg: #15181c; --panel: #1d2126; --ink: #e8eaed; --muted: #9aa3ad; --line: #2e343b; --chip: #262b31;
+    --accent: #f08a24; --accent-ink: #1a0d02; --stage: #101316; --warn: #ff8a4c; color-scheme: dark;
+  }
+}
+:root[data-theme="dark"] {
+  --bg: #15181c; --panel: #1d2126; --ink: #e8eaed; --muted: #9aa3ad; --line: #2e343b; --chip: #262b31;
+  --accent: #f08a24; --accent-ink: #1a0d02; --stage: #101316; --warn: #ff8a4c; color-scheme: dark;
+}
+html, body { height: 100%; margin: 0; }
+*, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+:root { padding-top: env(safe-area-inset-top, 0px); }
+body {
+  background: var(--bg); color: var(--ink); font-family: var(--f-body); font-size: 15px;
+  display: flex; flex-direction: column; overflow: hidden;
+}
+header {
+  display: flex; align-items: center; gap: 10px; flex-wrap: wrap;
+  padding-block: 10px; padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  border-bottom: 1px solid var(--line); background: var(--panel);
+}
+header h1 { font-family: var(--f-display); font-size: 19px; font-weight: 700; margin: 0; letter-spacing: -0.01em; }
+header h1 span { color: var(--accent); }
+#fname { flex: 1; min-width: 0; color: var(--muted); font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.btn {
+  appearance: none; border: 1px solid var(--line); background: var(--chip); color: var(--ink);
+  font: 500 14px/1 var(--f-body); padding: 10px 14px; border-radius: 10px; cursor: pointer; white-space: nowrap;
+}
+.btn:focus-visible, .chip:focus-visible, .tab:focus-visible, select:focus-visible, input:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.btn.primary { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); font-weight: 600; }
+.btn.on { border-color: var(--accent); box-shadow: inset 0 0 0 1px var(--accent); }
+#stage { position: relative; flex: 1 1 auto; min-height: 240px; background: var(--stage); touch-action: none; }
+#stage canvas { display: block; width: 100%; height: 100%; }
+#drop {
+  position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none;
+  background: color-mix(in srgb, var(--accent) 18%, transparent); border: 3px dashed var(--accent);
+  font: 600 18px var(--f-display); color: var(--ink);
+}
+#busy {
+  position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
+  background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 16px 18px;
+  min-width: min(300px, 80vw); box-shadow: 0 8px 30px rgb(0 0 0 / .18);
+}
+#busy b { display: block; font-family: var(--f-display); margin-bottom: 8px; }
+#busy .bar { height: 6px; border-radius: 3px; background: var(--chip); overflow: hidden; }
+#busy .bar i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s; }
+#busy small { display: block; margin-top: 8px; color: var(--muted); font-family: var(--f-mono); font-size: 12px; }
+#hud {
+  position: absolute; left: max(10px, env(safe-area-inset-left, 0px)); top: 10px;
+  font: 500 12px var(--f-mono); color: var(--muted); background: color-mix(in srgb, var(--panel) 85%, transparent);
+  padding: 6px 8px; border-radius: 8px; pointer-events: none; font-variant-numeric: tabular-nums;
+}
+#measure-out {
+  position: absolute; right: max(10px, env(safe-area-inset-right, 0px)); top: 10px;
+  font: 600 14px var(--f-mono); background: var(--accent); color: var(--accent-ink); padding: 7px 10px; border-radius: 8px;
+}
+#views {
+  position: absolute; right: max(10px, env(safe-area-inset-right, 0px)); bottom: 10px;
+  display: grid; grid-template-columns: repeat(3, 44px); gap: 6px;
+}
+#views button {
+  height: 36px; border-radius: 9px; border: 1px solid var(--line); background: color-mix(in srgb, var(--panel) 92%, transparent);
+  color: var(--ink); font: 600 11px var(--f-body); cursor: pointer;
+}
+#panel {
+  background: var(--panel); border-top: 1px solid var(--line);
+  padding-left: max(16px, env(safe-area-inset-left, 0px)); padding-right: max(16px, env(safe-area-inset-right, 0px));
+  padding-block: 0 calc(10px + env(safe-area-inset-bottom, 0px));
+  max-height: 44%; overflow-y: auto; flex: 0 0 auto;
+}
+.tabs { display: flex; gap: 4px; position: sticky; top: 0; background: var(--panel); padding-top: 8px; z-index: 1; }
+.tab {
+  flex: 1; appearance: none; border: 0; background: none; color: var(--muted); font: 600 14px var(--f-body);
+  padding: 9px 4px; border-bottom: 2px solid transparent; cursor: pointer;
+}
+.tab.on { color: var(--ink); border-color: var(--accent); }
+.pane { padding-top: 12px; display: grid; gap: 12px; }
+.stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+.stat { background: var(--chip); border-radius: 10px; padding: 9px 11px; min-width: 0; }
+.stat small { display: block; color: var(--muted); font-size: 11px; text-transform: uppercase; letter-spacing: .06em; }
+.stat b { display: block; font: 500 15px var(--f-mono); font-variant-numeric: tabular-nums; margin-top: 3px; overflow-wrap: anywhere; }
+.stat.wide { grid-column: 1 / -1; }
+.row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+.row label { font-size: 13px; color: var(--muted); }
+.chip {
+  appearance: none; border: 1px solid var(--line); background: var(--chip); color: var(--ink);
+  border-radius: 999px; padding: 7px 12px; font: 500 13px var(--f-body); cursor: pointer;
+}
+.chip.on { border-color: var(--accent); background: color-mix(in srgb, var(--accent) 16%, var(--chip)); }
+.swatch { width: 30px; height: 30px; border-radius: 50%; border: 2px solid var(--line); cursor: pointer; padding: 0; }
+.swatch.on { border-color: var(--accent); box-shadow: 0 0 0 2px var(--panel) inset; }
+select { font: 500 14px var(--f-body); padding: 8px 10px; border-radius: 9px; border: 1px solid var(--line); background: var(--chip); color: var(--ink); }
+input[type=range] { width: 100%; accent-color: var(--accent); }
+.hint { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 0; max-width: 65ch; }
+.warn { color: var(--warn); }
+.fmt { font: 500 12px var(--f-mono); color: var(--muted); line-height: 1.6; }
+@media (prefers-reduced-motion: reduce) { #busy .bar i { transition: none; } }
+</style>
+
+</head>
+<body>
+<header>
+  <h1>Visore<span>3D</span></h1>
+  <div id="fname">Esempio: vasetto</div>
+  <label class="btn primary" for="file">Apri file</label>
+  <input id="file" type="file" hidden accept=".stl,.3mf,.obj,.ply,.glb,.gltf,.fbx,.dae,.3ds,.amf,.wrl,.vrml,.usdz,.off,model/*,application/octet-stream">
+</header>
+
+<div id="stage">
+  <div id="hud"></div>
+  <div id="measure-out" hidden></div>
+  <div id="views" aria-label="Viste">
+    <button data-v="front">Fronte</button><button data-v="top">Sopra</button><button data-v="iso">3D</button>
+    <button data-v="left">Sx</button><button data-v="back">Retro</button><button data-v="right">Dx</button>
+  </div>
+  <div id="drop" hidden>Lascia qui il file</div>
+  <div id="busy" hidden><b id="busy-t">Apro il file…</b><div class="bar"><i id="busy-bar"></i></div><small id="busy-s"></small></div>
+</div>
+
+<section id="panel">
+  <div class="tabs" role="tablist">
+    <button class="tab on" data-p="info" role="tab">Info</button>
+    <button class="tab" data-p="look" role="tab">Aspetto</button>
+    <button class="tab" data-p="tools" role="tab">Strumenti</button>
+    <button class="tab" data-p="fix" role="tab" id="tab-fix" hidden>Ritocco</button>
+  </div>
+
+  <div class="pane" id="p-info">
+    <div class="stats">
+      <div class="stat"><small>Larghezza × Profondità</small><b id="s-wd">–</b></div>
+      <div class="stat"><small>Altezza</small><b id="s-h">–</b></div>
+      <div class="stat"><small>Triangoli</small><b id="s-tri">–</b></div>
+      <div class="stat"><small>Volume</small><b id="s-vol">–</b></div>
+      <div class="stat wide"><small>PLA se pieno al 100% · al 15% di riempimento (stima)</small><b id="s-pla">–</b></div>
+    </div>
+    <p class="hint" id="s-note"></p>
+    <div class="row">
+      <label for="units">Unità del file</label>
+      <select id="units">
+        <option value="auto">Automatico</option><option value="mm">millimetri</option><option value="cm">centimetri</option>
+        <option value="m">metri</option><option value="in">pollici</option>
+      </select>
+      <label for="up">Verso l'alto</label>
+      <select id="up"><option value="auto">Automatico</option><option value="z">Z (stampa)</option><option value="y">Y (grafica)</option></select>
+    </div>
+    <p class="fmt">Apre: STL · 3MF · OBJ · PLY · GLB · GLTF (singolo file) · FBX · DAE · 3DS · AMF · WRL · USDZ · OFF</p>
+  </div>
+
+  <div class="pane" id="p-look" hidden>
+    <div class="row" id="colors" aria-label="Colore"></div>
+    <div class="row">
+      <button class="chip" id="t-orig" hidden>Colori del file</button>
+      <button class="chip" id="t-wire">Fil di ferro</button>
+      <button class="chip" id="t-flat">Sfaccettato</button>
+      <button class="chip on" id="t-grid">Piatto 256 mm</button>
+      <button class="chip" id="t-spin">Gira da solo</button>
+    </div>
+    <div class="row">
+      <button class="chip" id="t-light">Leggero</button>
+      <span class="hint" id="light-note">Per i file enormi: mostra una versione più leggera, più fluida sul telefono.</span>
+    </div>
+  </div>
+
+  <div class="pane" id="p-tools" hidden>
+    <div>
+      <label for="cut" class="hint">Sezione orizzontale: taglia il modello e guarda dentro (pareti, parti vuote)</label>
+      <input id="cut" type="range" min="0" max="1000" value="1000">
+    </div>
+    <div class="row">
+      <button class="chip" id="t-measure">Misura tra due punti</button>
+      <button class="chip" id="t-clear" hidden>Cancella misura</button>
+    </div>
+    <p class="hint" id="measure-hint">Attiva «Misura», poi tocca due punti sul modello: la distanza compare in alto a destra, in mm.</p>
+  </div>
+  <div class="pane" id="p-fix" hidden>
+    <p class="hint">Dipingi col dito la zona da sistemare (es. una zampa «pelosa», grumi, spine), poi scegli il ritocco.
+      Viene applicato al 3D generato sul Mac; si può annullare.</p>
+    <div class="row">
+      <button class="chip" id="f-paint">✎ Dipingi</button>
+      <button class="chip" id="f-clear">Cancella pittura</button>
+      <span class="hint" id="f-count"></span>
+    </div>
+    <div>
+      <label for="f-rad" class="hint">Grandezza del pennello: <b id="f-radv">3</b> mm</label>
+      <input id="f-rad" type="range" min="0.5" max="15" step="0.5" value="3">
+    </div>
+    <div class="row">
+      <button class="btn" data-mode="forte">Leviga forte</button>
+      <button class="btn" data-mode="leggera">Leviga leggera</button>
+      <button class="btn" data-mode="spiana">Spiana</button>
+    </div>
+    <p class="hint">Forte: via pelo, squame e spine (la zona diventa liscia). Leggera: toglie solo le increspature fini. Spiana: rende piatta la zona (fondi, basi).</p>
+    <div class="row"><button class="btn" id="f-undo" hidden>↶ Annulla l'ultimo ritocco</button></div>
+    <p class="hint" id="f-msg"></p>
+  </div>
+</section>
+
+<script type="importmap">
+{"imports": {
+  "three": "./lib/three/build/three.module.js",
+  "three/addons/": "./lib/three/examples/jsm/"
+}}
+</script>
+
+<script type="module">
+import * as THREE from 'three';
+import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+
+const $ = s => document.querySelector(s);
+
+/* ======================================================================
+   Worker: lettura veloce di STL e 3MF (anche centinaia di MB) senza bloccare lo schermo.
+   3MF: lo zip si legge a pezzi e si decomprime in streaming (DecompressionStream del browser);
+   l'XML non viene mai tenuto tutto in memoria, si estraggono al volo vertici e triangoli.
+   ====================================================================== */
+const WORKER = `
+const post = (t, s, p) => postMessage({type: 'progress', t, s, p});
+
+// --- vettori che crescono
+class F32 { constructor(n) { this.a = new Float32Array(n); this.n = 0 }
+  push(v) { if (this.n === this.a.length) { const b = new Float32Array(this.a.length * 2); b.set(this.a); this.a = b } this.a[this.n++] = v }
+  done() { return this.a.slice(0, this.n) } }
+class U32 { constructor(n) { this.a = new Uint32Array(n); this.n = 0 }
+  push(v) { if (this.n === this.a.length) { const b = new Uint32Array(this.a.length * 2); b.set(this.a); this.a = b } this.a[this.n++] = v }
+  done() { return this.a.slice(0, this.n) } }
+
+// --- zip: indice centrale
+async function zipEntries(file) {
+  const tailLen = Math.min(file.size, 70000);
+  const tail = new DataView(await file.slice(file.size - tailLen).arrayBuffer());
+  let eocd = -1;
+  for (let i = tailLen - 22; i >= 0; i--) if (tail.getUint32(i, true) === 0x06054b50) { eocd = i; break }
+  if (eocd < 0) throw new Error('Il file 3MF non è uno zip valido.');
+  let cdOff = tail.getUint32(eocd + 16, true), cdSize = tail.getUint32(eocd + 12, true);
+  if (cdOff === 0xffffffff && eocd >= 20 && tail.getUint32(eocd - 20, true) === 0x07064b50) { // zip64
+    const z64 = Number(tail.getBigUint64(eocd - 20 + 8, true));
+    const rec = new DataView(await file.slice(z64, z64 + 56).arrayBuffer());
+    cdSize = Number(rec.getBigUint64(40, true)); cdOff = Number(rec.getBigUint64(48, true));
+  }
+  const cd = new DataView(await file.slice(cdOff, cdOff + cdSize).arrayBuffer());
+  const out = []; let p = 0; const dec = new TextDecoder();
+  while (p + 46 <= cd.byteLength && cd.getUint32(p, true) === 0x02014b50) {
+    const method = cd.getUint16(p + 10, true);
+    let csize = cd.getUint32(p + 20, true), usize = cd.getUint32(p + 24, true);
+    const nl = cd.getUint16(p + 28, true), el = cd.getUint16(p + 30, true), cl = cd.getUint16(p + 32, true);
+    let off = cd.getUint32(p + 42, true);
+    const name = dec.decode(new Uint8Array(cd.buffer, cd.byteOffset + p + 46, nl));
+    let e = p + 46 + nl; const eEnd = e + el;
+    while (e + 4 <= eEnd) {
+      const id = cd.getUint16(e, true), sz = cd.getUint16(e + 2, true); let q = e + 4;
+      if (id === 1) {
+        if (usize === 0xffffffff) { usize = Number(cd.getBigUint64(q, true)); q += 8 }
+        if (csize === 0xffffffff) { csize = Number(cd.getBigUint64(q, true)); q += 8 }
+        if (off === 0xffffffff) { off = Number(cd.getBigUint64(q, true)); q += 8 }
+      }
+      e += 4 + sz;
+    }
+    out.push({name, method, csize, usize, off});
+    p = eEnd + cl;
+  }
+  return out;
+}
+
+async function entryStream(file, en) {
+  const h = new DataView(await file.slice(en.off, en.off + 30).arrayBuffer());
+  const start = en.off + 30 + h.getUint16(26, true) + h.getUint16(28, true);
+  const raw = file.slice(start, start + en.csize).stream();
+  if (en.method === 0) return raw;
+  if (en.method !== 8) throw new Error('Compressione dello zip non supportata (' + en.method + ').');
+  return raw.pipeThrough(new DecompressionStream('deflate-raw'));
+}
+
+// --- 3MF: estrazione in streaming di <vertex x y z> e <triangle v1 v2 v3>
+async function parse3mf(file) {
+  const entries = (await zipEntries(file)).filter(e => /\\.model$/i.test(e.name));
+  if (!entries.length) throw new Error('Nel 3MF non c\\'è nessun modello.');
+  const total = entries.reduce((s, e) => s + (e.usize || e.csize * 5), 0);
+  const P = new F32(1 << 20), I = new U32(1 << 21);
+  let done = 0, lastPost = 0, objects = 0;
+  const unit = {u: 'millimeter'};
+  for (const en of entries) {
+    const reader = (await entryStream(file, en)).getReader();
+    // stato del parser
+    let h0 = 32, h1 = 32, h2 = 32;        // ultimi caratteri (per il nome dell'attributo)
+    let inVal = false, attr = 0;          // 1-3 = x,y,z   4-6 = v1,v2,v3   9 = unit
+    let num = 0, frac = 0, scale = 1, neg = false, exp = 0, expNeg = false, inExp = false, inFrac = false;
+    let unitStr = '';
+    let tagState = 0, tag = '';          // 1 = sto leggendo il nome del tag
+    let base = 0, coord = 0, tri = 0;
+    for (;;) {
+      const {value, done: end} = await reader.read();
+      if (end) break;
+      const b = value;
+      for (let i = 0; i < b.length; i++) {
+        const c = b[i];
+        if (inVal) {
+          if (c === 34) { // fine valore
+            inVal = false;
+            if (attr === 9) { unit.u = unitStr; continue }
+            let v = num + frac / scale;
+            if (inExp) v *= Math.pow(10, expNeg ? -exp : exp);
+            if (neg) v = -v;
+            if (attr <= 3) { P.push(v); if (++coord === 3) coord = 0 }
+            else { I.push(base + v); }
+            continue;
+          }
+          if (attr === 9) { unitStr += String.fromCharCode(c); continue }
+          if (c >= 48 && c <= 57) {
+            if (inExp) exp = exp * 10 + (c - 48);
+            else if (inFrac) { frac = frac * 10 + (c - 48); scale *= 10 }
+            else num = num * 10 + (c - 48);
+          } else if (c === 46) inFrac = true;
+          else if (c === 45) { if (inExp) expNeg = true; else neg = true }
+          else if (c === 101 || c === 69) inExp = true;
+          continue;
+        }
+        if (c === 60) { tagState = 1; tag = ''; h0 = h1 = h2 = 32; continue } // <
+        if (tagState === 1) {
+          if (c === 32 || c === 62 || c === 47 || c === 10 || c === 13 || c === 9) {
+            tagState = 0;
+            if (tag === 'vertices') { base = P.n / 3; objects++ }
+          } else if (tag.length < 12) { tag += String.fromCharCode(c); continue }
+        }
+        if (c === 34 && h2 === 61) { // ="
+          attr = 0;
+          if (h0 <= 32 && (h1 === 120 || h1 === 121 || h1 === 122)) attr = h1 - 119;           // x y z
+          else if (h0 === 118 && h1 >= 49 && h1 <= 51) attr = h1 - 45;                      // v1 v2 v3
+          else if (h0 === 105 && h1 === 116 && tag === 'model') attr = 9;                    // unit
+          if (attr) { inVal = true; num = 0; frac = 0; scale = 1; neg = false; exp = 0; expNeg = false; inExp = false; inFrac = false; unitStr = '' }
+          h0 = h1 = h2 = 32;
+          continue;
+        }
+        h0 = h1; h1 = h2; h2 = c;
+      }
+      done += b.length;
+      if (done - lastPost > 4e6) { lastPost = done; post('Leggo il 3MF…', (done / 1e6).toFixed(0) + ' MB letti · ' + (P.n / 3 | 0).toLocaleString('it-IT') + ' vertici', Math.min(0.95, done / total)) }
+    }
+  }
+  if (!P.n) throw new Error('Il 3MF non contiene triangoli leggibili.');
+  const scaleTo = {micron: 0.001, millimeter: 1, centimeter: 10, inch: 25.4, foot: 304.8, meter: 1000}[unit.u] || 1;
+  return {pos: P.done(), idx: I.done(), unitMM: scaleTo, note: objects > 1 ? objects + ' oggetti nel file' : ''};
+}
+
+// --- STL binario o testo
+async function parseStl(file) {
+  const buf = await file.arrayBuffer();
+  const dv = new DataView(buf);
+  const n = buf.byteLength >= 84 ? dv.getUint32(80, true) : 0;
+  if (buf.byteLength === 84 + n * 50 && n > 0) {
+    const pos = new Float32Array(n * 9);
+    for (let i = 0; i < n; i++) {
+      const o = 84 + i * 50 + 12;
+      for (let k = 0; k < 9; k++) pos[i * 9 + k] = dv.getFloat32(o + k * 4, true);
+      if ((i & 0x3ffff) === 0) post('Leggo lo STL…', (i / n * 100 | 0) + '%', i / n);
+    }
+    return {pos, idx: null, unitMM: 0};
+  }
+  const txt = new TextDecoder().decode(buf);
+  const re = /vertex\\s+([-+0-9.eE]+)\\s+([-+0-9.eE]+)\\s+([-+0-9.eE]+)/g;
+  const P = new F32(1 << 16); let m;
+  while ((m = re.exec(txt))) { P.push(+m[1]); P.push(+m[2]); P.push(+m[3]) }
+  if (!P.n) throw new Error('STL non leggibile.');
+  return {pos: P.done(), idx: null, unitMM: 0};
+}
+
+// --- versione leggera: raggruppa i vertici vicini (griglia) e toglie i triangoli che spariscono
+function lighten(pos, idx, target) {
+  const nv = pos.length / 3, nt = idx ? idx.length / 3 : nv / 3;
+  let minx = Infinity, miny = Infinity, minz = Infinity, maxx = -Infinity, maxy = -Infinity, maxz = -Infinity;
+  for (let i = 0; i < pos.length; i += 3) {
+    const x = pos[i], y = pos[i + 1], z = pos[i + 2];
+    if (x < minx) minx = x; if (x > maxx) maxx = x; if (y < miny) miny = y; if (y > maxy) maxy = y; if (z < minz) minz = z; if (z > maxz) maxz = z;
+  }
+  const span = Math.max(maxx - minx, maxy - miny, maxz - minz) || 1;
+  // lato della cella dalla superficie: una superficie A divisa in celle c×c dà circa 2·A/c² triangoli
+  let area = 0;
+  for (let t = 0; t < nt; t++) {
+    const a = (idx ? idx[t * 3] : t * 3) * 3, b = (idx ? idx[t * 3 + 1] : t * 3 + 1) * 3, c = (idx ? idx[t * 3 + 2] : t * 3 + 2) * 3;
+    const ux = pos[b] - pos[a], uy = pos[b + 1] - pos[a + 1], uz = pos[b + 2] - pos[a + 2];
+    const vx = pos[c] - pos[a], vy = pos[c + 1] - pos[a + 1], vz = pos[c + 2] - pos[a + 2];
+    const cx = uy * vz - uz * vy, cy = uz * vx - ux * vz, cz = ux * vy - uy * vx;
+    area += Math.sqrt(cx * cx + cy * cy + cz * cz) / 2;
+  }
+  const cell = Math.max(Math.sqrt(2 * area / target), span / 1400);
+  const map = new Map();
+  const sum = new F32(1 << 20), cnt = new U32(1 << 18);
+  const remap = new Uint32Array(nv);
+  for (let i = 0; i < nv; i++) {
+    const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
+    const key = (Math.floor((x - minx) / cell) * 1500 + Math.floor((y - miny) / cell)) * 1500 + Math.floor((z - minz) / cell);
+    let id = map.get(key);
+    if (id === undefined) { id = cnt.n; map.set(key, id); cnt.push(0); sum.push(0); sum.push(0); sum.push(0) }
+    remap[i] = id; cnt.a[id]++; sum.a[id * 3] += x; sum.a[id * 3 + 1] += y; sum.a[id * 3 + 2] += z;
+    if ((i & 0xfffff) === 0) post('Preparo la versione leggera…', '', i / nv * 0.5);
+  }
+  const np = cnt.n, outPos = new Float32Array(np * 3);
+  for (let i = 0; i < np; i++) { const c = cnt.a[i]; outPos[i * 3] = sum.a[i * 3] / c; outPos[i * 3 + 1] = sum.a[i * 3 + 1] / c; outPos[i * 3 + 2] = sum.a[i * 3 + 2] / c }
+  const out = new U32(Math.min(nt * 3, 1 << 22));
+  for (let t = 0; t < nt; t++) {
+    const a = remap[idx ? idx[t * 3] : t * 3], b = remap[idx ? idx[t * 3 + 1] : t * 3 + 1], c = remap[idx ? idx[t * 3 + 2] : t * 3 + 2];
+    if (a !== b && b !== c && a !== c) { out.push(a); out.push(b); out.push(c) }
+    if ((t & 0xfffff) === 0) post('Preparo la versione leggera…', '', 0.5 + t / nt * 0.5);
+  }
+  return {pos: outPos, idx: out.done()};
+}
+
+// --- volume (tetraedri dall'origine): esatto se la mesh è chiusa
+function volume(pos, idx) {
+  let v = 0; const nt = idx ? idx.length / 3 : pos.length / 9;
+  for (let t = 0; t < nt; t++) {
+    const a = (idx ? idx[t * 3] : t * 3) * 3, b = (idx ? idx[t * 3 + 1] : t * 3 + 1) * 3, c = (idx ? idx[t * 3 + 2] : t * 3 + 2) * 3;
+    v += pos[a] * (pos[b + 1] * pos[c + 2] - pos[b + 2] * pos[c + 1]) - pos[a + 1] * (pos[b] * pos[c + 2] - pos[b + 2] * pos[c]) + pos[a + 2] * (pos[b] * pos[c + 1] - pos[b + 1] * pos[c]);
+  }
+  return Math.abs(v / 6);
+}
+
+onmessage = async ev => {
+  const {cmd, file, ext, pos, idx, target, lightAbove} = ev.data;
+  try {
+    if (cmd === 'parse') {
+      const r = ext === '3mf' ? await parse3mf(file) : await parseStl(file);
+      post('Calcolo il volume…', '', 0.97);
+      r.vol = volume(r.pos, r.idx);
+      const nt = r.idx ? r.idx.length / 3 : r.pos.length / 9;
+      const tr = [r.pos.buffer].concat(r.idx ? [r.idx.buffer] : []);
+      if (nt > lightAbove) {   // file enorme: prepara subito anche la versione leggera (senza copie in memoria)
+        const l = lighten(r.pos, r.idx, target);
+        r.lpos = l.pos; r.lidx = l.idx; tr.push(l.pos.buffer, l.idx.buffer);
+      }
+      postMessage({type: 'mesh', ...r}, tr);
+    } else if (cmd === 'lighten') {
+      const r = lighten(pos, idx, target);
+      postMessage({type: 'light', ...r}, [r.pos.buffer, r.idx.buffer]);
+    }
+  } catch (e) { postMessage({type: 'error', message: e.message || String(e)}) }
+};
+`;
+const worker = new Worker(URL.createObjectURL(new Blob([WORKER], {type: 'text/javascript'})));
+
+/* ====================================================================== scena */
+const stage = $('#stage');
+const renderer = new THREE.WebGLRenderer({antialias: true, preserveDrawingBuffer: false});
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+renderer.localClippingEnabled = true;
+stage.prepend(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100000);
+const controls = new OrbitControls(camera, renderer.domElement);
+controls.enableDamping = true;
+controls.dampingFactor = 0.12;
+scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa0a8, 1.25));
+const key = new THREE.DirectionalLight(0xffffff, 1.7);
+scene.add(key); scene.add(key.target);
+const fill = new THREE.DirectionalLight(0xffffff, 0.55);
+scene.add(fill);
+
+const pivot = new THREE.Group();   // raddrizza (Z→Y) e centra il modello sul piatto
+scene.add(pivot);
+let grid = null;
+const clip = new THREE.Plane(new THREE.Vector3(0, -1, 0), 1e9);
+
+const COLORS = [['#b9bec6', 'Grigio'], ['#f2efe8', 'PLA bianco'], ['#e07b1c', 'Arancio'], ['#2f6fd0', 'Blu'], ['#3a9a5b', 'Verde'], ['#c23b3b', 'Rosso'], ['#2a2d31', 'Nero']];
+const state = {color: COLORS[0][0], wire: false, flat: false, grid: true, spin: false, origColors: false, light: false,
+  ext: '', name: '', units: 'auto', up: 'auto', unitMM: 1, full: null, lightGeo: null, hasOrig: false, vol: null, measure: false};
+const material = new THREE.MeshStandardMaterial({color: state.color, roughness: 0.62, metalness: 0.04, side: THREE.DoubleSide, clippingPlanes: [clip]});
+let model = null;           // Object3D attuale
+const originalMats = new Map();
+
+function themeStage() {
+  const css = getComputedStyle(document.documentElement);
+  renderer.setClearColor(css.getPropertyValue('--stage').trim() || '#e4e7ea');
+  if (grid) grid.material.color.set(css.getPropertyValue('--muted').trim());
+}
+matchMedia('(prefers-color-scheme: dark)').addEventListener('change', themeStage);
+new MutationObserver(themeStage).observe(document.documentElement, {attributes: true, attributeFilter: ['data-theme']});
+
+function resize() {
+  const w = stage.clientWidth, h = stage.clientHeight;
+  renderer.setSize(w, h, false);
+  camera.aspect = w / Math.max(h, 1);
+  camera.updateProjectionMatrix();
+}
+new ResizeObserver(resize).observe(stage);
+
+/* ====================================================================== caricamento */
+const busy = (t, s = '', p = null) => {
+  $('#busy').hidden = !t;
+  if (!t) return;
+  $('#busy-t').textContent = t; $('#busy-s').textContent = s;
+  $('#busy-bar').style.width = p == null ? '15%' : Math.round(p * 100) + '%';
+};
+const toast = (msg) => { $('#s-note').innerHTML = msg };
+
+const PHONE = matchMedia('(pointer: coarse)').matches;
+const LIGHT_ABOVE = () => PHONE ? 1.6e6 : 4e6;      // oltre questi triangoli si mostra la versione leggera
+const LIGHT_TARGET = () => PHONE ? 900000 : 1800000;
+const Z_UP = new Set(['stl', '3mf', 'ply', 'amf', 'off', 'obj']);
+const UNIT_AUTO = {glb: 'm', gltf: 'm', usdz: 'm', fbx: 'cm'};
+
+function workerJob(msg, transfer = []) {
+  return new Promise((ok, ko) => {
+    worker.onmessage = e => {
+      const d = e.data;
+      if (d.type === 'progress') busy(d.t, d.s, d.p);
+      else if (d.type === 'error') ko(new Error(d.message));
+      else ok(d);
+    };
+    worker.postMessage(msg, transfer);
+  });
+}
+
+async function openFile(file) {
+  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  state.ext = ext; state.name = file.name;
+  $('#fname').textContent = file.name + ' · ' + (file.size / 1e6).toFixed(1) + ' MB';
+  busy('Apro il file…', '', 0.02);
+  try {
+    let obj, info = {};
+    if (ext === '3mf' || ext === 'stl') {
+      const r = await workerJob({cmd: 'parse', file, ext, lightAbove: LIGHT_ABOVE(), target: LIGHT_TARGET()});
+      const g = new THREE.BufferGeometry();
+      g.setAttribute('position', new THREE.BufferAttribute(r.pos, 3));
+      if (r.idx) g.setIndex(new THREE.BufferAttribute(r.idx, 1));
+      info = {vol: r.vol, unitMM: r.unitMM, note: r.note || ''};
+      if (r.lpos) {
+        const lg = new THREE.BufferGeometry();
+        lg.setAttribute('position', new THREE.BufferAttribute(r.lpos, 3));
+        lg.setIndex(new THREE.BufferAttribute(r.lidx, 1));
+        info.lightGeo = lg;
+      }
+      obj = new THREE.Mesh(g, material);
+    } else {
+      busy('Apro il file…', ext.toUpperCase(), 0.3);
+      obj = await loadWithThree(file, ext);
+    }
+    await setModel(obj, info);
+  } catch (e) {
+    busy('');
+    toast(`<span class="warn">Non riesco ad aprire «${escapeHtml(file.name)}»: ${escapeHtml(e.message || String(e))}</span>`);
+  }
+}
+const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+async function loadWithThree(file, ext) {
+  const buf = () => file.arrayBuffer();
+  const text = () => file.text();
+  switch (ext) {
+    case 'obj': { const {OBJLoader} = await import('three/addons/loaders/OBJLoader.js'); return new OBJLoader().parse(await text()) }
+    case 'ply': { const {PLYLoader} = await import('three/addons/loaders/PLYLoader.js'); const g = new PLYLoader().parse(await buf()); if (g.index && g.attributes.color) { if (!g.attributes.normal) g.computeVertexNormals(); const m = material.clone(); m.vertexColors = true; if (m.color) m.color.set(0xffffff); return new THREE.Mesh(g, m) } /* scansioni con colori (scanner 3D) */ return g.index || g.attributes.normal ? new THREE.Mesh(g, material) : new THREE.Points(g, new THREE.PointsMaterial({size: 0.6, vertexColors: !!g.attributes.color})) }
+    case 'glb': case 'gltf': {
+      const {GLTFLoader} = await import('three/addons/loaders/GLTFLoader.js');
+      const data = ext === 'glb' ? await buf() : await text();
+      return await new Promise((ok, ko) => new GLTFLoader().parse(data, '', g => ok(g.scene), e => ko(new Error(ext === 'gltf' ? 'GLTF con file esterni (.bin, texture): usa il GLB, che è un file unico.' : (e.message || 'GLB non leggibile (forse compresso Draco)')))));
+    }
+    case 'fbx': { const {FBXLoader} = await import('three/addons/loaders/FBXLoader.js'); return new FBXLoader().parse(await buf(), '') }
+    case 'dae': { const {ColladaLoader} = await import('three/addons/loaders/ColladaLoader.js'); return new ColladaLoader().parse(await text(), '').scene }
+    case '3ds': { const {TDSLoader} = await import('three/addons/loaders/TDSLoader.js'); return new TDSLoader().parse(await buf(), '') }
+    case 'amf': { const {AMFLoader} = await import('three/addons/loaders/AMFLoader.js'); return new AMFLoader().parse(await buf()) }
+    case 'wrl': case 'vrml': { const {VRMLLoader} = await import('three/addons/loaders/VRMLLoader.js'); return new VRMLLoader().parse(await text(), '') }
+    case 'usdz': { const {USDZLoader} = await import('three/addons/loaders/USDZLoader.js'); return new USDZLoader().parse(await buf()) }
+    case 'off': return new THREE.Mesh(parseOff(await text()), material);
+    default: throw new Error('formato non riconosciuto (.' + ext + ')');
+  }
+}
+
+function parseOff(t) {
+  const tok = t.replace(/#.*$/gm, '').trim().split(/\s+/);
+  let p = 0;
+  if (/^C?N?OFF$/i.test(tok[0])) p = 1;
+  const nv = +tok[p++], nf = +tok[p++]; p++;
+  const pos = new Float32Array(nv * 3);
+  for (let i = 0; i < nv * 3; i++) pos[i] = +tok[p++];
+  const idx = [];
+  for (let f = 0; f < nf; f++) {
+    const k = +tok[p++]; const v = [];
+    for (let j = 0; j < k; j++) v.push(+tok[p++]);
+    for (let j = 1; j < k - 1; j++) idx.push(v[0], v[j], v[j + 1]);
+  }
+  const g = new THREE.BufferGeometry();
+  g.setAttribute('position', new THREE.BufferAttribute(pos, 3));
+  g.setIndex(idx);
+  return g;
+}
+
+/* ====================================================================== modello in scena */
+
+async function setModel(obj, info = {}) {
+  if (model) { pivot.remove(model); disposeTree(model) }
+  model = obj;
+  bvhReady = false;
+  originalMats.clear();
+  state.hasOrig = false;
+  let tris = 0, verts = 0;
+  model.traverse(o => {
+    if (o.isMesh) {
+      originalMats.set(o, o.material);
+      if (o.material && o.material !== material && (o.material.map || o.geometry.attributes.color || (Array.isArray(o.material) && o.material.length > 1))) state.hasOrig = true;
+      const g = o.geometry;
+      tris += g.index ? g.index.count / 3 : g.attributes.position.count / 3;
+      verts += g.attributes.position.count;
+    }
+  });
+  state.full = null; state.lightGeo = info.lightGeo || null;
+  if (state.lightGeo) busy('Preparo la vista…', '', 0.98);
+  const single = model.isMesh ? model : null;
+  if (single) state.full = single.geometry;
+  state.tris = tris;
+  state.vol = info.vol ?? null;
+  state.unitMMFile = info.unitMM || 0;
+  state.note = info.note || '';
+  $('#t-orig').hidden = !state.hasOrig;
+  state.origColors = state.hasOrig;
+  $('#t-orig').classList.toggle('on', state.origColors);
+  pivot.add(model);
+  applyMaterial();
+  // file enormi: versione leggera automatica sul telefono
+  const big = single && tris > LIGHT_ABOVE();
+  // le normali del modello completo si calcolano solo se si mostra (sui file enormi parte la vista leggera)
+  model.traverse(o => { if (o.isMesh && !(big && o === single) && !o.geometry.attributes.normal) o.geometry.computeVertexNormals() });
+  $('#t-light').disabled = !single;
+  state.light = false;
+  $('#t-light').classList.remove('on');
+  place(true);
+  if (big) await setLight(true);
+  busy('');
+  updateInfo();
+}
+
+function disposeTree(o) { o.traverse(c => { if (c.geometry && c.geometry !== state.full) c.geometry.dispose() }) }
+
+function unitScale() {
+  const u = state.units === 'auto' ? (state.unitMMFile ? null : (UNIT_AUTO[state.ext] || 'mm')) : state.units;
+  if (u === null) return state.unitMMFile;
+  return {mm: 1, cm: 10, m: 1000, in: 25.4}[u];
+}
+function isZup() { return state.up === 'auto' ? Z_UP.has(state.ext) : state.up === 'z' }
+
+// raddrizza, mette in scala (mm), centra e appoggia sul piatto, poi inquadra
+function place(frame) {
+  if (!model) return;
+  const s = unitScale();
+  pivot.rotation.set(isZup() ? -Math.PI / 2 : 0, 0, 0);
+  pivot.scale.setScalar(s);
+  pivot.position.set(0, 0, 0);
+  pivot.updateMatrixWorld(true);
+  const box = new THREE.Box3().setFromObject(model);
+  const c = box.getCenter(new THREE.Vector3());
+  pivot.position.set(-c.x, -box.min.y, -c.z);
+  pivot.updateMatrixWorld(true);
+  state.box = new THREE.Box3().setFromObject(model);
+  buildGrid();
+  if (frame) view('iso');
+  updateInfo();
+  setCut();
+}
+
+function buildGrid() {
+  if (grid) { scene.remove(grid); grid.geometry.dispose() }
+  const size = state.box.getSize(new THREE.Vector3());
+  const side = Math.max(256, Math.ceil(Math.max(size.x, size.z) * 1.4 / 50) * 50);
+  grid = new THREE.GridHelper(side, side / 10, 0x888888, 0x888888);
+  grid.material.transparent = true; grid.material.opacity = 0.35;
+  grid.visible = state.grid;
+  scene.add(grid);
+  $('#t-grid').textContent = side === 256 ? 'Piatto 256 mm' : `Griglia ${side} mm`;
+  themeStage();
+}
+
+function view(v) {
+  if (!state.box) return;
+  const size = state.box.getSize(new THREE.Vector3()), c = state.box.getCenter(new THREE.Vector3());
+  const r = size.length() / 2 || 10;
+  const d = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.05;
+  const dirs = {front: [0, 0.12, 1], back: [0, 0.12, -1], left: [-1, 0.12, 0], right: [1, 0.12, 0], top: [0, 1, 0.0001], iso: [0.75, 0.6, 1]};
+  const dv = new THREE.Vector3(...dirs[v]).normalize();
+  camera.position.copy(c).addScaledVector(dv, d);
+  camera.near = d / 200; camera.far = d * 20; camera.updateProjectionMatrix();
+  controls.target.copy(c);
+  controls.update();
+  key.position.copy(c).add(new THREE.Vector3(r * 2, r * 3, r * 2.5)); key.target.position.copy(c);
+  fill.position.copy(c).add(new THREE.Vector3(-r * 2, r, -r * 2));
+}
+
+function applyMaterial() {
+  if (!model) return;
+  material.color.set(state.color);
+  material.wireframe = state.wire;
+  material.flatShading = state.flat;
+  material.needsUpdate = true;
+  model.traverse(o => {
+    if (!o.isMesh) return;
+    if (state.origColors && originalMats.get(o)) {
+      o.material = originalMats.get(o);
+      for (const m of [].concat(o.material)) { m.side = THREE.DoubleSide; m.clippingPlanes = [clip]; m.wireframe = state.wire; m.needsUpdate = true }
+    } else o.material = material;
+  });
+}
+
+async function setLight(on) {
+  const mesh = model && model.isMesh ? model : null;
+  if (!mesh) return;
+  if (on && !state.lightGeo) {
+    const g = state.full;
+    const pos = g.attributes.position.array.slice();
+    const idx = g.index ? g.index.array.slice() : null;
+    busy('Preparo la versione leggera…', '', 0.05);
+    const r = await workerJob({cmd: 'lighten', pos, idx, target: LIGHT_TARGET()}, [pos.buffer].concat(idx ? [idx.buffer] : []));
+    const lg = new THREE.BufferGeometry();
+    lg.setAttribute('position', new THREE.BufferAttribute(r.pos, 3));
+    lg.setIndex(new THREE.BufferAttribute(r.idx, 1));
+    state.lightGeo = lg;
+    busy('');
+  }
+  state.light = on;
+  if (!on && !state.full.attributes.normal) { busy('Mostro il dettaglio pieno…', '', 0.5); await new Promise(r => setTimeout(r, 30)); state.full.computeVertexNormals(); busy('') }
+  mesh.geometry = on ? state.lightGeo : state.full;
+  if (!mesh.geometry.attributes.normal) mesh.geometry.computeVertexNormals();
+  $('#t-light').classList.toggle('on', on);
+  bvhReady = false;
+  updateInfo();
+}
+
+/* ====================================================================== info */
+const fmt = (v, d = 1) => v.toLocaleString('it-IT', {minimumFractionDigits: d, maximumFractionDigits: d});
+function updateInfo() {
+  if (!state.box) return;
+  const s = state.box.getSize(new THREE.Vector3());
+  $('#s-wd').textContent = `${fmt(s.x)} × ${fmt(s.z)} mm`;
+  $('#s-h').textContent = `${fmt(s.y)} mm`;
+  const shown = model && model.isMesh ? (model.geometry.index ? model.geometry.index.count / 3 : model.geometry.attributes.position.count / 3) : state.tris;
+  $('#s-tri').textContent = (state.tris >= 1e6 ? fmt(state.tris / 1e6, 2) + ' mln' : Math.round(state.tris).toLocaleString('it-IT')) +
+    (state.light ? ` (vedi ${fmt(shown / 1e6, 2)} mln)` : '');
+  const k = unitScale();
+  let vol = state.vol;
+  if (vol == null && model) vol = computeVolume(model);
+  if (vol != null) {
+    const cm3 = vol * k * k * k / 1000;
+    $('#s-vol').textContent = `${fmt(cm3)} cm³`;
+    $('#s-pla').textContent = `${fmt(cm3 * 1.24, 0)} g · circa ${fmt(estimate(cm3, s), 0)} g`;
+  } else { $('#s-vol').textContent = '–'; $('#s-pla').textContent = '–' }
+  const notes = [];
+  if (state.note) notes.push(state.note);
+  if (state.light) notes.push('Vista leggera attiva (solo per guardare: il file resta com\'è). Disattivala in «Aspetto» per il dettaglio pieno.');
+  notes.push('Volume e grammi sono esatti solo se la mesh è chiusa.');
+  toast(notes.join(' '));
+  $('#hud').textContent = `${fmt(s.x)} × ${fmt(s.z)} × ${fmt(s.y)} mm`;
+}
+// stima grossolana per una stampa FDM: 2 pareti da 0,42 mm + 15% di riempimento
+function estimate(cm3, size) {
+  const solid = cm3;
+  const area = 2 * (size.x * size.y + size.y * size.z + size.x * size.z) / 100; // cm², per eccesso
+  const shell = Math.min(solid, area * 0.084 * 0.6);
+  return (shell + (solid - shell) * 0.15) * 1.24;
+}
+function computeVolume(root) {
+  let v = 0;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3();
+  root.updateMatrixWorld(true);
+  const inv = new THREE.Matrix4().copy(pivot.matrixWorld).invert();
+  root.traverse(o => {
+    if (!o.isMesh) return;
+    const g = o.geometry, p = g.attributes.position, ix = g.index;
+    const n = ix ? ix.count : p.count;
+    if (n > 6e6) return;
+    const m = new THREE.Matrix4().multiplyMatrices(inv, o.matrixWorld);
+    for (let i = 0; i < n; i += 3) {
+      a.fromBufferAttribute(p, ix ? ix.getX(i) : i).applyMatrix4(m);
+      b.fromBufferAttribute(p, ix ? ix.getX(i + 1) : i + 1).applyMatrix4(m);
+      c.fromBufferAttribute(p, ix ? ix.getX(i + 2) : i + 2).applyMatrix4(m);
+      v += a.dot(b.cross(c));
+    }
+  });
+  return Math.abs(v / 6);
+}
+
+/* ====================================================================== sezione */
+function setCut() {
+  if (!state.box) return;
+  const f = +$('#cut').value / 1000;
+  const h = state.box.min.y + (state.box.max.y - state.box.min.y) * f;
+  clip.constant = f >= 1 ? 1e9 : h;
+}
+$('#cut').addEventListener('input', setCut);
+
+/* ====================================================================== misura */
+let bvhReady = false, bvhLib = null;
+const mGroup = new THREE.Group(); scene.add(mGroup);
+let mPts = [];
+async function ensureBVH() {
+  if (bvhReady || !model || !model.isMesh) return;
+  try {
+    if (!bvhLib) bvhLib = await import('./lib/three-mesh-bvh/build/index.module.js');
+    busy('Preparo la misura…', 'una volta sola per questo modello', 0.5);
+    await new Promise(r => setTimeout(r, 30));
+    model.geometry.boundsTree = new bvhLib.MeshBVH(model.geometry);
+    model.raycast = bvhLib.acceleratedRaycast;
+    bvhReady = true;
+  } catch { /* senza accelerazione funziona lo stesso, solo più lento */ }
+  busy('');
+}
+function markPoint(p) {
+  const r = state.box.getSize(new THREE.Vector3()).length() / 160;
+  const s = new THREE.Mesh(new THREE.SphereGeometry(r, 16, 12), new THREE.MeshBasicMaterial({color: 0xe07b1c, depthTest: false}));
+  s.renderOrder = 10; s.position.copy(p); mGroup.add(s);
+}
+function clearMeasure() {
+  mGroup.children.slice().forEach(c => { mGroup.remove(c); c.geometry.dispose() });
+  mPts = []; $('#measure-out').hidden = true; $('#t-clear').hidden = true;
+}
+let down = null;
+renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY] });
+renderer.domElement.addEventListener('pointerup', async e => {
+  if (state.paint || !state.measure || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6 || !model) return;
+  await ensureBVH();
+  const rc = renderer.domElement.getBoundingClientRect();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX - rc.left) / rc.width * 2 - 1, -(e.clientY - rc.top) / rc.height * 2 + 1), camera);
+  ray.firstHitOnly = true;
+  const hit = ray.intersectObject(model, true)[0];
+  if (!hit) return;
+  if (mPts.length === 2) clearMeasure();
+  mPts.push(hit.point.clone()); markPoint(hit.point);
+  if (mPts.length === 2) {
+    const g = new THREE.BufferGeometry().setFromPoints(mPts);
+    const line = new THREE.Line(g, new THREE.LineBasicMaterial({color: 0xe07b1c, depthTest: false}));
+    line.renderOrder = 10; mGroup.add(line);
+    const d = mPts[0].distanceTo(mPts[1]);
+    const dx = Math.abs(mPts[0].x - mPts[1].x), dy = Math.abs(mPts[0].y - mPts[1].y), dz = Math.abs(mPts[0].z - mPts[1].z);
+    $('#measure-out').innerHTML = `${fmt(d, 2)} mm<br><span style="font-weight:400;font-size:11px">X ${fmt(dx)} · Y ${fmt(dz)} · Z ${fmt(dy)}</span>`;
+    $('#measure-out').hidden = false; $('#t-clear').hidden = false;
+  }
+});
+
+/* ====================================================================== comandi */
+document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
+  document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
+  ['info', 'look', 'tools', 'fix'].forEach(p => { $('#p-' + p).hidden = p !== t.dataset.p });
+});
+$('#colors').innerHTML = COLORS.map(([c, n]) => `<button class="swatch${c === state.color ? ' on' : ''}" style="background:${c}" data-c="${c}" title="${n}" aria-label="${n}"></button>`).join('');
+$('#colors').onclick = e => {
+  const c = e.target.dataset.c; if (!c) return;
+  state.color = c; state.origColors = false; $('#t-orig').classList.remove('on');
+  document.querySelectorAll('.swatch').forEach(s => s.classList.toggle('on', s.dataset.c === c));
+  applyMaterial();
+};
+const toggle = (id, keyName, after) => $(id).onclick = () => { state[keyName] = !state[keyName]; $(id).classList.toggle('on', state[keyName]); after && after() };
+toggle('#t-wire', 'wire', applyMaterial);
+toggle('#t-flat', 'flat', applyMaterial);
+toggle('#t-orig', 'origColors', applyMaterial);
+toggle('#t-grid', 'grid', () => { if (grid) grid.visible = state.grid });
+toggle('#t-spin', 'spin', () => { controls.autoRotate = state.spin; controls.autoRotateSpeed = 1.6 });
+$('#t-light').onclick = () => setLight(!state.light).catch(e => { busy(''); toast(e.message) });
+$('#t-measure').onclick = () => {
+  state.measure = !state.measure; $('#t-measure').classList.toggle('on', state.measure);
+  $('#measure-hint').textContent = state.measure ? 'Tocca due punti sul modello (un dito che trascina gira la vista, un tocco secco segna il punto).' : 'Attiva «Misura», poi tocca due punti sul modello: la distanza compare in alto a destra, in mm.';
+  if (!state.measure) clearMeasure();
+};
+$('#t-clear').onclick = clearMeasure;
+$('#units').onchange = e => { state.units = e.target.value; clearMeasure(); place(true) };
+$('#up').onchange = e => { state.up = e.target.value; clearMeasure(); place(true) };
+document.querySelectorAll('#views button').forEach(b => b.onclick = () => view(b.dataset.v));
+$('#file').onchange = e => { const f = e.target.files[0]; if (f) { clearMeasure(); openFile(f) } e.target.value = '' };
+// trascina e lascia (computer)
+let dragDepth = 0;
+addEventListener('dragenter', e => { e.preventDefault(); dragDepth++; $('#drop').hidden = false });
+addEventListener('dragleave', () => { if (--dragDepth <= 0) { dragDepth = 0; $('#drop').hidden = true } });
+addEventListener('dragover', e => e.preventDefault());
+addEventListener('drop', e => { e.preventDefault(); dragDepth = 0; $('#drop').hidden = true; const f = e.dataTransfer.files[0]; if (f) { clearMeasure(); openFile(f) } });
+
+/* ====================================================================== esempio iniziale (vasetto a spirale, 60 mm) */
+function sample() {
+  const pts = [];
+  for (let i = 0; i <= 40; i++) {
+    const t = i / 40;
+    pts.push(new THREE.Vector2(18 + 8 * Math.sin(t * Math.PI * 1.15) - 6 * t, t * 60));
+  }
+  pts.push(new THREE.Vector2(0, 60));
+  pts.unshift(new THREE.Vector2(0, 0));
+  const g = new THREE.LatheGeometry(pts, 96);
+  const p = g.attributes.position;
+  for (let i = 0; i < p.count; i++) {        // costolature a spirale
+    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
+    const r = Math.hypot(x, z); if (r < 1) continue;
+    const a = Math.atan2(z, x) + y / 14;
+    const k = 1 + 0.035 * Math.sin(a * 12);
+    p.setX(i, x * k); p.setZ(i, z * k);
+  }
+  g.computeVertexNormals();
+  state.ext = 'esempio'; state.up = 'auto';
+  return new THREE.Mesh(g, material);
+}
+/* ====================================================================== Foto3D: modello di un lavoro + ritocco */
+const JOB = new URLSearchParams(location.search).get('job');
+let jobInfo = null;
+
+async function fetchFile(url, name) {
+  const r = await fetch(url, {cache: 'no-store'});
+  if (!r.ok) { let m = r.statusText; try { m = (await r.json()).detail || m } catch {} throw new Error(m) }
+  const total = +r.headers.get('content-length') || 0;
+  const reader = r.body.getReader(); const parts = []; let got = 0;
+  for (;;) {
+    const {value, done} = await reader.read();
+    if (done) break;
+    parts.push(value); got += value.length;
+    busy('Scarico il modello dal Mac…', (got / 1e6).toFixed(1) + ' MB', total ? got / total * 0.9 : null);
+  }
+  return new File(parts, name);
+}
+
+async function loadJob(keepView = false) {
+  busy('Preparo il modello sul Mac…', 'la prima volta ci vuole qualche secondo', 0.05);
+  jobInfo = await (await fetch('/api/jobs/' + JOB, {cache: 'no-store'})).json();
+  const cam = keepView ? {p: camera.position.clone(), t: controls.target.clone()} : null;
+  const file = await fetchFile(`/api/jobs/${JOB}/files/originale_leggero.3mf`, (jobInfo.name || 'modello') + '.3mf');
+  await openFile(file);
+  $('#fname').textContent = (jobInfo.name || 'Modello') + ' · versione leggera';
+  $('#tab-fix').hidden = false;
+  $('#f-undo').hidden = !(jobInfo.edit_history || []).length;
+  if (cam) { camera.position.copy(cam.p); controls.target.copy(cam.t); controls.update() }
+}
+
+// pennello: punti nel sistema del file (mm, Z in su), sfere trasparenti per vederli
+state.paint = false;
+let paintPts = [], painting = false;
+const paintMat = new THREE.MeshBasicMaterial({color: 0xe07b1c, transparent: true, opacity: 0.35, depthWrite: false});
+const MAXP = 20000;
+const paintMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(1, 14, 10), paintMat, MAXP);
+paintMesh.count = 0; paintMesh.frustumCulled = false; scene.add(paintMesh);
+const radius = () => +$('#f-rad').value;
+function redrawPaint() {
+  const m = new THREE.Matrix4(), v = new THREE.Vector3(), r = radius() * unitScale();
+  paintMesh.count = Math.min(paintPts.length, MAXP);
+  for (let i = 0; i < paintMesh.count; i++) {
+    v.set(...paintPts[i]); model.localToWorld(v);
+    m.makeScale(r, r, r).setPosition(v); paintMesh.setMatrixAt(i, m);
+  }
+  paintMesh.instanceMatrix.needsUpdate = true;
+  $('#f-count').textContent = paintPts.length ? `${paintPts.length} tocchi` : '';
+}
+async function paintAt(e) {
+  if (!model) return;
+  const rc = renderer.domElement.getBoundingClientRect();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX - rc.left) / rc.width * 2 - 1, -(e.clientY - rc.top) / rc.height * 2 + 1), camera);
+  ray.firstHitOnly = true;
+  const hit = ray.intersectObject(model, true)[0];
+  if (!hit) return;
+  const p = model.worldToLocal(hit.point.clone());
+  const last = paintPts[paintPts.length - 1];
+  if (last && Math.hypot(p.x - last[0], p.y - last[1], p.z - last[2]) < radius() / 3) return;
+  paintPts.push([p.x, p.y, p.z]); redrawPaint();
+}
+renderer.domElement.addEventListener('pointerdown', async e => {
+  if (!state.paint) return;
+  painting = true; renderer.domElement.setPointerCapture(e.pointerId);
+  await ensureBVH(); paintAt(e);
+});
+renderer.domElement.addEventListener('pointermove', e => { if (state.paint && painting && bvhReady) paintAt(e) });
+addEventListener('pointerup', () => { painting = false });
+$('#f-paint').onclick = async () => {
+  state.paint = !state.paint;
+  $('#f-paint').classList.toggle('on', state.paint);
+  $('#f-paint').textContent = state.paint ? '✎ Dipingi (attivo: tocca il modello)' : '✎ Dipingi';
+  controls.enabled = !state.paint;   // mentre dipingi la vista sta ferma
+  if (state.paint) { state.measure = false; $('#t-measure').classList.remove('on'); await ensureBVH() }
+};
+$('#f-clear').onclick = () => { paintPts = []; redrawPaint() };
+$('#f-rad').oninput = () => { $('#f-radv').textContent = $('#f-rad').value; redrawPaint() };
+
+async function waitJob() {
+  for (;;) {
+    await new Promise(r => setTimeout(r, 1500));
+    const j = await (await fetch('/api/jobs/' + JOB, {cache: 'no-store'})).json();
+    if (j.status === 'done') return j;
+    if (j.status === 'error') throw new Error(j.error || 'Ritocco non riuscito');
+    busy(j.step || 'Ritocco in corso…', '', null);
+  }
+}
+document.querySelectorAll('#p-fix [data-mode]').forEach(b => b.onclick = async () => {
+  if (!paintPts.length) { $('#f-msg').textContent = 'Prima dipingi la zona: attiva «Dipingi» e passa il dito sul modello.'; return }
+  const fd = new FormData();
+  fd.append('points', JSON.stringify(paintPts.map(p => p.map(v => +v.toFixed(3)))));
+  fd.append('radius', radius()); fd.append('mode', b.dataset.mode);
+  try {
+    busy('Ritocco in corso sul Mac…', '', 0.1);
+    const r = await fetch(`/api/jobs/${JOB}/ritocco`, {method: 'POST', body: fd});
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    await waitJob();
+    paintPts = []; redrawPaint();
+    await loadJob(true);
+    $('#f-msg').textContent = 'Fatto ✓ Se non va bene: «Annulla l\'ultimo ritocco». Per stampare, ripreparalo dalla pagina del modello.';
+  } catch (err) { busy(''); $('#f-msg').textContent = err.message }
+});
+$('#f-undo').onclick = async () => {
+  try {
+    busy('Annullo il ritocco…', '', 0.1);
+    const r = await fetch(`/api/jobs/${JOB}/ritocco/annulla`, {method: 'POST'});
+    if (!r.ok) throw new Error((await r.json()).detail || r.statusText);
+    await waitJob(); await loadJob(true);
+    $('#f-msg').textContent = 'Ritocco annullato ✓';
+  } catch (err) { busy(''); $('#f-msg').textContent = err.message }
+};
+
+/* ====================================================================== app Android: file da «Apri con» / «Condividi» */
+async function openShared() {
+  try {
+    const q = new URLSearchParams(location.search);
+    busy('Apro il file…', '', 0.05);
+    const r = await fetch('/condiviso/file');
+    if (!r.ok) throw new Error('file non leggibile');
+    const file = new File([await r.blob()], q.get('nome') || 'modello.stl');
+    await openFile(file);
+    return true;
+  } catch (e) { busy(''); toast(`<span class="warn">Non riesco ad aprire il file condiviso: ${escapeHtml(e.message)}</span>`); return false }
+}
+
+if (new URLSearchParams(location.search).get('condiviso')) openShared().then(ok => { if (!ok) setModel(sample(), {}) });
+else if (JOB) loadJob().catch(e => { busy(''); setModel(sample(), {}); toast(`<span class="warn">${escapeHtml(e.message)}</span>`) });
+else setModel(sample(), {note: 'Esempio: apri un tuo file con «Apri file».'});
+
+function loop() {
+  controls.update();
+  renderer.render(scene, camera);
+  requestAnimationFrame(loop);
+}
+resize(); themeStage(); loop();
+</script>
+</body>
+</html>

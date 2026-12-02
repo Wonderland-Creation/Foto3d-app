@@ -1,0 +1,3062 @@
+package it.nik.foto3d
+
+import android.app.Application
+import android.content.ContentValues
+import android.content.Intent
+import android.graphics.Bitmap
+import android.net.Uri
+import android.provider.MediaStore
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateListOf
+import androidx.compose.runtime.mutableStateMapOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
+import kotlinx.coroutines.flow.distinctUntilChanged
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.core.content.FileProvider
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import it.nik.foto3d.data.Job
+import it.nik.foto3d.data.JobStore
+import it.nik.foto3d.data.MacClient
+import it.nik.foto3d.data.Params
+import it.nik.foto3d.data.Stats
+import it.nik.foto3d.engine.ImageEngine
+import it.nik.foto3d.engine.Catalog
+import it.nik.foto3d.engine.DepthEngine
+import it.nik.foto3d.engine.Domain
+import it.nik.foto3d.engine.GuideRunner
+import it.nik.foto3d.engine.HandParts
+import it.nik.foto3d.engine.HeadFit
+import it.nik.foto3d.engine.Landmarks
+import it.nik.foto3d.engine.Likeness
+import it.nik.foto3d.engine.ShapeGuide
+import it.nik.foto3d.engine.LibMatch
+import it.nik.foto3d.engine.Library
+import it.nik.foto3d.engine.Parts
+import it.nik.foto3d.engine.PhotoColor
+import it.nik.foto3d.engine.Preprocess
+import it.nik.foto3d.engine.PromptTranslator
+import it.nik.foto3d.mesh.Light
+import it.nik.foto3d.mesh.Textured
+import it.nik.foto3d.engine.Segmenter
+import it.nik.foto3d.engine.Stop
+import it.nik.foto3d.engine.TripoEngine
+import it.nik.foto3d.engine.TripoSgEngine
+import it.nik.foto3d.engine.TripoSgEngine.Tier as SgTier
+import it.nik.foto3d.engine.WebModels
+import it.nik.foto3d.mesh.Mesh
+import it.nik.foto3d.mesh.MeshIO
+import it.nik.foto3d.mesh.PrintParams
+import it.nik.foto3d.mesh.Printable
+import it.nik.foto3d.mesh.Up
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import org.json.JSONArray
+import org.json.JSONObject
+import java.io.File
+import java.text.SimpleDateFormat
+import java.util.Date
+import java.util.Locale
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.roundToInt
+
+sealed interface Screen {
+    data object Home : Screen
+    data object History : Screen
+    data object Settings : Screen
+    data class Detail(val id: String) : Screen
+    data object Viewer : Screen
+    data object Images : Screen
+    data class Compose(val baseId: String) : Screen
+    data object Library : Screen
+    /** Banco 2D: disegno tecnico, estrusione in 3D, G-code */
+    data object Drawing : Screen
+}
+
+/** Cosa mostrare nel visore 3D: un file dell'app (lavoro) o un file arrivato da un'altra app. */
+data class ViewerSource(val file: java.io.File? = null, val uri: Uri? = null, val name: String, val token: Long = System.nanoTime())
+
+data class EngineOption(val key: String, val label: String, val note: String, val enabled: Boolean)
+
+class AppViewModel(app: Application) : AndroidViewModel(app) {
+    private val ctx get() = getApplication<Application>()
+    private val prefs = app.getSharedPreferences("foto3d", 0)
+    val store = JobStore(app)
+    val engine = TripoEngine.get(app)
+
+    var screen by mutableStateOf<Screen>(Screen.Home)
+
+    // ------------------------------------------------------------------ generatore di immagini (offline)
+    val images = ImageEngine.get(app)
+    var imagesReady by mutableStateOf(images.ready)
+    var imageModelDl by mutableStateOf<Float?>(null)
+    var imageModelMsg by mutableStateOf("")
+    var genPrompt by mutableStateOf(prefs.getString("prompt", "") ?: "")
+    /** Stile del generatore: "foto" (realistica), "3d" (statuina intera su fondo bianco), "libero" (solo il tuo testo).
+     *  Prima c'era solo la casella «Per il 3D», accesa di base: ogni immagine diventava una statuina su fondo bianco. */
+    var genStyle by mutableStateOf(prefs.getString("stile", null) ?: if (prefs.getBoolean("for3d", false)) "3d" else "foto")
+    var genBusy by mutableStateOf<Float?>(null)
+    var genStep by mutableStateOf("")
+    var genLast by mutableStateOf<File?>(null)
+    val gallery = mutableStateListOf<File>()
+    private val galleryDir = File(app.filesDir, "immagini").apply { mkdirs() }
+    val imageModelOnline: Boolean get() = BuildConfig.IMAGE_MODEL_URL.isNotBlank()
+    var imagesHqReady by mutableStateOf(images.hqReady)
+    var useHq by mutableStateOf(prefs.getBoolean("hq", true))
+        private set
+    fun updateHq(on: Boolean) { useHq = on; prefs.edit().putBoolean("hq", on).apply() }
+    var variants by mutableStateOf(prefs.getInt("variants", 1))
+        private set
+    fun updateVariants(n: Int) { variants = n; prefs.edit().putInt("variants", n).apply() }
+    /** Generatore qualità (LCM, 4–8 passi): più lento, immagini più coerenti. */
+    var imagesLcmReady by mutableStateOf(images.lcmReady)
+    var useQuality by mutableStateOf(prefs.getBoolean("quality", true))
+        private set
+    fun updateQuality(on: Boolean) { useQuality = on; prefs.edit().putBoolean("quality", on).apply() }
+    var lcmSteps by mutableStateOf(prefs.getInt("lcmSteps", 4))
+        private set
+    fun updateLcmSteps(n: Int) { lcmSteps = n; prefs.edit().putInt("lcmSteps", n).apply() }
+    val lcmStepOptions: List<Int> get() = if (imagesLcmReady) images.lcmSteps.ifEmpty { listOf(4) } else listOf(4)
+    /** Testo effettivamente mandato al generatore (dopo la traduzione), per mostrarlo sotto il campo. */
+    var genEnglish by mutableStateOf("")
+    /** Ultime varianti generate insieme (si sceglie la migliore). */
+    val genBatch = mutableStateListOf<File>()
+
+    /** Decoder di qualità: file a parte nella stessa pagina Releases (circa 200 MB). */
+    fun downloadImageHq() {
+        if (imageModelDl != null) return
+        imageModelDl = 0f; imageModelMsg = "Collegamento a internet…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val c = MacClient(BuildConfig.IMAGE_MODEL_URL)
+                images.dir.mkdirs()
+                val hj = File(images.dir, "hq.download.json")
+                c.download("/hq.json", hj)
+                val meta = JSONObject(hj.readText())
+                val f = meta.optString("file", "vae_decoder_hq.onnx")
+                withContext(Dispatchers.Main) { imageModelMsg = "Scarico il decoder di qualità (${meta.optLong("size") / 1_000_000} MB)…" }
+                c.download("/$f", File(images.dir, f)) { p -> viewModelScope.launch(Dispatchers.Main) { imageModelDl = p } }
+                hj.renameTo(File(images.dir, "hq.json"))
+                withContext(Dispatchers.Main) {
+                    imagesHqReady = images.hqReady; imageModelDl = null; imageModelMsg = "Decoder di qualità installato ✓"
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    imageModelDl = null
+                    imageModelMsg = "Decoder di qualità non disponibile (${e.message}). Se il progetto è appena stato aggiornato, " +
+                        "aspetta che GitHub finisca di prepararlo e riprova."
+                }
+            }
+        }
+    }
+
+    /** Generatore qualità: file a parte nella stessa pagina Releases (circa 1 GB). */
+    fun downloadImageLcm() {
+        if (imageModelDl != null) return
+        imageModelDl = 0f; imageModelMsg = "Collegamento a internet…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val c = MacClient(BuildConfig.IMAGE_MODEL_URL)
+                images.dir.mkdirs()
+                val mf = File(images.dir, "lcm.download.json")
+                c.download("/lcm.json", mf)
+                val meta = JSONObject(mf.readText())
+                val sizes = meta.getJSONObject("files")
+                val files = sizes.keys().asSequence().toList()
+                for ((i, f) in files.withIndex()) {
+                    val dest = File(images.dir, f)
+                    if (dest.exists() && dest.length() == sizes.optLong(f)) continue  // già scaricato (download ripreso)
+                    withContext(Dispatchers.Main) { imageModelMsg = "Scarico $f (${sizes.optLong(f) / 1_000_000} MB)…" }
+                    c.download("/$f", dest) { p -> viewModelScope.launch(Dispatchers.Main) { imageModelDl = (i + p) / files.size } }
+                }
+                mf.renameTo(File(images.dir, "lcm.json"))
+                images.reset()
+                withContext(Dispatchers.Main) {
+                    imagesLcmReady = images.lcmReady; imageModelDl = null
+                    imageModelMsg = "Generatore qualità installato ✓ (licenza del modello: ${meta.optString("license", "?")})"
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    imageModelDl = null
+                    imageModelMsg = "Generatore qualità non disponibile (${e.message}). Se il progetto è appena stato aggiornato, " +
+                        "aspetta che GitHub finisca di prepararlo (può volerci più di un'ora) e riprova."
+                }
+            }
+        }
+    }
+
+    fun refreshGallery() {
+        gallery.clear()
+        gallery.addAll(galleryDir.listFiles { f -> f.extension == "png" }.orEmpty().sortedByDescending { it.lastModified() }.take(30))
+    }
+
+    fun downloadImageModel(fromMac: Boolean = false) {
+        if (imageModelDl != null) return
+        imageModelDl = 0f; imageModelMsg = if (fromMac) "Collegamento al Mac…" else "Collegamento a internet…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // dal Mac (prepara_telefono.sh) oppure da internet (pagina Releases di GitHub): stessi file
+                val c = if (fromMac) MacClient(macUrl) else MacClient(BuildConfig.IMAGE_MODEL_URL)
+                val pre = if (fromMac) "/mobile/immagini" else ""
+                images.dir.mkdirs()
+                val mf = File(images.dir, "meta.download.json")
+                c.download("$pre/meta.json", mf)
+                val meta = JSONObject(mf.readText())
+                val files = meta.getJSONObject("files").keys().asSequence().toList()
+                for ((i, f) in files.withIndex()) {
+                    val mb = meta.getJSONObject("files").optLong(f) / 1_000_000
+                    withContext(Dispatchers.Main) { imageModelMsg = "Scarico $f ($mb MB)…" }
+                    c.download("$pre/$f", File(images.dir, f)) { p ->
+                        viewModelScope.launch(Dispatchers.Main) { imageModelDl = (i + p) / files.size }
+                    }
+                }
+                mf.renameTo(File(images.dir, "meta.json"))
+                images.reset()
+                val check = runCatching { images.selfTest() }.getOrElse { it.message }
+                withContext(Dispatchers.Main) {
+                    imagesReady = images.ready; imagesHqReady = images.hqReady; imagesLcmReady = images.lcmReady; imageModelDl = null
+                    imageModelMsg = if (check == null) "Generatore installato ✓" else "Installato, ma attenzione: $check"
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { imageModelMsg = "Download fallito: ${e.message}"; imageModelDl = null }
+            }
+        }
+    }
+
+    fun generateImage(seed: Long = System.currentTimeMillis()) {
+        val text = genPrompt.trim()
+        if (text.isEmpty() || genBusy != null) return
+        prefs.edit().putString("prompt", text).putString("stile", genStyle).apply()
+        genBusy = 0f; genStep = "Preparo…"; genStart = System.currentTimeMillis()
+        val count = variants.coerceIn(1, 4)
+        val hq = useHq && images.hqReady
+        val quality = useQuality && images.lcmReady
+        val steps = lcmSteps
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val t0 = System.currentTimeMillis()
+                // il generatore capisce l'inglese: si traduce sul telefono (la prima volta scarica ~30 MB)
+                withContext(Dispatchers.Main) { genStep = "Traduco il testo…" }
+                val tr = withContext(Dispatchers.IO) { PromptTranslator.toEnglish(text) }
+                withContext(Dispatchers.Main) {
+                    genEnglish = when (tr.how) {
+                        "inglese" -> ""
+                        // senza traduzione vera le parole italiane restano tali e il generatore le ignora: va detto
+                        "dizionario" -> "Traduzione non disponibile (serve internet una volta per scaricarla): ho usato il dizionario di base, " +
+                            "le parole non tradotte vengono ignorate. Testo usato: ${tr.text}"
+                        else -> "In inglese: ${tr.text}"
+                    }
+                }
+                val prompt = when (genStyle) {
+                    "3d" -> ImageEngine.for3d(tr.text)
+                    "libero" -> tr.text
+                    else -> ImageEngine.forPhoto(tr.text)
+                }
+                val made = ArrayList<File>()
+                for (k in 0 until count) {
+                    val onProgress: (Float, String) -> Unit = { p, s ->
+                        viewModelScope.launch(Dispatchers.Main) {
+                            genBusy = (k + p) / count; genStep = if (count > 1) "Variante ${k + 1} di $count · $s" else s
+                        }
+                    }
+                    if (quality) awaitMemory(File(images.dir, "unet_lcm.onnx").length() / 1_000_000, "") { msg ->
+                        viewModelScope.launch(Dispatchers.Main) { genStep = msg }
+                    }
+                    val bmp = if (quality) images.generateLcm(prompt, seed + k * 7919L, steps, hq, onProgress)
+                        else images.generate(prompt, seed + k * 7919L, hq, onProgress)
+                    val f = File(galleryDir, "img_${System.currentTimeMillis()}.png")
+                    f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    File(f.path.removeSuffix(".png") + ".txt").writeText(text)
+                    made.add(f)
+                }
+                val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
+                withContext(Dispatchers.Main) {
+                    genLast = made.first(); genBatch.clear(); if (made.size > 1) genBatch.addAll(made)
+                    genBusy = null
+                    genStep = (if (made.size > 1) "${made.size} varianti in ${fmtTime(secs)}: tocca la migliore" else "Fatta in ${fmtTime(secs)}") +
+                        (if (quality) " · motore qualità, $steps passi" else "") + (if (hq) " · decoder di qualità" else "")
+                    refreshGallery()
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    genBusy = null
+                    genStep = if (e is OutOfMemoryError) "Memoria insufficiente: chiudi altre app e riprova" else "Errore: ${e.message}"
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ scontorno di una foto (leva sfondo / rileva soggetti)
+    var cutSource by mutableStateOf<android.graphics.Bitmap?>(null)
+    val cutSubjects = mutableStateListOf<Segmenter.Subject>()
+    var cutChoice by mutableStateOf(-1)      // -1 = tutti i soggetti
+    var cutBg by mutableStateOf("bianco")   // bianco | trasparente | grigio
+    var cutBusy by mutableStateOf(false)
+    var cutMsg by mutableStateOf("")
+    private var cutAll: android.graphics.Bitmap? = null
+
+    fun cutoutPick(uri: Uri) {
+        cutBusy = true; cutMsg = "Cerco il soggetto…"; cutSubjects.clear(); cutChoice = -1
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val photo = Segmenter.decode(ctx, uri, 2048)
+                val res = Segmenter.subjects(photo)
+                withContext(Dispatchers.Main) {
+                    cutSource = photo; cutAll = res.all; cutSubjects.addAll(res.subjects)
+                    cutMsg = when (res.subjects.size) {
+                        0 -> "Nessun soggetto riconosciuto: prova una foto con l'oggetto più grande e uno sfondo più semplice."
+                        1 -> "Soggetto trovato."
+                        else -> "Trovati ${res.subjects.size} soggetti: tienili tutti o scegline uno."
+                    }
+                    cutBusy = false
+                    if (res.subjects.isNotEmpty()) saveCutout()
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) { cutBusy = false; cutMsg = "Scontorno non riuscito: ${e.message}" }
+            }
+        }
+    }
+
+    /** Crea l'immagine scontornata (soggetto scelto, sfondo scelto) e la mette tra le immagini. */
+    fun saveCutout() {
+        val src = (if (cutChoice in cutSubjects.indices) cutSubjects[cutChoice].bitmap else cutAll) ?: return
+        val bg = cutBg
+        viewModelScope.launch(Dispatchers.Default) {
+          try {
+            val out = Segmenter.compose(src, bg)
+            val f = File(galleryDir, "cut_${System.currentTimeMillis()}.png")
+            f.outputStream().use { out.compress(Bitmap.CompressFormat.PNG, 100, it) }
+            File(f.path.removeSuffix(".png") + ".txt").writeText("Foto scontornata" +
+                (if (cutChoice >= 0) " · soggetto ${cutChoice + 1}" else "") + " · sfondo $bg")
+            withContext(Dispatchers.Main) {
+                // una sola versione per scontorno: la precedente (non salvata altrove) si sostituisce
+                genLast?.takeIf { it.name.startsWith("cut_") }?.let { deleteImage(it) }
+                genLast = f; genBatch.clear(); refreshGallery()
+            }
+          } catch (e: Throwable) {
+            withContext(Dispatchers.Main) { cutMsg = "Scontorno non riuscito: ${e.message}" }
+          }
+        }
+    }
+
+    /** Usa l'immagine come foto per il 3D. */
+    fun imageTo3d(f: File) {
+        // PNG trasparente: per il 3D serve un fondo pieno (il nero del JPEG confonderebbe lo scontorno)
+        val use = runCatching {
+            val b = android.graphics.BitmapFactory.decodeFile(f.path)
+            if (b != null && b.hasAlpha()) {
+                val flat = Segmenter.compose(b, "bianco")
+                File(ctx.cacheDir, "per3d_${f.nameWithoutExtension}.png").also { o ->
+                    o.outputStream().use { flat.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                }
+            } else f
+        }.getOrDefault(f)
+        pickPhotos(listOf(Uri.fromFile(use)))
+        screen = Screen.Home
+    }
+
+    fun deleteImage(f: File) {
+        f.delete(); File(f.path.removeSuffix(".png") + ".txt").delete()
+        if (genLast == f) genLast = null
+        refreshGallery()
+    }
+
+    fun saveImageToGallery(f: File) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val ok = runCatching {
+                val cv = ContentValues().apply {
+                    put(MediaStore.Images.Media.DISPLAY_NAME, f.name)
+                    put(MediaStore.Images.Media.MIME_TYPE, "image/png")
+                    put(MediaStore.Images.Media.RELATIVE_PATH, "Pictures/Foto3D")
+                }
+                val uri = ctx.contentResolver.insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, cv)!!
+                ctx.contentResolver.openOutputStream(uri)!!.use { out -> f.inputStream().use { it.copyTo(out) } }
+            }.isSuccess
+            withContext(Dispatchers.Main) { toast = if (ok) "Salvata in Immagini/Foto3D" else "Salvataggio non riuscito" }
+        }
+    }
+
+    // visore 3D (pagina web con le librerie dentro l'app: funziona offline)
+    var viewerSource by mutableStateOf<ViewerSource?>(null)
+
+    fun openViewer(id: String) {
+        val f = listOf("modello.3mf", "modello.stl").map { store.file(id, it) }.firstOrNull { it.exists() } ?: return
+        viewerSource = ViewerSource(file = f, name = "${jobs[id]?.let { safeName(it) } ?: "modello"}.${f.extension}")
+        screen = Screen.Viewer
+    }
+
+    /** Un file dell'app (per esempio il pezzo estruso dal Banco 2D) nel visore. */
+    fun openViewerFile(f: File, name: String) {
+        viewerSource = ViewerSource(file = f, name = name)
+        screen = Screen.Viewer
+    }
+
+    fun openViewer(uri: Uri, name: String) {
+        viewerSource = ViewerSource(uri = uri, name = name)
+        screen = Screen.Viewer
+    }
+
+    // foto scelte
+    val picked = mutableStateListOf<File>()
+    val thumbs = mutableStateListOf<ImageBitmap>()
+    var mainPhoto by mutableStateOf(0)
+
+    // lavori
+    val jobs = mutableStateMapOf<String, Job>()
+    val progress = mutableStateMapOf<String, Float>()
+    private data class Notice(val busy: Boolean, val text: String, val pct: Int, val since: Long, val stoppable: Boolean = false)
+    private var genStart = 0L
+    /** Fasi del calcolo in corso, per lavoro; si azzera quando il lavoro finisce. */
+    val phases = mutableStateMapOf<String, List<Phase>>()
+    private val polling: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
+    /** Calcolo vivo di ogni lavoro (per poterlo fermare). */
+    private val workers = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    /** Lavori di cui è stato chiesto l'arresto: finché il calcolo non è uscito, i suoi aggiornamenti si ignorano. */
+    private val stopping: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+    /** Lavori da eliminare appena il calcolo è uscito («Ferma ed elimina»). */
+    private val deleteAfterStop: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
+
+    // Mac
+    var macUrl by mutableStateOf(prefs.getString("macUrl", "") ?: "")
+        private set
+    var macEngines by mutableStateOf<List<MacClient.Engine>?>(null)
+    var macMessage by mutableStateOf("Non verificato")
+
+    // impostazioni motore telefono
+    var resolution by mutableStateOf(prefs.getInt("res", 160))
+        private set
+    var phoneReady by mutableStateOf(engine.ready)
+    var modelDl by mutableStateOf<Float?>(null)
+    var modelMsg by mutableStateOf("")
+
+    var toast by mutableStateOf<String?>(null)
+    var meshVersion by mutableStateOf(0)
+
+    /** Errore che ha chiuso l'app l'ultima volta (testo completo), da mostrare e condividere. */
+    var lastCrash by mutableStateOf(runCatching { File(app.filesDir, "crash.txt").takeIf { it.exists() }?.readText() }.getOrNull())
+    fun clearCrash() { File(ctx.filesDir, "crash.txt").delete(); lastCrash = null }
+
+    init {
+        MeshIO.profile = prefs.getString("printProfile", "standard") ?: "standard"
+        val why = lastExitReason()
+        for (j in store.all()) {
+            jobs[j.id] = if (j.isRunning && j.isPhone)
+                j.copy(status = "error", error = "Interrotto: l'app è stata chiusa durante la generazione" +
+                    (if (j.step.isNotBlank()) " (ultimo passaggio: «${j.step}»)." else ".") +
+                    (why?.let { "\nCausa secondo Android: $it" } ?: "") +
+                    "\nIl lavoro fatto fin lì è salvato: con «Riprendi» riparte da dove era arrivato.").also { store.save(it) }
+            else j
+        }
+        checkMac()
+        viewModelScope.launch { delay(4000); fetchHeadV2() }  // dopo l'avvio, senza rallentarlo
+        jobs.values.filter { it.isRunning && !it.isPhone }.forEach { pollMac(it.id) }
+        // «Ferma» dalla notifica: ferma il calcolo del telefono in corso
+        ComputeService.onStop = { viewModelScope.launch(Dispatchers.Main) {
+            jobs.values.firstOrNull { it.isRunning && it.isPhone && it.id !in stopping }?.let { stopJob(it.id) }
+        } }
+        // calcolo in secondo piano: finché il telefono lavora c'è un servizio in primo piano con la notifica
+        viewModelScope.launch {
+            snapshotFlow {
+                val run = jobs.values.firstOrNull { it.isRunning && it.isPhone }
+                val gb = genBusy
+                when {
+                    run != null -> {
+                        val ph = phases[run.id].orEmpty()
+                        val fase = if (ph.isNotEmpty()) "fase ${ph.size} · " else ""
+                        Notice(true, "${run.name} — $fase${run.step.ifBlank { "in corso" }}",
+                            progress[run.id]?.let { (it * 100).toInt() } ?: -1, runStart(run.id), stoppable = run.id !in stopping)
+                    }
+                    gb != null -> Notice(true, "Immagine: ${genStep.ifBlank { "in corso" }}", (gb * 100).toInt(), genStart)
+                    else -> Notice(false, "", 0, 0L)
+                }
+            }.distinctUntilChanged().collect { n ->
+                if (n.busy) ComputeService.update(ctx, n.text, if (n.pct < 0) -1f else n.pct / 100f, n.since, n.stoppable) else ComputeService.stop(ctx)
+            }
+        }
+    }
+
+
+    /**
+     * Perché Android ha chiuso l'app l'ultima volta (Android 11+): memoria esaurita, errore nel motore, ecc.
+     * Con la memoria usata in quel momento, che dice se il modello era troppo grande per il telefono.
+     */
+    private fun lastExitReason(): String? {
+        if (android.os.Build.VERSION.SDK_INT < 30) return null
+        return runCatching {
+            val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+            val e = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 1).firstOrNull() ?: return null
+            val what = when (e.reason) {
+                android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "memoria esaurita: Android ha chiuso l'app per liberarla"
+                android.app.ApplicationExitInfo.REASON_CRASH -> "errore dell'app (dettaglio in Opzioni)"
+                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "errore nel motore IA (codice nativo)"
+                android.app.ApplicationExitInfo.REASON_ANR -> "l'app non rispondeva"
+                android.app.ApplicationExitInfo.REASON_SIGNALED -> "chiusa dal sistema (segnale ${e.status}, di solito per memoria)"
+                android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "troppe risorse usate (batteria/CPU)"
+                android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "chiusa dall'utente o da un aggiornamento"
+                android.app.ApplicationExitInfo.REASON_USER_STOPPED -> "arresto forzato dalle impostazioni"
+                android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "app aggiornata durante il calcolo"
+                android.app.ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "è caduto un servizio da cui dipendeva"
+                else -> "altro (codice ${e.reason})"
+            }
+            val mem = if (e.pss > 0) " · memoria usata ${e.pss / 1024} MB" else ""
+            val desc = e.description?.takeIf { it.isNotBlank() }?.let { " · «$it»" } ?: ""
+            val time = java.text.SimpleDateFormat("HH:mm", Locale.ITALY).format(Date(e.timestamp))
+            "$what$mem$desc (alle $time)"
+        }.getOrNull()
+    }
+
+    /**
+     * Aspetta che il telefono abbia memoria libera per caricare un modello di needMb MB (con un po' di margine).
+     * Nel frattempo dice cosa aspetta; dopo 20 minuti si arrende con un messaggio chiaro.
+     */
+    /** Aspetta la memoria; con [giveUpSec] > 0 dopo quel tempo torna false invece di dare errore (per ripiegare). */
+    private suspend fun awaitMemory(needMb: Long, hint: String, giveUpSec: Int = 0, show: (String) -> Unit): Boolean {
+        if (needMb <= 0) return true
+        val want = needMb + 200  // la stima di Android conta già la cache che può liberare: niente margini larghi, o si aspetta per niente
+        var t0 = 0L
+        while (true) {
+            val free = availMb()
+            if (free >= want && !lowMemory()) return true
+            if (t0 == 0L) { t0 = System.currentTimeMillis(); images.reset(); System.gc() }
+            val waited = ((System.currentTimeMillis() - t0) / 1000).toInt()
+            if (giveUpSec > 0 && waited >= giveUpSec) return false
+            if (waited > 20 * 60) throw Exception("Memoria insufficiente: servono circa $want MB, il telefono ne ha liberi $free " +
+                "dopo 20 minuti di attesa. Chiudi le altre app e riprova. $hint".trim())
+            show("In attesa di memoria libera: servono ~$want MB, liberi $free MB. Chiudi le app che non usi: riparte da solo " +
+                "(in attesa da ${fmtTime(waited)}). $hint".trim())
+            delay(3000)
+        }
+    }
+
+    /** Android segnala memoria quasi finita (sotto la sua soglia di sicurezza). */
+    private fun lowMemory(): Boolean {
+        val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
+        return mi.lowMemory
+    }
+
+    /**
+     * Pausa (sul thread di calcolo) finché la memoria del telefono resta agli sgoccioli o il telefono è troppo
+     * caldo; al massimo 15 minuti. Col caldo Android rallenta la CPU per conto suo e, se insiste, chiude le app:
+     * meglio fermarsi un paio di minuti fra un passo e l'altro e ripartire a piena velocità.
+     */
+    private fun pauseWhileLowMemory(show: (String) -> Unit) {
+        if (!lowMemory() && !tooHot()) return
+        val t0 = System.currentTimeMillis()
+        if (lowMemory()) System.gc()
+        while ((lowMemory() || tooHot()) && System.currentTimeMillis() - t0 < 15 * 60_000L) {
+            Stop.check()
+            val why = if (lowMemory()) "memoria del telefono quasi finita" else "telefono molto caldo, lo lascio raffreddare"
+            show("in pausa: $why, riprende da solo (${fmtTime(((System.currentTimeMillis() - t0) / 1000).toInt())})")
+            Thread.sleep(2000)
+        }
+    }
+
+    /** Il telefono segnala surriscaldamento serio (Android 10+): oltre questo livello taglia la CPU o chiude le app. */
+    private fun tooHot(): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < 29) return false
+        val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
+        return pm.currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE
+    }
+
+    /**
+     * Memoria che il telefono può ancora dare SENZA chiudere app, in MB: la stima di Android meno la sua soglia di
+     * sicurezza. Sotto la soglia il sistema (HyperOS in particolare) comincia a chiudere i processi grandi, e il più
+     * grande è il nostro: contare anche quella parte faceva partire il 16 bit con «5500 MB liberi» e farsi chiudere a 4,8 GB.
+     */
+    private fun availMb(): Long {
+        val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
+        return ((mi.availMem - mi.threshold) / 1_000_000).coerceAtLeast(0)
+    }
+
+    /** Android non deve «addormentare» l'app durante un calcolo lungo a schermo spento (Xiaomi in particolare). */
+    val backgroundAllowed: Boolean get() =
+        (ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager).isIgnoringBatteryOptimizations(ctx.packageName)
+    fun backgroundIntent() = Intent(android.provider.Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+        Uri.parse("package:${ctx.packageName}"))
+
+    // ------------------------------------------------------------------ TripoSG (telefono, alta fedeltà)
+    val sg = TripoSgEngine.get(app)
+    var sgReady by mutableStateOf(sg.ready)
+    var sgHasFull by mutableStateOf(sg.hasFull)
+    var sgDl by mutableStateOf<Float?>(null)
+    var sgMsg by mutableStateOf("")
+    var sgSteps by mutableStateOf(prefs.getInt("sgSteps2", 15))
+        private set
+    fun updateSgSteps(n: Int) { sgSteps = n; prefs.edit().putInt("sgSteps2", n).apply() }
+    /** «gettoni»: quanto è fine la forma; il tempo cresce più che in proporzione */
+    var sgTokens by mutableStateOf(prefs.getInt("sgTokens", 1024))
+        private set
+    fun updateSgTokens(n: Int) { sgTokens = n; prefs.edit().putInt("sgTokens", n).apply() }
+    /** guida con/senza immagine solo nei primi passi (quasi metà del lavoro in meno, forma praticamente uguale) */
+    var sgShortCfg by mutableStateOf(prefs.getBoolean("sgShortCfg", true))
+        private set
+    fun updateSgShortCfg(on: Boolean) { sgShortCfg = on; prefs.edit().putBoolean("sgShortCfg", on).apply() }
+    private val sgCfgFrac: Float get() = if (sgShortCfg) (sg.meta?.optDouble("cfg_frac", 0.6)?.toFloat() ?: 0.6f) else 1f
+    /** Precisione desiderata del trasformatore: "q4" veloce, "q8" alta fedeltà, "q16" quasi piena, "fp32" massima. */
+    var sgPrec by mutableStateOf(prefs.getString("sgPrec", null) ?: if (prefs.getBoolean("sgFull2", false)) "fp32" else "q4")
+        private set
+    fun updateSgPrec(p: String) { sgPrec = p; prefs.edit().putString("sgPrec", p).apply() }
+    val sgFull: Boolean get() = sgPrec == "fp32"
+    var sgHasQ8 by mutableStateOf(sg.hasQ8)
+    var sgHasQ16 by mutableStateOf(sg.hasQ16)
+    /** La piena precisione ha già fatto chiudere l'app su questo telefono: da allora si usa l'8 bit (finché non si riprova). */
+    var sgFp32Crashed by mutableStateOf(prefs.getBoolean("sgFp32Crashed", false))
+        private set
+    fun retryFp32() {
+        sgFp32Crashed = false; sgQ16Crashed = false
+        prefs.edit().putBoolean("sgFp32Crashed", false).putBoolean("sgQ16Crashed", false).apply()
+    }
+    /** Il 16 bit ha già fatto chiudere l'app su questo telefono: da allora si usa da solo l'8 bit (finché non si riprova). */
+    var sgQ16Crashed by mutableStateOf(prefs.getBoolean("sgQ16Crashed", false))
+        private set
+    /** Segno «sto caricando/calcolando con questo livello»: se al riavvio c'è ancora, Android ha chiuso l'app lì. */
+    private val sgLoadingMark get() = File(sg.dir, "caricamento_fp32.txt")
+
+    /** RAM fisica del telefono in MB (12 GB → ~11 400: Android ne riserva una parte). */
+    private fun totalMb(): Long {
+        val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
+        val mi = android.app.ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
+        return mi.totalMem / 1_000_000
+    }
+
+    /**
+     * Profilo di memoria: sceglie come far girare il trasformatore con la memoria che c'è ADESSO.
+     *  - piena precisione normale se ci stanno pesi + copia pre-impacchettata + attivazioni;
+     *  - piena precisione snella (pesi mappati dal file, niente seconda copia) su telefoni da ≥ 11 GB;
+     *  - altrimenti 16 bit, poi 8 bit, poi 4 bit. Se la piena precisione ha già fatto chiudere l'app, si passa da sola
+     *    alla versione ridotta più fedele scaricata (16 bit, se no 8 bit).
+     * Restituisce il livello e la memoria da aspettare prima di caricarlo.
+     */
+    fun sgPickTier(prec: String = sgPrec): Pair<TripoSgEngine.Tier, Long> {
+        val avail = availMb(); val total = totalMb()
+        fun fallback(): SgTier = when { sg.hasQ16 && !sgQ16Crashed -> SgTier.Q16; sg.hasQ8 -> SgTier.Q8; sg.hasFast -> SgTier.Q4; else -> SgTier.FP32_LEAN }
+        val tier = when (prec) {
+            "fp32" -> when {
+                !sg.hasFull -> fallback()
+                sgFp32Crashed && (sg.hasQ16 || sg.hasQ8 || sg.hasFast) -> fallback()
+                avail >= 2 * sg.weightsMb(SgTier.FP32) + 1500 -> SgTier.FP32
+                total >= 11_000 -> SgTier.FP32_LEAN
+                else -> fallback()
+            }
+            // 16 bit: se la memoria libera non basta neanche aspettando, meglio l'8 bit che farsi chiudere
+            "q16" -> when {
+                sgQ16Crashed && sg.hasQ8 -> SgTier.Q8
+                sg.hasQ16 && total >= sg.weightsMb(SgTier.Q16) + 4000 -> SgTier.Q16
+                sg.hasQ8 -> SgTier.Q8
+                sg.hasFast -> SgTier.Q4
+                sg.hasQ16 -> SgTier.Q16
+                else -> SgTier.FP32_LEAN
+            }
+            "q8" -> if (sg.hasQ8) SgTier.Q8 else if (sg.hasFast) SgTier.Q4 else SgTier.FP32_LEAN
+            else -> if (sg.hasFast) SgTier.Q4 else if (sg.hasQ8) SgTier.Q8 else SgTier.FP32_LEAN
+        }
+        // memoria «viva» da trovare libera: per la versione snella solo attivazioni e una parte dei pesi in cache
+        val need = when (tier) {
+            SgTier.FP32 -> 2 * sg.weightsMb(tier) + 1200
+            SgTier.FP32_LEAN -> 2500L
+            // snello: pesi mappati + una matrice dequantizzata alla volta + attivazioni di una chiamata da 1
+            SgTier.Q16 -> sg.weightsMb(tier) * 6 / 5 + 900
+            else -> sg.weightsMb(tier) + 900
+        }
+        return tier to need
+    }
+
+    init {
+        // l'ultima volta la piena precisione è stata interrotta mentre caricava o calcolava: Android ha chiuso l'app
+        if (sgLoadingMark.exists()) {
+            val what = runCatching { sgLoadingMark.readText().trim() }.getOrDefault("")
+            sgLoadingMark.delete()
+            if (what == SgTier.Q16.name) {
+                sgQ16Crashed = true
+                prefs.edit().putBoolean("sgQ16Crashed", true).apply()
+                sgMsg = "Il 16 bit ha fatto chiudere l'app per memoria: da ora si usa da solo l'8 bit. Puoi riprovarlo in Opzioni."
+            } else {
+                sgFp32Crashed = true
+                prefs.edit().putBoolean("sgFp32Crashed", true).apply()
+                sgMsg = "La piena precisione ha fatto chiudere l'app: da ora si usa da sola la versione a 16 bit o a 8 bit (se scaricata). " +
+                    "Puoi riprovarla in Opzioni."
+            }
+        }
+    }
+    /** Griglia più fine che la memoria dell'app regge (la superficie poi si rifinisce sul modello vero). */
+    val sgMaxRes: Int = run {
+        val mb = (app.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager).largeMemoryClass
+        when { mb >= 3000 -> 513; mb >= 1000 -> 385; else -> 257 }
+    }
+    var sgRes by mutableStateOf(prefs.getInt("sgRes", 257).coerceAtMost(sgMaxRes))
+        private set
+    fun updateSgRes(n: Int) { sgRes = n.coerceAtMost(sgMaxRes); prefs.edit().putInt("sgRes", sgRes).apply() }
+    private val sgUrl: String get() = BuildConfig.MODEL_URL.replace("/modello-v1", "/triposg-v1")
+
+    /** Scarica TripoSG dalla pagina Releases (release «triposg-v1»). full = anche il trasformatore a piena precisione. */
+    fun downloadSg(prec: String = sgPrec) {
+        if (sgDl != null) return
+        sgDl = 0f; sgMsg = "Collegamento a internet…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val c = MacClient(sgUrl)
+                sg.dir.mkdirs()
+                val mf = File(sg.dir, "meta.download.json")
+                c.download("/meta.json", mf)
+                val meta = JSONObject(mf.readText())
+                val sizes = meta.optJSONObject("files") ?: JSONObject()
+                // stessa conversione già installata? allora i file completi non si riscaricano; se è nuova, tutto da capo
+                val same = sg.meta?.optLong("version", -1L) == meta.optLong("version", -2L)
+                val fp = meta.optJSONObject("transformer_fp32")
+                val q8 = meta.optJSONObject("transformer_q8")
+                val q16 = meta.optJSONObject("transformer_q16")
+                val useFull = prec == "fp32" && fp != null
+                val useQ16 = prec == "q16" && q16 != null
+                fun partsOf(o: JSONObject?) = o?.optJSONArray("parts")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
+                val parts = partsOf(fp)
+                val parts16 = partsOf(q16)
+                val list = arrayListOf("image_encoder.onnx", "vae_latents.onnx", "vae_query.onnx")
+                when {
+                    useFull -> {
+                        list.add("transformer_fp32.onnx")
+                        // l'8 bit insieme alla piena precisione: è il ripiego automatico se la memoria non basta
+                        if (q8 != null) list.addAll(listOf("transformer_q8.onnx", "transformer_q8.onnx.data"))
+                    }
+                    useQ16 -> {
+                        list.add("transformer_q16.onnx")
+                        // l'8 bit insieme al 16 bit: è il ripiego automatico se la memoria non basta
+                        if (q8 != null) list.addAll(listOf("transformer_q8.onnx", "transformer_q8.onnx.data"))
+                    }
+                    prec == "q8" && q8 != null -> list.addAll(listOf("transformer_q8.onnx", "transformer_q8.onnx.data"))
+                    prec == "q16" && q8 != null -> list.addAll(listOf("transformer_q8.onnx", "transformer_q8.onnx.data"))
+                    else -> list.addAll(listOf("transformer.onnx", "transformer.onnx.data"))
+                }
+                if (prec == "q8" && q8 == null) withContext(Dispatchers.Main) {
+                    sgMsg = "La versione a 8 bit non è ancora pubblicata su GitHub: scarico la veloce, riprova più tardi."
+                }
+                if (prec == "q16" && q16 == null) withContext(Dispatchers.Main) {
+                    sgMsg = "La versione a 16 bit non è ancora pubblicata su GitHub: scarico " +
+                        (if (q8 != null) "l'8 bit" else "la veloce") + ", riprova più tardi."
+                }
+                val all = list + (if (useFull) parts else emptyList()) + (if (useQ16) parts16 else emptyList())
+                if (!same) {
+                    // conversione nuova: i file della vecchia che non si riscaricano (es. il trasformatore dell'altra
+                    // versione) non devono restare, altrimenti si mischierebbero pezzi di due conversioni diverse
+                    File(sg.dir, "meta.json").delete()
+                    sg.dir.listFiles()?.filter { it.name != mf.name && (it.name.endsWith(".onnx") || it.name.endsWith(".data") || it.name.contains(".part")) }
+                        ?.forEach { it.delete() }
+                    withContext(Dispatchers.Main) { sgReady = false; sgHasFull = false }
+                }
+                val total = all.sumOf { sizes.optLong(it) }.coerceAtLeast(1)
+                val free = android.os.StatFs(sg.dir.path).availableBytes
+                if (free < total + 500_000_000L) throw Exception("Spazio libero insufficiente: servono circa " +
+                    "${(total + 500_000_000L) / 1_000_000_000} GB, liberi ${free / 1_000_000_000} GB.")
+                var done = 0L
+                fun fetch(name: String, dest: File, label: String) {
+                    val size = sizes.optLong(name)
+                    viewModelScope.launch(Dispatchers.Main) { sgMsg = "$label (${size / 1_000_000} MB)…" }
+                    c.download("/$name", dest) { p -> viewModelScope.launch(Dispatchers.Main) { sgDl = (done + p * size) / total } }
+                    done += size
+                }
+                for (name in list) {
+                    val dest = File(sg.dir, name)
+                    if (same && dest.exists() && dest.length() == sizes.optLong(name, -1)) { done += dest.length(); continue }
+                    fetch(name, dest, "Scarico $name")
+                }
+                // i trasformatori grandi sono divisi in pezzi sotto i 2 GB: si riuniscono qui, un pezzo alla volta
+                fun joinParts(dataName: String, ps: List<String>, label: String) {
+                    val data = File(sg.dir, dataName)
+                    val expected = ps.sumOf { sizes.optLong(it) }
+                    if (!same || data.length() != expected) {
+                        data.delete()
+                        for ((i, pn) in ps.withIndex()) {
+                            val tmp = File(sg.dir, pn)
+                            fetch(pn, tmp, "$label, pezzo ${i + 1} di ${ps.size}")
+                            java.io.FileOutputStream(data, true).use { out -> tmp.inputStream().use { it.copyTo(out, 1 shl 20) } }
+                            tmp.delete()
+                        }
+                        if (data.length() != expected) { data.delete(); throw Exception("pezzi di $dataName incompleti") }
+                    } else done += expected
+                }
+                if (useFull) joinParts(fp!!.optString("data", "transformer_fp32.onnx.data"), parts, "Scarico il trasformatore completo")
+                if (useQ16) joinParts(q16!!.optString("data", "transformer_q16.onnx.data"), parts16, "Scarico il trasformatore a 16 bit")
+                File(sg.dir, "meta.json").delete()
+                mf.renameTo(File(sg.dir, "meta.json"))
+                withContext(Dispatchers.Main) {
+                    sgReady = sg.ready; sgHasFull = sg.hasFull; sgHasQ8 = sg.hasQ8; sgHasQ16 = sg.hasQ16; sgDl = null
+                    sgMsg = if (sg.ready) "TripoSG installato ✓" else "Download incompleto: riprova."
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    sgDl = null
+                    sgMsg = "Download fallito: ${e.message}. Se TripoSG è appena stato convertito, aspetta che GitHub finisca e riprova."
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ aiuti per la forma (release «aiuti-v1»)
+    val depthEng = DepthEngine.get(app)
+    var aiutiReady by mutableStateOf(depthEng.ready)
+    var aiutiDl by mutableStateOf<Float?>(null)
+    var aiutiMsg by mutableStateOf("")
+    private val aiutiUrl: String get() = BuildConfig.MODEL_URL.replace("/modello-v1", "/aiuti-v1")
+    /** profondità dalla foto sul davanti */
+    var guideDepth by mutableStateOf(prefs.getBoolean("guideDepth", true)); private set
+    fun updateGuideDepth(on: Boolean) { guideDepth = on; prefs.edit().putBoolean("guideDepth", on).apply() }
+    /** viso: dettaglio ad alta risoluzione e rilievo in scala coi 478 punti */
+    var guideFace by mutableStateOf(prefs.getBoolean("guideFace", true)); private set
+    fun updateGuideFace(on: Boolean) { guideFace = on; prefs.edit().putBoolean("guideFace", on).apply() }
+    /** mani: dettaglio e dita separate */
+    var guideHands by mutableStateOf(prefs.getBoolean("guideHands", true)); private set
+    fun updateGuideHands(on: Boolean) { guideHands = on; prefs.edit().putBoolean("guideHands", on).apply() }
+    /** retro dal modello più simile della libreria (se affidabile o discreto) */
+    var guideLib by mutableStateOf(prefs.getBoolean("guideLib", true)); private set
+    fun updateGuideLib(on: Boolean) { guideLib = on; prefs.edit().putBoolean("guideLib", on).apply() }
+    /** quanto pesa la profondità della foto sul davanti (0,3 leggera … 0,9 forte) */
+    var guideStrength by mutableStateOf(prefs.getFloat("guideStrength", 0.6f)); private set
+    fun updateGuideStrength(v: Float) { guideStrength = v; prefs.edit().putFloat("guideStrength", v).apply() }
+    /** mani rifatte dai 21 punti (dita vere invece della «moffola» del motore) */
+    var guideHandParts by mutableStateOf(prefs.getBoolean("guideHandParts", true)); private set
+    fun updateGuideHandParts(on: Boolean) { guideHandParts = on; prefs.edit().putBoolean("guideHandParts", on).apply() }
+    /** testa completa dai punti del viso (testa deformabile della libreria pronta): riempie retro e lati nascosti */
+    var guideHead by mutableStateOf(prefs.getBoolean("guideHead", true)); private set
+    fun updateGuideHead(on: Boolean) { guideHead = on; prefs.edit().putBoolean("guideHead", on).apply() }
+    private var headTpl: Pair<Long, HeadFit.Template>? = null
+    /**
+     * Testa deformabile v2 (release «testa-v2», 1-2 MB): si scarica da sola in sottofondo la prima volta che c'è
+     * internet. Senza rete non succede niente e si usa quella della libreria pronta.
+     */
+    private fun fetchHeadV2() {
+        if (!catOnline) return
+        val dir = File(ctx.filesDir, "testa_v2")
+        if (File(dir, "testa.bin").exists()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            runCatching {
+                val tmp = File(ctx.filesDir, "testa_v2.nuova").apply { deleteRecursively(); mkdirs() }
+                val c = MacClient(BuildConfig.MODEL_URL.replace("/modello-v1", "/testa-v2"))
+                c.download("/testa.bin", File(tmp, "testa.bin"))
+                // si tiene solo se si legge davvero (file intero e formato giusto)
+                if (HeadFit.load(File(tmp, "testa.bin")) == null) { tmp.deleteRecursively(); return@runCatching }
+                dir.deleteRecursively()
+                if (!tmp.renameTo(dir)) tmp.deleteRecursively()
+                headTpl = null
+            }
+        }
+    }
+
+    /** Testa deformabile dalla libreria pronta (testa.bin), letta una volta. null se la libreria non la porta. */
+    private fun headTemplate(): HeadFit.Template? {
+        // la testa v2 (corrispondenze trovate con MediaPipe) vince su quella della libreria pronta
+        val f = File(ctx.filesDir, "testa_v2/testa.bin").takeIf { it.exists() } ?: File(catalog.dir, "testa.bin")
+        if (!f.exists()) return null
+        headTpl?.let { if (it.first == f.lastModified()) return it.second }
+        return HeadFit.load(f)?.also { headTpl = f.lastModified() to it }
+    }
+    /** acceleratore per TripoSG: "cpu" o "xnnpack" (vale dalla prossima generazione) */
+    var accel by mutableStateOf(prefs.getString("accel", "cpu") ?: "cpu"); private set
+    fun updateAccel(v: String) { accel = v; prefs.edit().putString("accel", v).apply(); TripoSgEngine.accel = v }
+    private val accelInit = run { TripoSgEngine.accel = accel }
+
+    /** Condivide il rapporto di prova di un modello (JSON). */
+    /**
+     * Rapporto di prova (più le note di diagnosi dello scontorno) negli appunti, da incollare in chat:
+     * più semplice del menu di condivisione. Testo compatto (senza rientri) per stare negli appunti.
+     */
+    fun copyReport(id: String) {
+        val f = store.file(id, "rapporto.json")
+        if (!f.exists()) { toast = "Nessun rapporto: rielabora il modello con questa versione dell'app."; return }
+        val sb = StringBuilder()
+        sb.append("RAPPORTO FOTO3D · ").append(jobs[id]?.engineLabel ?: "").append(" · app ").append(BuildConfig.VERSION_NAME).append('\n')
+        sb.append(runCatching { JSONObject(f.readText()).toString() }.getOrElse { f.readText() })
+        File(store.dir(id), "diagnosi").listFiles { x -> x.name.endsWith(".txt") }?.sortedBy { it.name }?.forEach { t ->
+            sb.append("\n--- ").append(t.name).append('\n').append(t.readText().take(4000))
+        }
+        val cm = ctx.getSystemService(android.content.Context.CLIPBOARD_SERVICE) as android.content.ClipboardManager
+        cm.setPrimaryClip(android.content.ClipData.newPlainText("Rapporto Foto3D", sb.toString()))
+        toast = "Rapporto copiato (${sb.length / 1000} kB di testo): incollalo nella chat con Claude"
+    }
+
+    fun shareReport(id: String, open: (Intent) -> Unit) {
+        val f = store.file(id, "rapporto.json")
+        if (!f.exists()) { toast = "Nessun rapporto: rielabora il modello con questa versione dell'app."; return }
+        shareFile(id, f, "application/json", "Invia il rapporto di prova a…")?.let(open)
+    }
+
+    /** Scarica Depth Anything V2 Small e i punti di viso e mani di MediaPipe (~110 MB, una volta). */
+    fun downloadAiuti() {
+        if (aiutiDl != null) return
+        aiutiDl = 0f; aiutiMsg = "Collegamento a internet…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val c = MacClient(aiutiUrl)
+                depthEng.dir.mkdirs()
+                val mf = File(depthEng.dir, "meta.download.json")
+                c.download("/meta.json", mf)
+                val meta = JSONObject(mf.readText())
+                val sizes = meta.optJSONObject("files") ?: JSONObject()
+                val list = listOf("depth_anything_v2_small.onnx", "face_landmarker.task", "hand_landmarker.task").filter { sizes.has(it) }
+                val total = list.sumOf { sizes.optLong(it) }.coerceAtLeast(1)
+                var done = 0L
+                for (name in list) {
+                    val size = sizes.optLong(name)
+                    val dest = File(depthEng.dir, name)
+                    if (dest.exists() && dest.length() == size) { done += size; continue }
+                    withContext(Dispatchers.Main) { aiutiMsg = "Scarico $name (${size / 1_000_000} MB)…" }
+                    val tmp = File(depthEng.dir, "$name.part")
+                    c.download("/$name", tmp) { p -> viewModelScope.launch(Dispatchers.Main) { aiutiDl = (done + p * size) / total } }
+                    tmp.renameTo(dest)
+                    done += size
+                }
+                File(depthEng.dir, "meta.json").delete(); mf.renameTo(File(depthEng.dir, "meta.json"))
+                withContext(Dispatchers.Main) {
+                    aiutiReady = depthEng.ready; aiutiDl = null
+                    aiutiMsg = if (depthEng.ready) "Aiuti installati ✓" + (if (depthEng.hasLandmarks) " (profondità, viso e mani)" else " (solo profondità)") else "Download incompleto: riprova."
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    aiutiDl = null
+                    aiutiMsg = "Download fallito: ${e.message}. Se GitHub sta ancora preparando gli aiuti, aspetta e riprova."
+                }
+            }
+        }
+    }
+
+    /**
+     * Il modello più simile della libreria per guidare il retro: cercato con la foto principale, preso solo se la
+     * somiglianza è almeno «discreta», girato e specchiato al grado come nella foto. null se niente di adatto.
+     */
+    private fun libGuideFor(fg: Bitmap, report: JSONObject? = null, others: List<Bitmap> = emptyList()): ShapeGuide.LibGuide? {
+        val q = library.query(fg, sg.takeIf { it.ready }, depthEng)
+        // con le altre foto (lati, retro) si cercano più candidati e si tengono quelli che tornano da più lati
+        val top = if (others.isEmpty()) 2 else 6
+        val mine = library.search(q, top)
+        val ready = runCatching { catalog.search(q, top) }.getOrDefault(emptyList())
+        data class C(val key: String, val score: Float, val dino: Boolean, val az: Float, val el: Float, val name: String, val info: JSONObject?,
+                     val fam: String, val load: () -> Mesh)
+        val cands0 = mine.map { m -> C("t:${m.item.id}", m.score, m.dino != null, m.azimuth, m.elevation, m.item.name, m.item.info, m.item.family, { Mesh.load(library.model(m.item.id)) }) } +
+            ready.map { h -> C("c:${h.entry.n}", h.score, h.dino != null, h.azimuth, h.elevation, h.entry.name, h.entry.info, h.entry.family, {
+                val f = File(ctx.cacheDir, "guida_lib.bin"); f.writeBytes(catalog.fetchModel(catUrl, h.entry)); Mesh.load(f) }) }
+        // punteggio da più foto: media fra la principale (conta di più) e il miglior punteggio dello stesso modello
+        // visto da ogni altra foto; un modello che le altre foto non trovano scende
+        val cands = if (others.isEmpty()) cands0 else {
+            val extra = others.mapNotNull { b ->
+                runCatching {
+                    val q2 = library.query(b, sg.takeIf { it.ready }, null)
+                    (library.search(q2, 12).associate { "t:${it.item.id}" to it.score } +
+                        runCatching { catalog.search(q2, 12) }.getOrDefault(emptyList()).associate { "c:${it.entry.n}" to it.score })
+                }.getOrNull()
+            }
+            if (extra.isEmpty()) cands0 else cands0.map { c ->
+                val o = extra.map { it[c.key] ?: (c.score * 0.6f) }.average().toFloat()
+                c.copy(score = 0.6f * c.score + 0.4f * o)
+            }.also { list ->
+                report?.put("libreria_piu_foto", JSONObject().put("foto_in_piu", extra.size)
+                    .put("punteggi", JSONArray(list.sortedByDescending { it.score }.take(4).map { JSONObject().put("nome", it.name).put("punteggio", it.score.toDouble()) })))
+            }
+        }
+        // tre domini (umano, oggetti, natura): la foto (etichette ML Kit) e la libreria (famiglie dei candidati) si
+        // correggono a vicenda; poi il dominio deciso abbassa i candidati di un altro dominio
+        val dom = Domain.decide(runCatching { web.rawLabels(fg) }.getOrDefault(emptyList()), cands.map { it.fam to it.score })
+        report?.put("dominio", Domain.toJson(dom))
+        val best = cands.map { it.copy(score = it.score * Domain.factor(dom, it.fam)) }.maxByOrNull { it.score } ?: return null
+        report?.put("libreria", JSONObject().put("candidati", JSONArray((mine.map { m ->
+                JSONObject().put("nome", m.item.name).put("tua", true).put("punteggio", m.score.toDouble()).put("sagoma", m.silIou.toDouble())
+                    .put("contorno", (m.contour ?: 0f).toDouble()).put("contenuto", (m.dino ?: -1f).toDouble()).put("azimut", m.azimuth.toDouble())
+            } + ready.map { h ->
+                JSONObject().put("nome", h.entry.name).put("tua", false).put("punteggio", h.score.toDouble()).put("sagoma", h.iou.toDouble())
+                    .put("contorno", h.contour.toDouble()).put("contenuto", (h.dino ?: -1f).toDouble()).put("azimut", h.azimuth.toDouble())
+            }))).put("profondita_foto", q.depth != null))
+        if (best.score < LibMatch.weakAt(best.dino)) return null
+        val src = runCatching { best.load() }.getOrNull() ?: return null
+        val pose = LibMatch.align(src, q, best.az, best.el)
+        val turned = LibMatch.normalized(LibMatch.orient(src, pose.azimuth, pose.mirrored, 1f))
+        val symPlane = best.info?.optJSONObject("sym")?.optString("t") == "piano"
+        val lr = symPlane && kotlin.math.abs(kotlin.math.sin(Math.toRadians(pose.azimuth.toDouble()))) < 0.35
+        // somiglianza solo «debole»: il retro di un modello qualunque (persona diversa, altra posa) inventava forme
+        // (es. un cono dietro la testa). Peso basso, e si usa solo come spinta leggera.
+        val w = if (best.score >= LibMatch.goodAt(best.dino)) 0.5f else 0.2f
+        return ShapeGuide.LibGuide(turned, w, lr, best.name)
+    }
+
+    // ------------------------------------------------------------------ opzioni
+    fun engineOptions(): List<EngineOption> {
+        val list = ArrayList<EngineOption>()
+        macEngines?.forEach { list.add(EngineOption("mac:${it.id}", "Mac · ${it.label}", it.note, true)) }
+        list.add(EngineOption("phone-sg", "Telefono · TripoSG (alta fedeltà)",
+            if (sgReady) "Forma molto più precisa · ${sgTokens} gettoni · ${sgSteps} passi · ${if (sgFull && sgHasFull) "piena precisione" else if (sgPrec == "q16" && sgHasQ16) "16 bit" else if (sgPrec == "q8" && sgHasQ8) "8 bit" else "veloce"}"
+            else "Prima scarica TripoSG in Opzioni", sgReady))
+        list.add(EngineOption("phone", "Telefono · TripoSR (offline)",
+            if (phoneReady) "Funziona ovunque, qualità da bozza" else "Prima scarica il modello in Impostazioni", phoneReady))
+        val likeOk = likeReady
+        val likeWhy = "Servono gli aiuti per la forma (Opzioni) e la testa deformabile (si scarica da sola con internet)"
+        list.add(EngineOption("phone-like", "Telefono · Somiglianza: busto",
+            if (likeOk) "Testa dai 478 punti del viso, capelli e busto dalla foto. Circa un minuto, poca memoria: somiglia, non è una copia al millimetro."
+            else likeWhy, likeOk))
+        list.add(EngineOption("phone-like-mini", "Telefono · Somiglianza: mini figura",
+            if (likeOk) "Testa grande e corpo piccolo, stile statuina da collezione, con i colori della foto."
+            else likeWhy, likeOk))
+        list.add(EngineOption("phone-mech", "Telefono · Pezzo meccanico (misure)",
+            "Viti, perni, alberi, distanziali: cilindri e filetti ISO esatti dalla sagoma. Metti la quota reale.", true))
+        if (macEngines == null) list.add(EngineOption("mac:trellis", "Mac · TRELLIS.2", "Mac non raggiungibile", false))
+        return list
+    }
+
+    fun defaultEngine(): String = engineOptions().firstOrNull { it.enabled }?.key ?: "phone"
+    fun defaultUp(): Up = runCatching { Up.valueOf(engine.defaultUp) }.getOrDefault(Up.PZ)
+    fun defaultUp(engineKey: String): Up =
+        if (engineKey == "phone-sg") Up.PZ else defaultUp()  // TripoSG lavora già nel sistema dell'app
+
+    fun updateMacUrl(u: String) { macUrl = u; prefs.edit().putString("macUrl", u.trim()).apply() }
+    fun setRes(r: Int) { resolution = r; prefs.edit().putInt("res", r).apply() }
+    var refineSurface by mutableStateOf(prefs.getBoolean("refine", true))
+        private set
+    fun updateRefine(on: Boolean) { refineSurface = on; prefs.edit().putBoolean("refine", on).apply() }
+
+    fun checkMac() {
+        if (macUrl.isBlank()) { macEngines = null; macMessage = "Indirizzo del Mac non impostato"; return }
+        macMessage = "Verifica…"
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = runCatching { MacClient(macUrl).engines() }
+            withContext(Dispatchers.Main) {
+                macEngines = r.getOrNull()
+                macMessage = if (r.isSuccess) "Collegato ✓" else "Non raggiungibile (${r.exceptionOrNull()?.message ?: "errore"})"
+            }
+        }
+    }
+
+    /** C'è un indirizzo internet da cui scaricare il modello (APK creato da GitHub)? */
+    val internetModel: Boolean get() = BuildConfig.MODEL_URL.isNotBlank()
+
+    fun downloadModel(fromInternet: Boolean = false) {
+        if (modelDl != null) return
+        modelDl = 0f; modelMsg = if (fromInternet) "Collegamento a internet…" else "Collegamento al Mac…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                // da internet: i file sono nella pagina «Releases» del repository GitHub (stessi nomi del Mac)
+                val c = if (fromInternet) MacClient(BuildConfig.MODEL_URL) else MacClient(macUrl)
+                val meta = if (fromInternet) {
+                    engine.dir.mkdirs()
+                    val mf = File(engine.dir, "meta.download.json")
+                    c.download("/meta.json", mf)
+                    JSONObject(mf.readText()).also { mf.delete() }
+                } else c.mobileMeta()
+                engine.dir.mkdirs()
+                val files = listOf("decoder.onnx", "encoder.onnx")
+                for ((i, f) in files.withIndex()) {
+                    val mb = meta.optJSONObject("files")?.optLong(f)?.div(1_000_000) ?: 0
+                    withContext(Dispatchers.Main) { modelMsg = "Scarico $f ($mb MB)…" }
+                    c.download(if (fromInternet) "/$f" else "/mobile/$f", File(engine.dir, f)) { p ->
+                        viewModelScope.launch(Dispatchers.Main) { modelDl = (i + p) / files.size }
+                    }
+                }
+                File(engine.dir, "meta.json").writeText(meta.toString())
+                engine.reset()
+                withContext(Dispatchers.Main) { phoneReady = engine.ready; modelMsg = "Modello installato ✓"; modelDl = null }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) { modelMsg = "Download fallito: ${e.message}"; modelDl = null }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ foto
+    fun pickPhotos(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = File(ctx.cacheDir, "picked").apply { deleteRecursively(); mkdirs() }
+            val files = ArrayList<File>(); val th = ArrayList<ImageBitmap>()
+            for ((i, u) in uris.take(8).withIndex()) {
+                try {
+                    val bmp = Segmenter.decode(ctx, u, 2048) // già raddrizzata secondo l'EXIF
+                    val f = File(dir, "photo_$i.jpg")
+                    f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                    copyFocal(u, f)
+                    val s = 240f / maxOf(bmp.width, bmp.height)
+                    th.add(Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * s).toInt()), maxOf(1, (bmp.height * s).toInt()), true).asImageBitmap())
+                    files.add(f)
+                    bmp.recycle()
+                } catch (e: Throwable) { System.gc() }
+            }
+            withContext(Dispatchers.Main) {
+                picked.clear(); picked.addAll(files); thumbs.clear(); thumbs.addAll(th); mainPhoto = 0
+                lastQuery = null; lastQueryKey = null; libMatches.clear(); libSearchMsg = ""; webHits.clear(); webMsg = ""; webQuery = ""
+                if (files.isEmpty()) toast = "Nessuna foto leggibile"
+            }
+        }
+    }
+
+    /** La ricodifica in JPEG perde l'EXIF: si riporta la focale equivalente (serve all'avviso «grandangolo»). */
+    private fun copyFocal(u: Uri, f: File) = runCatching {
+        val mm = ctx.contentResolver.openInputStream(u)?.use {
+            android.media.ExifInterface(it).getAttributeInt(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
+        } ?: 0
+        if (mm > 0) android.media.ExifInterface(f.path).apply {
+            setAttribute(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, mm.toString()); saveAttributes()
+        }
+    }
+
+    /**
+     * Videogrammetria: da un video girato attorno all'oggetto, 8 fotogrammi distribuiti su tutta la durata
+     * (uno per ogni ottavo del giro), in ciascun tratto il più nitido fra 6 candidati (varianza del laplaciano,
+     * il mosso e lo sfocato la abbassano). Diventano le foto del lavoro, come se le avessi scelte tu: il primo
+     * fotogramma è la foto principale (inizia a girare dal davanti dell'oggetto).
+     */
+    var videoBusy by mutableStateOf<String?>(null)
+        private set
+
+    fun pickVideo(uri: Uri?) {
+        if (uri == null) return
+        videoBusy = "Leggo il video…"
+        viewModelScope.launch(Dispatchers.IO) {
+            val dir = File(ctx.cacheDir, "picked").apply { deleteRecursively(); mkdirs() }
+            val files = ArrayList<File>(); val th = ArrayList<ImageBitmap>()
+            var err: String? = null
+            val mr = android.media.MediaMetadataRetriever()
+            try {
+                mr.setDataSource(ctx, uri)
+                val durUs = (mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_DURATION)?.toLongOrNull() ?: 0L) * 1000L
+                if (durUs < 2_000_000L) throw IllegalStateException("video troppo corto: servono almeno 2 secondi (meglio 10–30)")
+                val segs = 8; val cand = 6
+                // alcuni telefoni danno i fotogrammi non ruotati: si raddrizzano come nel video
+                val rot = mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                val vw = mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_WIDTH)?.toIntOrNull() ?: 0
+                val vh = mr.extractMetadata(android.media.MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                fun upright(b: Bitmap): Bitmap {
+                    if (rot % 180 == 0 || vw == vh) return b
+                    // già ruotato se l'orientamento del fotogramma è quello mostrato (lati scambiati)
+                    if ((b.width > b.height) != (vw > vh)) return b
+                    val r = Bitmap.createBitmap(b, 0, 0, b.width, b.height, android.graphics.Matrix().apply { postRotate(rot.toFloat()) }, true)
+                    if (r !== b) b.recycle()
+                    return r
+                }
+                for (sgi in 0 until segs) {
+                    var best: Bitmap? = null; var bestSharp = -1.0
+                    for (c in 0 until cand) {
+                        val t = durUs * (sgi * cand + c + 0.5) / (segs * cand)
+                        val fr = mr.getScaledFrameAtTime(t.toLong(), android.media.MediaMetadataRetriever.OPTION_CLOSEST, 2048, 2048) ?: continue
+                        val sh = sharpness(fr)
+                        if (sh > bestSharp) { best?.recycle(); best = fr; bestSharp = sh } else fr.recycle()
+                    }
+                    val bmp = upright(best ?: continue)
+                    val f = File(dir, "photo_${files.size}.jpg")
+                    f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                    val s = 240f / maxOf(bmp.width, bmp.height)
+                    th.add(Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * s).toInt()), maxOf(1, (bmp.height * s).toInt()), true).asImageBitmap())
+                    files.add(f)
+                    bmp.recycle()
+                    withContext(Dispatchers.Main) { videoBusy = "Scelgo i fotogrammi più nitidi… ${sgi + 1}/$segs" }
+                }
+            } catch (e: Throwable) {
+                if (e is kotlinx.coroutines.CancellationException) throw e
+                err = e.message ?: e.javaClass.simpleName
+            } finally { runCatching { mr.release() } }
+            withContext(Dispatchers.Main) {
+                videoBusy = null
+                if (files.isNotEmpty()) {
+                    picked.clear(); picked.addAll(files); thumbs.clear(); thumbs.addAll(th); mainPhoto = 0
+                    lastQuery = null; lastQueryKey = null; libMatches.clear(); libSearchMsg = ""; webHits.clear(); webMsg = ""; webQuery = ""
+                    toast = "Dal video: ${files.size} fotogrammi"
+                } else toast = "Video non leggibile" + (err?.let { ": $it" } ?: "")
+            }
+        }
+    }
+
+    /** Nitidezza: varianza del laplaciano sulla luminanza ridotta a 256 px (più alta = più nitida). */
+    private fun sharpness(b: Bitmap): Double {
+        val s = 256f / maxOf(b.width, b.height)
+        val w = maxOf(8, (b.width * s).toInt()); val h = maxOf(8, (b.height * s).toInt())
+        val sm = Bitmap.createScaledBitmap(b, w, h, true)
+        val px = IntArray(w * h); sm.getPixels(px, 0, w, 0, 0, w, h); if (sm !== b) sm.recycle()
+        val l = FloatArray(w * h) { val c = px[it]; 0.299f * ((c shr 16) and 255) + 0.587f * ((c shr 8) and 255) + 0.114f * (c and 255) }
+        var sum = 0.0; var sq = 0.0; var n = 0
+        for (y in 1 until h - 1) for (x in 1 until w - 1) {
+            val i = y * w + x
+            val v = (4 * l[i] - l[i - 1] - l[i + 1] - l[i - w] - l[i + w]).toDouble()
+            sum += v; sq += v * v; n++
+        }
+        if (n == 0) return 0.0
+        val m = sum / n
+        return sq / n - m * m
+    }
+
+    // ------------------------------------------------------------------ generazione
+    fun generate(engineKey: String, name: String, params: Params) {
+        if (picked.isEmpty()) return
+        val id = store.newId()
+        val label = engineOptions().firstOrNull { it.key == engineKey }?.label ?: engineKey
+        val job = Job(id, name.trim().ifBlank { SimpleDateFormat("'Modello' dd/MM HH:mm", Locale.ITALY).format(Date()) },
+            System.currentTimeMillis(), engineKey, label, "running", "Preparazione…", params = params)
+        val dir = store.dir(id).apply { mkdirs() }
+        // la foto principale diventa input_0
+        val order = listOf(picked[mainPhoto]) + picked.filterIndexed { i, _ -> i != mainPhoto }
+        order.forEachIndexed { i, f -> f.copyTo(File(dir, "input_$i.jpg"), overwrite = true) }
+        update(job)
+        picked.clear(); thumbs.clear(); mainPhoto = 0
+        screen = Screen.Detail(id)
+        if (job.isLike) runLike(id) else if (job.isLib) runLib(id) else if (job.isMech) runMech(id) else if (job.isSg) runSg(id) else if (job.isPhone) runPhone(id) else runMac(id)
+    }
+
+    // ------------------------------------------------------------------ rielabora con un altro motore
+    /** Motori con cui si può rifare questo lavoro (stesse foto): tutti quelli pronti, anche lo stesso (nuovo tentativo). */
+    fun redoEngines(j: Job): List<EngineOption> =
+        if (j.engine == "composizione" || j.isLib || !store.file(j.id, "input_0.jpg").exists()) emptyList()
+        else engineOptions().filter { it.enabled }
+
+    /**
+     * Nuovo lavoro con le stesse foto (nello stesso ordine) e gli stessi parametri, ma un altro motore.
+     * Resta collegato all'originale per il confronto. Se il telefono sta già calcolando, aspetta il suo turno:
+     * due modelli insieme non stanno nella memoria del telefono.
+     */
+    fun redoWith(id: String, engineKey: String) {
+        val src = jobs[id] ?: return
+        val opt = engineOptions().firstOrNull { it.key == engineKey && it.enabled } ?: run { toast = "Motore non pronto"; return }
+        val nid = store.newId()
+        val dir = store.dir(nid).apply { mkdirs() }
+        var n = 0
+        for (i in 0 until 8) store.file(id, "input_$i.jpg").takeIf { it.exists() }?.let { it.copyTo(File(dir, "input_$n.jpg"), overwrite = true); n++ }
+        if (n == 0) { store.delete(nid); toast = "Le foto di questo lavoro non ci sono più"; return }
+        // l'orientamento di partenza dipende dal motore (TripoSG lavora già Z-su)
+        val params = src.params.copy(up = if (engineKey.startsWith("phone")) defaultUp(engineKey) else src.params.up)
+        val short = opt.label.substringAfter("· ").substringBefore(" (")
+        val job = Job(nid, "${src.name.substringBefore(" · ")} · $short", System.currentTimeMillis(), engineKey, opt.label,
+            "running", "In coda…", params = params, parent = id)
+        update(job)
+        screen = Screen.Detail(nid)
+        viewModelScope.launch(Dispatchers.Main) {
+            // in coda finché un altro calcolo del telefono è in corso
+            if (job.isPhone) while (true) {
+                val other = jobs.values.firstOrNull { it.id != nid && it.isRunning && it.isPhone && isComputing(it.id) } ?: break
+                if (nid in stopping || jobs[nid]?.isRunning != true) return@launch
+                jobs[nid]?.let { if (it.step.startsWith("In coda")) update(it.copy(step = "In coda: aspetto che finisca «${other.name}»…"), false) }
+                delay(2000)
+            }
+            if (jobs[nid]?.isRunning != true) return@launch
+            when {
+                job.isLike -> runLike(nid)
+                job.isMech -> runMech(nid)
+                job.isSg -> runSg(nid)
+                job.isPhone -> runPhone(nid)
+                else -> runMac(nid)
+            }
+        }
+    }
+
+    /** Lavori collegati (l'originale e le sue rielaborazioni), per passare dall'uno all'altro. */
+    fun relatedJobs(j: Job): List<Job> {
+        val root = j.parent?.takeIf { it in jobs } ?: j.id
+        return jobs.values.filter { it.id == root || it.parent == root }.sortedBy { it.created }
+    }
+
+    private fun update(j: Job, persist: Boolean = true, force: Boolean = false) {
+        // lavoro in arresto o già eliminato: il calcolo che sta uscendo non deve riscriverlo (né ricreare la cartella)
+        if (!force && (j.id in stopping || (j.id !in jobs && !j.isRunning))) return
+        jobs[j.id] = j
+        if (persist) store.save(j)
+        trackPhase(j)
+    }
+
+    /** Una fase del calcolo in corso (per mostrare a che punto è e quanto è durata ogni parte). */
+    data class Phase(val name: String, val start: Long, val end: Long? = null)
+
+    /** «Forma 3D: passo 3 di 15 · mancano…» → «Forma 3D»; «Scontorno del soggetto…» → «Scontorno del soggetto». */
+    private fun phaseName(step: String) = step.substringBefore(':').substringBefore('…').substringBefore(" · ").trim()
+
+    private fun trackPhase(j: Job) {
+        if (!(j.isRunning && j.isPhone)) { if (phases.containsKey(j.id)) phases.remove(j.id); return }
+        val now = System.currentTimeMillis()
+        val name = phaseName(j.step).ifBlank { return }
+        val list = phases[j.id].orEmpty()
+        if (list.lastOrNull()?.name == name) return
+        phases[j.id] = list.mapIndexed { i, p -> if (i == list.lastIndex && p.end == null) p.copy(end = now) else p } + Phase(name, now)
+    }
+
+    /** Durata tipica di un lavoro dello stesso tipo (l'ultimo finito con lo stesso motore), in secondi. */
+    fun typicalSeconds(j: Job): Int? = jobs.values.asSequence()
+        .filter { it.id != j.id && it.engine == j.engine && it.status == "done" }
+        .maxByOrNull { it.created }?.stats?.genSeconds?.takeIf { it > 0 }
+
+    /** Momento d'inizio del calcolo in corso (per la notifica e il tempo trascorso). */
+    fun runStart(id: String): Long = phases[id]?.firstOrNull()?.start ?: jobs[id]?.created ?: System.currentTimeMillis()
+
+    private fun step(id: String, text: String) {
+        Stop.check()
+        val j = jobs[id] ?: return
+        update(j.copy(step = text)); progress[id] = 0f
+    }
+
+    private fun prog(id: String, p: Float) { Stop.check(); viewModelScope.launch(Dispatchers.Main) { progress[id] = p } }
+
+    // ------------------------------------------------------------------ arresto e pulizia dei lavori
+    /**
+     * Avvia il calcolo di un lavoro in modo che si possa fermare: la coroutine è registrata e porta l'id del
+     * lavoro (Stop.tag), così «Ferma» interrompe anche il passo dell'IA in corso. Se il lavoro è in arresto non parte.
+     */
+    private fun work(id: String, dispatcher: kotlin.coroutines.CoroutineContext, block: suspend CoroutineScope.() -> Unit) {
+        if (id in stopping) return
+        val w = viewModelScope.launch(dispatcher + Stop.tag(id), block = block)
+        workers[id] = w
+        w.invokeOnCompletion {
+            workers.remove(id, w)
+            if (id in stopping && workers[id] == null) viewModelScope.launch(Dispatchers.Main) { finishStop(id) }
+        }
+    }
+
+    /** Il lavoro ha un calcolo vivo in questa sessione dell'app? */
+    fun isComputing(id: String): Boolean = workers[id]?.isActive == true
+
+    fun isStopping(id: String): Boolean = id in stopping
+
+    /**
+     * Ferma un lavoro in corso. Il passo dell'IA in corso si interrompe subito; i file già salvati restano.
+     * Se il lavoro risultava «in corso» ma nessun calcolo gira (rimasto a metà), si chiude subito.
+     * thenDelete = true: appena il calcolo è uscito, il lavoro e la sua cartella si eliminano.
+     */
+    fun stopJob(id: String, thenDelete: Boolean = false) {
+        val j = jobs[id] ?: return
+        if (thenDelete) deleteAfterStop.add(id)
+        if (!j.isRunning && !thenDelete) return
+        stopping.add(id)
+        Stop.request(id)
+        val w = workers[id]
+        if (w == null || !w.isActive) { finishStop(id); return }
+        update(j.copy(step = "Arresto in corso…"), persist = false, force = true)
+        w.cancel(Stop.Stopped(id))
+        // rete di sicurezza: un calcolo nativo che non risponde all'arresto non deve bloccare il lavoro per sempre
+        viewModelScope.launch(Dispatchers.Main) {
+            delay(20_000)
+            if (id in stopping) { workers.remove(id); finishStop(id) }
+        }
+    }
+
+    private fun finishStop(id: String) {
+        if (!stopping.remove(id) && id !in deleteAfterStop) return
+        Stop.clear(id); progress.remove(id); phases.remove(id); polling.remove(id)
+        if (deleteAfterStop.remove(id)) {
+            jobs.remove(id); store.delete(id)
+            if ((screen as? Screen.Detail)?.id == id) screen = Screen.History
+            toast = "Lavoro fermato ed eliminato"
+            return
+        }
+        val j = jobs[id] ?: return
+        val was = j.step.takeIf { it.isNotBlank() && it != "Arresto in corso…" }
+        // c'era già un modello finito (riprocesso, parti a parte): si torna a quello; altrimenti resta fermato
+        val hasModel = j.stats != null && store.file(id, "preview.bin").exists() && store.file(id, "modello.stl").exists()
+        if (hasModel) {
+            update(j.copy(status = "done", step = "Pronto", error = null), force = true)
+            meshVersion++
+            toast = "Fermato: resta il modello di prima"
+        } else {
+            update(j.copy(status = "error", step = "",
+                error = "Fermato da te" + (was?.let { " (era a: «$it»)." } ?: ".") +
+                    " Puoi rifarlo da capo con le stesse foto oppure eliminarlo."), force = true)
+            toast = "Lavoro fermato"
+        }
+    }
+
+    /** Il lavoro si può rifare da capo con le stesse foto e lo stesso motore? */
+    fun canRestart(j: Job): Boolean = !j.isRunning && j.engine != "composizione" &&
+        store.file(j.id, if (j.isLib) "lib.json" else "input_0.jpg").exists() &&
+        when {
+            j.isLib || j.isMech -> true
+            j.isLike -> likeReady
+            j.isSg -> sgReady
+            j.isPhone -> phoneReady
+            else -> macUrl.isNotBlank()
+        }
+
+    /** Rifà da capo un lavoro fermato o finito male: stesse foto, stesso motore e parametri; via i file a metà. */
+    fun restart(id: String) {
+        val j = jobs[id] ?: return
+        if (!canRestart(j)) return
+        Stop.clear(id)
+        val keep = Regex("^(input_\\d+\\.jpg|job\\.json|lib\\.json)$")
+        store.dir(id).listFiles()?.forEach { if (!keep.matches(it.name)) it.deleteRecursively() }
+        update(j.copy(status = "running", step = "Preparazione…", error = null, stats = null, remoteId = null,
+            created = System.currentTimeMillis()), force = true)
+        meshVersion++
+        if (j.isLike) runLike(id) else if (j.isLib) runLib(id) else if (j.isMech) runMech(id) else if (j.isSg) runSg(id) else if (j.isPhone) runPhone(id) else runMac(id)
+    }
+
+    /**
+     * Il lavoro ha un punto salvato da cui ripartire (passi della forma, forma finita, analisi della foto o volume)?
+     * Allora «Riprendi» evita di rifare da capo quello che era già fatto.
+     */
+    fun canResume(j: Job): Boolean {
+        if (j.isRunning || isComputing(j.id) || !store.file(j.id, "input_0.jpg").exists()) return false
+        fun has(vararg f: String) = f.all { store.file(j.id, it).exists() }
+        return when {
+            j.isSg -> sgReady && (has("sg_passi.json", "sg_passi.bin") || has("latent.json", "latent.bin"))
+            j.isLike -> false   // un minuto da capo: niente punto di ripresa
+            j.isPhone && !j.isLib && !j.isMech -> phoneReady && has("codes.json", "codes.bin")
+            else -> false
+        }
+    }
+
+    /** Fino a che punto era arrivato (per il pulsante «Riprendi»). */
+    fun resumePoint(j: Job): String {
+        fun has(vararg f: String) = f.all { store.file(j.id, it).exists() }
+        return when {
+            has("grid.json", "grid.bin") && (!j.isSg || has("latent.json")) -> "volume pronto, manca la rifinitura"
+            j.isSg && has("latent.json", "latent.bin") -> "forma pronta, manca la superficie"
+            j.isSg && has("sg_passi.json") -> runCatching {
+                val o = JSONObject(store.file(j.id, "sg_passi.json").readText()); "passo ${o.getInt("done")} di ${o.getInt("steps")}"
+            }.getOrDefault("passi della forma a metà")
+            else -> "analisi della foto fatta"
+        }
+    }
+
+    /** Riprende un lavoro interrotto dal punto salvato (stesse foto, motore e impostazioni del lavoro). */
+    fun resume(id: String) {
+        val j = jobs[id] ?: return
+        if (!canResume(j)) { restart(id); return }
+        Stop.clear(id)
+        update(j.copy(status = "running", step = "Ripresa…", error = null), force = true)
+        if (j.isSg) runSg(id) else runPhone(id)
+    }
+
+    /** Lavori finiti male o fermati, più cartelle rimaste a metà (senza job.json): quanti sono. */
+    fun brokenCount(): Int = jobs.values.count { it.status == "error" } + orphanDirs().size
+
+    private fun orphanDirs(): List<File> = (store.root.listFiles() ?: emptyArray())
+        .filter { it.isDirectory && it.name !in jobs && !workers.containsKey(it.name) && !File(it, "job.json").exists() }
+
+    /**
+     * Elimina tutti i lavori con errore o fermati e le cartelle rimaste a metà (senza job.json).
+     * I lavori in corso e quelli pronti non si toccano. Dice quanti MB ha liberato.
+     */
+    fun cleanBroken() {
+        val broken = jobs.values.filter { it.status == "error" && !workers.containsKey(it.id) }.map { it.id }
+        val orphans = orphanDirs()
+        viewModelScope.launch(Dispatchers.IO) {
+            fun size(f: File): Long = if (f.isDirectory) (f.listFiles() ?: emptyArray()).sumOf { size(it) } else f.length()
+            var bytes = 0L
+            broken.forEach { id -> store.dir(id).let { bytes += size(it); it.deleteRecursively() } }
+            orphans.forEach { bytes += size(it); it.deleteRecursively() }
+            withContext(Dispatchers.Main) {
+                broken.forEach { jobs.remove(it); progress.remove(it); phases.remove(it) }
+                (screen as? Screen.Detail)?.id?.let { if (it in broken) screen = Screen.History }
+                val n = broken.size + orphans.size
+                toast = if (n == 0) "Niente da pulire" else "Puliti $n lavori interrotti · liberati ${bytes / 1_000_000} MB"
+            }
+        }
+    }
+
+    private fun fail(id: String, e: Throwable) {
+        val j = jobs[id] ?: return
+        update(j.copy(status = "error", error = e.message ?: e.javaClass.simpleName))
+    }
+
+    // ------------------------------------------------------------------ libreria
+    val library = Library(app)
+    val libItems = mutableStateListOf<Library.Item>().apply { addAll(library.all()) }
+    var libBusy by mutableStateOf<String?>(null)
+    val libMatches = mutableStateListOf<Library.Match>()
+    var libSearchMsg by mutableStateOf("")
+    fun refreshLibrary() { libItems.clear(); libItems.addAll(library.all()) }
+
+    private fun libWork(label: String, block: suspend () -> String?) {
+        if (libBusy != null) return
+        libBusy = label
+        viewModelScope.launch(Dispatchers.Default) {
+            val msg = runCatching { block() }.getOrElse { "Non riuscito: ${it.message}" }
+            withContext(Dispatchers.Main) { libBusy = null; refreshLibrary(); msg?.let { toast = it } }
+        }
+    }
+
+    /** File STL/OBJ/3MF scelto dall'utente → libreria. */
+    fun libImport(uri: Uri, family: String) = libWork("Importo il modello…") {
+        var name = "Modello"
+        ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) name = c.getString(0) ?: name
+        }
+        val mesh = ctx.contentResolver.openInputStream(uri)!!.use { Library.import(name, it) }
+        if (mesh.tCount == 0) throw IllegalStateException("file senza triangoli")
+        library.add(mesh, name.substringBeforeLast('.'), family, "file", sg.takeIf { it.ready })
+        "«${name.substringBeforeLast('.')}» aggiunto alla libreria (${mesh.tCount} triangoli)."
+    }
+
+    /** Un modello dell'app → libreria. */
+    fun libAddJob(id: String, family: String) = libWork("Aggiungo alla libreria…") {
+        val j = jobs[id] ?: return@libWork null
+        val mesh = Mesh.load(store.file(id, "preview.bin"))
+        library.add(mesh, j.name, family, "Foto3D", sg.takeIf { it.ready })
+        "«${j.name}» aggiunto alla libreria."
+    }
+
+    fun libDelete(id: String) { library.delete(id); refreshLibrary() }
+    fun libSetFamily(id: String, family: String) { libItems.firstOrNull { it.id == id }?.let { library.rename(id, it.name, family) }; refreshLibrary() }
+
+    /** Lettore d'immagine installato (per sapere quali impronte sono di un lettore vecchio). */
+    val encoderNow: String? get() = Library.encoderTag(sg)
+    /** Modelli con impronte da rifare: formato vecchio (8 viste, sagome 48) o lettore diverso da quello installato. */
+    fun libStaleCount(): Int { val e = encoderNow; return libItems.count { it.stale(e) } }
+
+    /** Rifà viste, sagome, profondità e impronte nel formato attuale per i modelli che ne hanno bisogno. */
+    fun libRedescribe() = libWork("Rifaccio le impronte…") {
+        val e = encoderNow
+        val todo = library.all().filter { it.stale(e) }
+        var k = 0
+        for (it in todo) {
+            k++; withContext(Dispatchers.Main) { libBusy = "Rifaccio le impronte… $k/${todo.size}" }
+            library.describe(it.id, sg = sg.takeIf { s -> s.ready })
+        }
+        "Impronte aggiornate per ${todo.size} modelli (24 viste, sagome fini, profondità" + (if (e != null) ", contenuto)." else ").")
+    }
+
+    /** Cerca nella libreria (tua + pronta) i modelli più simili alla foto principale scelta. */
+    fun libSearch() {
+        val f = picked.getOrNull(mainPhoto) ?: return
+        if (libBusy != null) return
+        libBusy = "Cerco nella libreria…"; libMatches.clear(); libSearchMsg = ""
+        viewModelScope.launch(Dispatchers.Default) {
+            val r = runCatching {
+                val photo = Segmenter.decode(f, 1536)
+                val subs = Segmenter.subjects(photo)
+                val fg = subs.subjects.firstOrNull()?.bitmap ?: subs.all ?: throw IllegalStateException("soggetto non trovato")
+                val q = library.query(fg, sg.takeIf { it.ready }, depthEng)
+                lastQuery = q; lastQueryKey = photoKey(f)
+                fun cat(h: Catalog.Hit) = Library.Match(catItem(h.entry), h.score, h.view, h.iou, h.dino, h.aspect, h.azimuth, h.elevation, h.mirrored, h.contour)
+                // volto: la ricerca normale confronta la foto con modelli interi; qui si cerca anche solo la testa,
+                // e solo fra i modelli umani (teste, busti, parti del viso), dove un ritratto ha senso
+                val face = runCatching {
+                    if (!depthEng.hasLandmarks) null
+                    else Landmarks(ctx, depthEng.faceTask, depthEng.handTask).faces(fg, 1).firstOrNull()
+                }.getOrNull()
+                faceFound = face != null
+                val headHits = if (face == null) emptyList() else runCatching {
+                    val b = Landmarks.box(face, 1.6f)
+                    val up = (b[3] - b[1]) * 0.12f   // capelli e fronte sopra i punti del viso
+                    val x0 = b[0].toInt().coerceIn(0, fg.width - 2); val y0 = (b[1] - up).toInt().coerceIn(0, fg.height - 2)
+                    val x1 = b[2].toInt().coerceIn(x0 + 2, fg.width); val y1 = (b[3] - up * 0.5f).toInt().coerceIn(y0 + 2, fg.height)
+                    val head = Bitmap.createBitmap(fg, x0, y0, x1 - x0, y1 - y0)
+                    val hq = library.query(head, sg.takeIf { it.ready }, depthEng)
+                    catalog.search(hq, 6, "Umano").map(::cat) + catalog.search(q, 4, "Umano").map(::cat)
+                }.getOrDefault(emptyList())
+                val mine = library.search(q, 3)
+                val ready = catalog.search(q, 5).map(::cat)
+                (headHits + mine + ready).groupBy { it.item.id }.map { (_, v) -> v.maxBy { it.score } }
+                    .sortedByDescending { it.score }.take(6)
+            }
+            withContext(Dispatchers.Main) {
+                libBusy = null
+                r.onSuccess {
+                    libMatches.addAll(it)
+                    libSearchMsg = (if (faceFound) "Volto riconosciuto: ho cercato teste e busti fra i modelli umani. La libreria trova forme simili, " +
+                        "non la stessa persona: per la somiglianza vera genera con TripoSG con «Viso fine (478 punti)» acceso nelle Opzioni: la testa si adatta ai punti del tuo viso. " else "") + when {
+                        it.isEmpty() -> "Nessun modello in libreria: scarica la libreria pronta o cerca in rete."
+                        it.all { m -> m.weak } -> "Niente di davvero simile (somiglianza sotto ${(LibMatch.weakAt(it.any { m -> m.dino != null }) * 100).roundToInt()}%): " +
+                            "meglio generare con TripoSG, o cercare in rete."
+                        else -> ""
+                    }
+                }
+                    .onFailure { libSearchMsg = "Ricerca non riuscita: ${it.message}" }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ libreria pronta (release «libreria-v4»)
+    val catalog = Catalog(File(app.filesDir, "catalogo"))
+    var catCount by mutableStateOf(catalog.count)
+    var catDl by mutableStateOf<Float?>(null)
+    var catMsg by mutableStateOf("")
+    val catOnline: Boolean get() = BuildConfig.MODEL_URL.isNotBlank()
+    /** Indirizzo della libreria installata (i modelli si scaricano uno per volta dalla stessa release). */
+    private val catUrl: String get() = prefs.getString("cat_url", null) ?: BuildConfig.MODEL_URL.replace("/modello-v1", "/libreria-v5")
+    /** Release da provare, dalla più nuova: la v6 ha le parti MakeHuman (busti, teste, nasi, …) che alla v5 mancano. */
+    private val catUrls: List<String> get() = listOf("libreria-v6", "libreria-v5").map { BuildConfig.MODEL_URL.replace("/modello-v1", "/$it") }
+    @Volatile private var lastQuery: LibMatch.Query? = null
+    /** Di quale foto è lastQuery: i file scelti si chiamano sempre photo_N.jpg, quindi conta anche la data. */
+    @Volatile private var lastQueryKey: String? = null
+    @Volatile private var faceFound = false
+    private fun photoKey(f: File) = "${f.path}:${f.lastModified()}:${f.length()}"
+    /** L'impronta calcolata per la foto principale attuale, o null se era di un'altra foto. */
+    private fun currentQuery(): LibMatch.Query? = picked.getOrNull(mainPhoto)?.let { f -> lastQuery.takeIf { lastQueryKey == photoKey(f) } }
+
+    /** Voce della libreria pronta come «modello» da mostrare fra i risultati (id «cat:N»). */
+    private fun catItem(e: Catalog.Entry) = Library.Item("cat:${e.n}", e.name, e.family, 0L,
+        "Libreria pronta · ${e.license}" + (if (e.author.isNotBlank()) " · ${e.author}" else ""), e.size, catalog.hasDino,
+        catalog.formatVersion, catalog.encoder, e.info)
+
+    /** Anteprima di un modello: della tua libreria, della libreria pronta o di un risultato dalla rete. */
+    fun thumbFile(id: String): File? = when {
+        id.startsWith("cat:") -> catalog.entry(id.removePrefix("cat:").toInt())?.let { e ->
+            File(ctx.cacheDir, "anteprime_cat/${catalog.version}_${e.n}.jpg").also { f ->
+                if (!f.exists()) catalog.thumbBytes(e)?.let { f.parentFile?.mkdirs(); f.writeBytes(it) }
+            }
+        }
+        else -> library.thumb(id)
+    }
+
+    fun downloadCatalog() {
+        if (catDl != null || !catOnline) return
+        catDl = 0f; catMsg = "Collegamento a internet…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val tmp = File(ctx.filesDir, "catalogo.nuovo").apply { deleteRecursively(); mkdirs() }
+                // la più nuova pubblicata (se la v6 è ancora in preparazione su GitHub si prende la v5)
+                var url = catUrl; var c = MacClient(url); var lastErr: Exception? = null
+                for (u in catUrls) {
+                    val ok = runCatching { MacClient(u).download("/index.json", File(tmp, "index.json")) }
+                        .onFailure { lastErr = it as? Exception }.isSuccess
+                    if (ok) { url = u; c = MacClient(u); break }
+                }
+                if (!File(tmp, "index.json").exists()) throw lastErr ?: Exception("libreria non raggiungibile")
+                val sameUrl = url == catUrl
+                val meta = JSONObject(File(tmp, "index.json").readText())
+                if (sameUrl && meta.optLong("version") == catalog.version && catalog.installed) {
+                    tmp.deleteRecursively()
+                    withContext(Dispatchers.Main) { catDl = null; catMsg = "Libreria pronta già aggiornata ✓ (${catalog.count} modelli)" }
+                    return@launch
+                }
+                val sizes = meta.optJSONObject("files") ?: JSONObject()
+                val list = Catalog.INDEX_FILES.drop(1).filter { sizes.has(it) }
+                val total = list.sumOf { sizes.optLong(it) }.coerceAtLeast(1)
+                val free = android.os.StatFs(ctx.filesDir.path).availableBytes
+                if (free < total * 3 + 200_000_000L) throw Exception("Spazio libero insufficiente (servono circa ${(total * 3 + 200_000_000L) / 1_000_000} MB).")
+                var done = 0L
+                for (name in list) {
+                    val size = sizes.optLong(name)
+                    withContext(Dispatchers.Main) { catMsg = "Scarico $name (${size / 1_000_000} MB)…" }
+                    c.download("/$name", File(tmp, name)) { p -> viewModelScope.launch(Dispatchers.Main) { catDl = (done + p * size) / total } }
+                    done += size
+                    if (name.endsWith(".gz")) {
+                        // pacchetto 3: compresso per scaricare meno, scompattato subito (la ricerca legge i file diretti)
+                        withContext(Dispatchers.Main) { catMsg = "Scompatto $name…" }
+                        val gz = File(tmp, name)
+                        java.util.zip.GZIPInputStream(gz.inputStream().buffered(1 shl 16)).use { ins ->
+                            File(tmp, name.removeSuffix(".gz")).outputStream().use { ins.copyTo(it, 1 shl 16) }
+                        }
+                        gz.delete()
+                    }
+                }
+                // sostituzione: la libreria vecchia resta finché la nuova non è completa
+                val dst = catalog.dir
+                val old = File(ctx.filesDir, "catalogo.vecchio").apply { deleteRecursively() }
+                if (dst.exists()) dst.renameTo(old)
+                if (!tmp.renameTo(dst)) { old.renameTo(dst); throw Exception("impossibile salvare la libreria") }
+                old.deleteRecursively()
+                prefs.edit().putString("cat_url", url).apply()
+                File(ctx.cacheDir, "anteprime_cat").deleteRecursively()
+                catalog.invalidate()
+                val n = catalog.count
+                withContext(Dispatchers.Main) {
+                    catCount = n; catDl = null
+                    catMsg = if (n > 0) "Libreria pronta installata ✓ · $n modelli" + (if (catalog.hasDino) " con impronte IA" else "") else "Download incompleto: riprova."
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    catDl = null
+                    catMsg = "Download non riuscito: ${e.message}. Se la libreria è appena stata preparata su GitHub, aspetta che finisca e riprova."
+                }
+            }
+        }
+    }
+
+    fun deleteCatalog() {
+        catalog.dir.deleteRecursively(); catalog.invalidate(); catCount = 0; catMsg = "Libreria pronta tolta."
+        File(ctx.cacheDir, "anteprime_cat").deleteRecursively()
+    }
+
+    /** Modello della libreria pronta → tua libreria (mesh scaricata, sagome e impronte già pronte). */
+    private fun catFetch(n: Int): Library.Item {
+        val e = catalog.entry(n) ?: throw IllegalStateException("modello non trovato nell'indice")
+        val mesh = catalog.fetchModel(catUrl, e)
+        return library.addPrepared(mesh, e.name, e.family,
+            "Libreria pronta · ${e.license}" + (if (e.author.isNotBlank()) " · ${e.author}" else "") + " · ${e.url}",
+            e.size, catalog.descriptors(e), catalog.thumbBytes(e), catalog.formatVersion, catalog.encoder, e.info)
+    }
+
+    /** Solo aggiungere alla tua libreria (senza creare un modello). */
+    fun catAdd(m: Library.Match) = libWork("Scarico «${m.item.name}»…") {
+        val it = catFetch(m.item.id.removePrefix("cat:").toInt())
+        "«${it.name}» aggiunto alla libreria."
+    }
+
+    // ------------------------------------------------------------------ modelli dalla rete
+    var sketchfabToken by mutableStateOf(prefs.getString("sfToken", "") ?: "")
+        private set
+    var thingiverseToken by mutableStateOf(prefs.getString("tvToken", "") ?: "")
+        private set
+    fun updateSketchfabToken(t: String) { sketchfabToken = t.trim(); prefs.edit().putString("sfToken", sketchfabToken).apply() }
+    fun updateThingiverseToken(t: String) { thingiverseToken = t.trim(); prefs.edit().putString("tvToken", thingiverseToken).apply() }
+    private val web by lazy { WebModels(ctx.cacheDir) }
+    val webHits = mutableStateListOf<WebModels.Hit>()
+    var webBusy by mutableStateOf<String?>(null)
+    var webMsg by mutableStateOf("")
+    var webQuery by mutableStateOf("")
+
+    /** Cerca in rete i modelli dell'oggetto nella foto principale. text = parole tue (altrimenti quelle riconosciute). */
+    fun webSearch(text: String = webQuery) {
+        val f = picked.getOrNull(mainPhoto) ?: return
+        if (webBusy != null) return
+        webBusy = "Riconosco l'oggetto…"; webHits.clear(); webMsg = ""
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = runCatching {
+                val photo = Segmenter.decode(f, 1024)
+                val q = text.trim().ifBlank {
+                    web.labels(photo).firstOrNull() ?: throw IllegalStateException("oggetto non riconosciuto: scrivi tu cosa cercare (in inglese)")
+                }
+                withContext(Dispatchers.Main) { webQuery = q; webBusy = "Cerco «$q» su Sketchfab" + (if (thingiverseToken.isNotBlank()) " e Thingiverse…" else "…") }
+                val hits = ArrayList<WebModels.Hit>()
+                val errs = ArrayList<String>()
+                runCatching { hits.addAll(web.sketchfab(q)) }.onFailure { errs.add("Sketchfab: ${it.message}") }
+                if (thingiverseToken.isNotBlank()) runCatching { hits.addAll(web.thingiverse(q, thingiverseToken)) }.onFailure { errs.add("Thingiverse: ${it.message}") }
+                if (hits.isEmpty() && errs.isNotEmpty()) throw IllegalStateException(errs.joinToString("; "))
+                withContext(Dispatchers.Main) { webBusy = "Confronto ${hits.size} risultati con la foto…" }
+                // impronta della foto (se c'è TripoSG): ordina i risultati per contenuto
+                val qd = currentQuery()?.dino ?: if (sg.ready) runCatching {
+                    val subs = Segmenter.subjects(Segmenter.decode(f, 1536))
+                    (subs.subjects.firstOrNull()?.bitmap ?: subs.all)?.let { library.query(it, sg).dino }
+                }.getOrNull() else null
+                web.rank(hits, qd, sg.takeIf { it.ready }) to errs
+            }
+            withContext(Dispatchers.Main) {
+                webBusy = null
+                r.onSuccess { (list, errs) ->
+                    webHits.addAll(list.take(12))
+                    webMsg = (if (list.isEmpty()) "Nessun modello scaricabile trovato per «$webQuery»: prova altre parole (in inglese)." else "") +
+                        (if (errs.isNotEmpty()) " " + errs.joinToString("; ") else "")
+                }.onFailure { webMsg = "Ricerca in rete non riuscita: ${it.message}" }
+            }
+        }
+    }
+
+    /** Scarica un risultato dalla rete nella tua libreria; asBase = poi lo usa subito come base del modello. */
+    fun webUse(h: WebModels.Hit, family: String, asBase: Boolean, name: String, params: Params) {
+        if (webBusy != null) return
+        webBusy = "Scarico «${h.name}»…"
+        viewModelScope.launch(Dispatchers.Default) {
+            val r = runCatching {
+                val mesh = web.download(h, sketchfabToken, thingiverseToken) { s -> viewModelScope.launch(Dispatchers.Main) { webBusy = s } }
+                if (mesh.tCount == 0) throw IllegalStateException("file senza triangoli")
+                withContext(Dispatchers.Main) { webBusy = "Preparo le viste e le impronte…" }
+                val item = library.add(mesh, h.name.take(80), family,
+                    "${h.source} · ${h.license.ifBlank { "licenza da verificare" }}" + (if (h.author.isNotBlank()) " · ${h.author}" else "") + " · ${h.page}",
+                    sg.takeIf { it.ready })
+                val match = if (asBase) currentQuery()?.let { library.search(it, 1, setOf(item.id)).firstOrNull() }
+                    ?: Library.Match(item, 0f, 0, 0f, null, 1f) else null
+                item to match
+            }
+            withContext(Dispatchers.Main) {
+                webBusy = null; refreshLibrary()
+                r.onSuccess { (item, match) ->
+                    toast = "«${item.name}» aggiunto alla libreria."
+                    if (match != null) libUseBase(match, name, params)
+                }.onFailure { webMsg = "Download non riuscito: ${it.message}" }
+            }
+        }
+    }
+
+    /** Nuovo modello dal pezzo della libreria, girato come nella foto e con le proporzioni della foto. */
+    fun libUseBase(m: Library.Match, name: String, params: Params) {
+        if (picked.isEmpty()) return
+        if (m.item.id.startsWith("cat:")) {  // prima si scarica il modello dalla libreria pronta, poi si procede uguale
+            if (libBusy != null) return
+            libBusy = "Scarico «${m.item.name}»…"
+            viewModelScope.launch(Dispatchers.IO) {
+                val r = runCatching { catFetch(m.item.id.removePrefix("cat:").toInt()) }
+                withContext(Dispatchers.Main) {
+                    libBusy = null; refreshLibrary()
+                    r.onSuccess { libUseBase(m.copy(item = it), name, params) }.onFailure { libSearchMsg = "Download non riuscito: ${it.message}" }
+                }
+            }
+            return
+        }
+        val id = store.newId()
+        val job = Job(id, name.trim().ifBlank { m.item.name }, System.currentTimeMillis(), "phone-lib",
+            "Libreria · ${m.item.name}", "running", "Preparazione…", params = params)
+        val dir = store.dir(id).apply { mkdirs() }
+        val order = listOf(picked[mainPhoto]) + picked.filterIndexed { i, _ -> i != mainPhoto }
+        order.forEachIndexed { i, f -> f.copyTo(File(dir, "input_$i.jpg"), overwrite = true) }
+        File(dir, "lib.json").writeText(JSONObject().put("item", m.item.id).put("view", m.view).put("aspect", m.aspect.toDouble())
+            .put("score", m.score.toDouble()).put("az", m.azimuth.toDouble()).put("el", m.elevation.toDouble())
+            .put("mirror", m.mirrored).put("trust", m.trust).toString())
+        update(job)
+        picked.clear(); thumbs.clear(); mainPhoto = 0; libMatches.clear()
+        screen = Screen.Detail(id)
+        runLib(id)
+    }
+
+    private fun runLib(id: String) {
+        work(id, Dispatchers.Default) {
+            try {
+                val j = jobs[id] ?: return@work
+                val dir = store.dir(id)
+                val o = JSONObject(File(dir, "lib.json").readText())
+                val itemId = o.getString("item")
+                val src = Mesh.load(library.model(itemId))
+                val view = o.optInt("view"); val asp = o.optDouble("aspect", 1.0).toFloat()
+                var az = o.optDouble("az", view * 45.0).toFloat(); var el = o.optDouble("el", 12.0).toFloat()
+                var mirrored = o.optBoolean("mirror", false)
+                withContext(Dispatchers.Main) { step(id, "Allineo il modello alla foto…") }
+                // allineamento fine sul modello vero: la libreria dà la vista a passi di 45°, qui si cerca al grado
+                var alignIou: Float? = null
+                var q: LibMatch.Query? = null
+                runCatching {
+                    val photo = Segmenter.decode(File(dir, "input_0.jpg"), 1536)
+                    val subs = Segmenter.subjects(photo)
+                    val fg = subs.subjects.firstOrNull()?.bitmap ?: subs.all ?: return@runCatching
+                    val qq = library.query(fg, null); q = qq
+                    val pose = LibMatch.align(src, qq, az, el)
+                    az = pose.azimuth; el = pose.elevation; mirrored = pose.mirrored; alignIou = pose.iou
+                }
+                withContext(Dispatchers.Main) { step(id, "Adatto il modello della libreria…") }
+                // girato (e se serve specchiato) perché il lato visto nella foto stia davanti (−Y)
+                val turned = LibMatch.orient(src, az, mirrored, 1f)
+                // larghezza: rapporto della sagoma della foto su quello del modello visto come nella foto
+                val k = (q?.let { qq ->
+                    val im = LibMatch.render(LibMatch.normalized(turned), 0f, el, 128)
+                    val ma = LibMatch.silhouette(im.alpha, 128, 128, 48).second
+                    qq.aspect / kotlin.math.max(1e-3f, ma)
+                } ?: asp).coerceIn(0.8f, 1.25f)
+                val mesh = LibMatch.orient(src, az, mirrored, k)
+                // misura: quota reale se data, altrimenti quella del modello in libreria
+                val ext = mesh.extents()
+                val p = j.params
+                val f = p.dimMm?.let { d ->
+                    val ref = when (p.dimAxis) { "altezza" -> ext[2]; "larghezza" -> ext[0]; "profondita" -> ext[1]; else -> maxOf(ext[0], ext[1], ext[2]) }
+                    if (ref > 1e-6f) d / ref else 1f
+                } ?: 1f
+                val (mn, mx) = mesh.bounds()
+                val cx = (mn[0] + mx[0]) / 2; val cy = (mn[1] + mx[1]) / 2
+                for (v in 0 until mesh.vCount) {
+                    mesh.pos[v * 3] = (mesh.pos[v * 3] - cx) * f; mesh.pos[v * 3 + 1] = (mesh.pos[v * 3 + 1] - cy) * f
+                    mesh.pos[v * 3 + 2] = (mesh.pos[v * 3 + 2] - mn[2]) * f
+                }
+                File(dir, "input_0.jpg").takeIf { it.exists() }?.copyTo(File(dir, "prep.png"), overwrite = true)
+                mesh.save(File(dir, "preview.bin"))
+                MeshIO.writeStl(mesh, File(dir, "modello.stl"))
+                MeshIO.write3mf(mesh, File(dir, "modello.3mf"), j.name)
+                val vol = mesh.volume() / 1000.0
+                val name = libItems.firstOrNull { it.id == itemId }?.name ?: "modello"
+                val notes = listOfNotNull(
+                    "Base dalla libreria: «$name» (somiglianza ${(o.optDouble("score") * 100).roundToInt()}%, ${o.optString("trust", "discreta")}).",
+                    "Girato di ${az.roundToInt()}°" + (if (mirrored) ", specchiato" else "") + " come nella foto (vista da ${el.roundToInt()}° d'alzo)" +
+                        (alignIou?.let { "; sagoma combacia al ${(it * 100).roundToInt()}%" } ?: "") + ".",
+                    "Larghezza adattata alla foto ×${"%.2f".format(Locale.ITALY, k)}.",
+                    if (o.optString("trust") == "debole") "Somiglianza debole: controlla che sia l'oggetto giusto, o genera con TripoSG." else null,
+                    "Per aggiungere o sostituire parti: «Aggiungi dettagli» (Componi), anche con altri pezzi della libreria.")
+                val stats = Stats(mesh.extents().map { (it * 10).roundToInt() / 10f }, mesh.tCount, true,
+                    (vol * 10).roundToInt() / 10.0, (vol * 1.24).roundToInt(), notes, 0)
+                withContext(Dispatchers.Main) {
+                    jobs[id]?.let { update(it.copy(status = "done", step = "Pronto", error = null, stats = stats)) }
+                    meshVersion++
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) { fail(id, e) }
+            }
+        }
+    }
+
+    /** Pezzo meccanico: sagoma → profilo → cilindri, filetti ISO, dadi (geometria esatta, in mm). */
+    private fun runMech(id: String) {
+        work(id, Dispatchers.Default) {
+            val t0 = System.currentTimeMillis()
+            try {
+                val dir = store.dir(id)
+                val j = jobs[id] ?: return@work
+                withContext(Dispatchers.Main) { step(id, "Scontorno del pezzo…") }
+                val photo = Segmenter.decode(File(dir, "input_0.jpg"), 2400)
+                val subs = Segmenter.subjects(photo)
+                // più pezzi nella foto: si prende il più grande
+                val fg = subs.subjects.firstOrNull()?.bitmap ?: subs.all ?: throw IllegalStateException("Nessun pezzo trovato nella foto.")
+                File(dir, "prep.png").outputStream().use { fg.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                withContext(Dispatchers.Main) { step(id, "Misure, filetti e superficie…") }
+                val p = j.params
+                val res = it.nik.foto3d.engine.Mechanical.make(fg, p.dimMm, p.dimAxis)
+                val mesh = res.mesh
+                // centrato sul piatto, appoggiato su z = 0 (già in mm)
+                val (mn, mx) = mesh.bounds()
+                val cx = (mn[0] + mx[0]) / 2; val cy = (mn[1] + mx[1]) / 2
+                for (v in 0 until mesh.vCount) { mesh.pos[v * 3] -= cx; mesh.pos[v * 3 + 1] -= cy; mesh.pos[v * 3 + 2] -= mn[2] }
+                mesh.save(File(dir, "preview.bin"))
+                MeshIO.writeStl(mesh, File(dir, "modello.stl"))
+                MeshIO.write3mf(mesh, File(dir, "modello.3mf"), j.name)
+                val vol = mesh.volume() / 1000.0
+                val notes = ArrayList(res.notes)
+                if (subs.subjects.size > 1) notes.add(0, "Nella foto ci sono ${subs.subjects.size} pezzi: ricostruito il più grande. Per gli altri, una foto ciascuno.")
+                val stats = Stats(mesh.extents().map { (it * 10).roundToInt() / 10f }, mesh.tCount, true,
+                    (vol * 10).roundToInt() / 10.0, (vol * 1.24).roundToInt(), notes, ((System.currentTimeMillis() - t0) / 1000).toInt())
+                withContext(Dispatchers.Main) {
+                    jobs[id]?.let { update(it.copy(status = "done", step = "Pronto", error = null, stats = stats)) }
+                    meshVersion++
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) { fail(id, e) }
+            }
+        }
+    }
+
+    /** Somiglianza pronta: punti del viso (aiuti) e testa deformabile (v2 o libreria pronta). */
+    // (letto anche durante la costruzione: niente proprietà dichiarate più sotto, solo file)
+    val likeReady: Boolean get() = DepthEngine.get(ctx).hasLandmarks &&
+        (File(ctx.filesDir, "testa_v2/testa.bin").exists() || File(ctx.filesDir, "catalogo/testa.bin").exists())
+
+    /**
+     * Somiglianza: nessun motore pesante. Testa deformabile adattata ai punti del viso, capelli e corpo dalla sagoma
+     * della foto, tutto in un volume solo (vedi Likeness). Busto oppure mini figura.
+     */
+    private fun runLike(id: String) {
+        work(id, Dispatchers.Default) {
+            val t0 = System.currentTimeMillis()
+            try {
+                val dir = store.dir(id)
+                val j = jobs[id] ?: return@work
+                if (!depthEng.hasLandmarks) throw IllegalStateException("Mancano i punti del viso: in Opzioni scarica gli «aiuti per la forma».")
+                val tpl = headTemplate() ?: throw IllegalStateException("Manca la testa deformabile: apri l'app una volta con internet " +
+                    "(si scarica da sola, 1 MB) oppure scarica la libreria pronta.")
+                withContext(Dispatchers.Main) { step(id, "Scontorno del soggetto…") }
+                val photo0 = Segmenter.decode(File(dir, "input_0.jpg"), 1536)
+                val prep = Segmenter.prepare(photo0, 512, 0.85f)
+                File(dir, "prep.png").outputStream().use { prep.preview.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                val fg = prep.fg
+                val photo = if (photo0.width == fg.width && photo0.height == fg.height) photo0
+                    else Bitmap.createScaledBitmap(photo0, fg.width, fg.height, true)
+                withContext(Dispatchers.Main) {
+                    jobs[id]?.let { update(it.copy(segmented = prep.segmented)) }
+                    step(id, "Punti del viso…")
+                }
+                val face = Landmarks(ctx, depthEng.faceTask, depthEng.handTask).faces(photo, 1).firstOrNull()
+                    ?: throw IllegalStateException("Nessun viso trovato nella foto: per la somiglianza serve un viso ben visibile, di fronte o quasi.")
+                val w = photo.width; val h = photo.height
+                val px = IntArray(w * h); photo.getPixels(px, 0, w, 0, 0, w, h)
+                val ap = IntArray(w * h); fg.getPixels(ap, 0, w, 0, 0, w, h)
+                val alpha = if (prep.segmented) FloatArray(w * h) { (ap[it] ushr 24) / 255f } else FloatArray(w * h) { 1f }
+                val style = if (j.engine == "phone-like-mini") Likeness.Style.MINI else Likeness.Style.BUST
+                val height = j.params.dimMm?.takeIf { j.params.dimAxis == "altezza" } ?: if (style == Likeness.Style.BUST) 120f else 90f
+                val res = Likeness.build(Likeness.Photo(px, alpha, w, h), face, tpl, style, height) { s, f ->
+                    // si chiama anche dai thread del calcolo in parallelo (senza il tag del lavoro): controllo per id
+                    if (Stop.isRequested(id)) throw Stop.Stopped(id)
+                    viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f }
+                }
+                val mesh = res.mesh
+                mesh.save(File(dir, "preview.bin"))
+                MeshIO.writeStl(mesh, File(dir, "modello.stl"))
+                MeshIO.write3mf(mesh, File(dir, "modello.3mf"), j.name)
+                runCatching { File(dir, "somiglianza.json").writeText(JSONObject(res.stats.mapValues { (_, v) -> if (v is List<*>) JSONArray(v) else v }).toString(2)) }
+                val vol = mesh.volume() / 1000.0
+                val notes = ArrayList(res.notes)
+                if (!prep.segmented) notes.add(0, "Scontorno non riuscito: il busto segue tutta la foto. Meglio una foto con lo sfondo uniforme.")
+                val stats = Stats(mesh.extents().map { (it * 10).roundToInt() / 10f }, mesh.tCount, true,
+                    (vol * 10).roundToInt() / 10.0, (vol * 1.24).roundToInt(), notes, ((System.currentTimeMillis() - t0) / 1000).toInt())
+                withContext(Dispatchers.Main) {
+                    jobs[id]?.let { update(it.copy(status = "done", step = "Pronto", error = null, stats = stats)) }
+                    meshVersion++
+                }
+            } catch (e: Throwable) {
+                val err = if (e is OutOfMemoryError) Exception("Memoria insufficiente per la somiglianza: chiudi le altre app e riprova.") else e
+                withContext(Dispatchers.Main) { fail(id, err) }
+            }
+        }
+    }
+
+    /**
+     * TripoSG: foto → caratteristiche → N passi (la forma) → superficie a strati → modello stampabile.
+     * Riprende da solo da quello che trova nella cartella del lavoro (lavoro interrotto): griglia finita →
+     * solo la rifinitura; latente finito → superficie; passi a metà → riparte dal passo salvato.
+     */
+    private fun runSg(id: String) {
+        work(id, Dispatchers.Default) {
+            val t0 = System.currentTimeMillis()
+            try {
+                val dir = store.dir(id)
+                val gridOk = File(dir, "grid.json").exists() && File(dir, "grid.bin").exists()
+                val latOk = File(dir, "latent.json").exists() && File(dir, "latent.bin").exists()
+                if (gridOk && latOk) {
+                    // ripresa: la forma e la griglia ci sono già, manca solo il modello stampabile
+                    withContext(Dispatchers.Main) { step(id, "Ripresa: forma e volume già pronti, rifinisco…") }
+                    val n = JSONObject(File(dir, "grid.json").readText()).getInt("n")
+                    sg.Query(sg.memory(TripoEngine.loadFloats(File(dir, "latent.bin")))).use { q ->
+                        finishSg(id, q, TripoEngine.loadFloats(File(dir, "grid.bin")), n, jobs[id]?.stats?.genSeconds)
+                    }
+                    return@work
+                }
+                val lat: FloatArray
+                if (latOk) {
+                    withContext(Dispatchers.Main) { step(id, "Ripresa: la forma è già pronta, passo alla superficie…") }
+                    lat = TripoEngine.loadFloats(File(dir, "latent.bin"))
+                } else {
+                    withContext(Dispatchers.Main) { step(id, "Scontorno del soggetto…") }
+                    val photo = Segmenter.decode(File(dir, "input_0.jpg"), 1536)
+                    // come TripoSG: soggetto centrato, 10% di margine per lato, fondo bianco
+                    val prep = Segmenter.prepare(photo, 256, 1f / 1.2f, bg = 255)
+                    File(dir, "prep.png").outputStream().use { prep.preview.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    Segmenter.saveDiagnostics(File(dir, "diagnosi"), "ingresso_TripoSG", photo, prep)
+                    withContext(Dispatchers.Main) {
+                        jobs[id]?.let { update(it.copy(segmented = prep.segmented)) }
+                        step(id, "Lettura dell'immagine (IA)…")
+                    }
+                    val cond = sg.encode(sg.pixels(prep.input, 256))
+                    // passi già fatti prima di una chiusura dell'app: valgono solo con le stesse impostazioni
+                    val ckJson = File(dir, "sg_passi.json"); val ckBin = File(dir, "sg_passi.bin")
+                    val steps: Int; val prec: String; val tokens: Int; val cfg: Float; val seed: Long
+                    var startStep = 0; var start: FloatArray? = null
+                    val ck = runCatching { JSONObject(ckJson.readText()) }.getOrNull()?.takeIf { ckBin.exists() }
+                    if (ck != null) {
+                        steps = ck.getInt("steps"); prec = ck.optString("prec", if (ck.optBoolean("full")) "fp32" else "q4"); tokens = ck.getInt("tokens")
+                        cfg = ck.getDouble("cfg").toFloat(); seed = ck.getLong("seed")
+                        startStep = ck.getInt("done")
+                        start = TripoEngine.loadFloats(ckBin)
+                    } else {
+                        steps = sgSteps; prec = sgPrec; tokens = sgTokens; cfg = sgCfgFrac; seed = System.currentTimeMillis()
+                    }
+                    // controllo prima di caricare: se il trasformatore non ci sta, meglio un messaggio chiaro
+                    // che Android che chiude l'app senza dire niente
+                    // profilo di memoria: livello scelto in base alla memoria libera adesso (un passo vale per ogni
+                    // livello: il latente è lo stesso, quindi una ripresa può anche cambiare livello)
+                    images.reset(); System.gc()
+                    var (tier, needMb) = sgPickTier(prec)
+                    val showWait: (String) -> Unit = { msg -> viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = msg), false) } } }
+                    // 16 bit: si aspetta al massimo un minuto, poi si ripiega sull'8 bit invece di farsi chiudere da Android
+                    if (tier == SgTier.Q16 && sg.hasQ8 && !awaitMemory(needMb, "", giveUpSec = 60, show = showWait)) {
+                        tier = SgTier.Q8; needMb = sg.weightsMb(SgTier.Q8) + 900
+                    }
+                    // se la memoria è occupata da altro, si aspetta invece di farsi chiudere da Android
+                    awaitMemory(needMb, if (tier.file == "transformer_fp32.onnx") "In Opzioni puoi scegliere «16 bit» (metà memoria, forma quasi identica) o «8 bit» (un quarto)." else "", show = showWait)
+                    val freeMb = availMb()
+                    val wMb = sg.weightsMb(tier)
+                    withContext(Dispatchers.Main) {
+                        val why = if (prec == "fp32" && tier != TripoSgEngine.Tier.FP32 && tier != TripoSgEngine.Tier.FP32_LEAN)
+                            (if (sgFp32Crashed) " (la piena precisione aveva chiuso l'app)" else " (memoria insufficiente per la piena precisione)")
+                            else if (prec == "q16" && tier != TripoSgEngine.Tier.Q16)
+                            (if (!sgHasQ16) " (16 bit non scaricato)" else if (sgQ16Crashed) " (il 16 bit aveva chiuso l'app)" else " (memoria insufficiente per il 16 bit)") else ""
+                        step(id, if (startStep > 0) "Forma 3D: ripresa dal passo ${startStep + 1} di $steps · ${tier.label}$why…"
+                                 else "Forma 3D: carico il motore · ${tier.label}$why (${wMb} MB di pesi, liberi ${freeMb} MB)…")
+                    }
+                    // segno di caricamento: se Android chiude l'app durante la piena precisione, al prossimo avvio si sa
+                    val isFp32 = tier.file == "transformer_fp32.onnx" || tier == SgTier.Q16
+                    if (isFp32) runCatching { sgLoadingMark.writeText(tier.name) }
+                    val tPass = System.currentTimeMillis()
+                    var paused = 0L
+                    val meta = JSONObject().put("steps", steps).put("prec", prec).put("full", prec == "fp32").put("tokens", tokens).put("cfg", cfg.toDouble()).put("seed", seed)
+                    lat = try { sg.sample(cond, tokens, steps, seed, tier, cfg, startStep, start,
+                        checkpoint = { done, x ->
+                            // dopo ogni passo il latente va su disco (mezzo MB): se Android chiude l'app si riprende da qui
+                            runCatching {
+                                TripoEngine.saveFloats(ckBin, x)
+                                val t = File(dir, "sg_passi.json.tmp"); t.writeText(JSONObject(meta.toString()).put("done", done).toString()); t.renameTo(ckJson)
+                            }
+                        }) { i, tot ->
+                        Stop.check()
+                        // rallentatore: memoria agli sgoccioli o telefono troppo caldo → pausa fra un passo e l'altro
+                        val p0 = System.currentTimeMillis()
+                        pauseWhileLowMemory { msg ->
+                            viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = "Forma 3D: passo $i di $tot · $msg"), false) } }
+                        }
+                        paused += System.currentTimeMillis() - p0
+                        val doneHere = (i - startStep).coerceAtLeast(1)
+                        val per = (System.currentTimeMillis() - tPass - paused) / 1000 / doneHere
+                        viewModelScope.launch(Dispatchers.Main) {
+                            jobs[id]?.let { update(it.copy(step = "Forma 3D: passo $i di $tot · mancano ~${fmtTime(((tot - i) * per).toInt())}"), true) }
+                            progress[id] = i.toFloat() / tot
+                        }
+                    }
+                    } finally { if (isFp32) sgLoadingMark.delete() }
+                    TripoEngine.saveFloats(File(dir, "latent.bin"), lat)
+                    File(dir, "latent.json").writeText(JSONObject(meta.toString()).toString())
+                    ckBin.delete(); ckJson.delete()
+                }
+                val n = sgRes
+                withContext(Dispatchers.Main) { step(id, "Superficie…") }
+                // la «memoria» del decoder si calcola una volta e serve sia alla griglia sia alla rifinitura
+                sg.Query(sg.memory(lat)).use { q ->
+                    val grid = sgGrid(id, q, n)
+                    TripoEngine.saveFloats(File(dir, "grid.bin"), grid)
+                    File(dir, "grid.json").writeText(JSONObject().put("n", n).put("engine", "triposg").toString())
+                    finishSg(id, q, grid, n, ((System.currentTimeMillis() - t0) / 1000).toInt())
+                }
+                if (autoParts) withContext(Dispatchers.Main) { refineParts(id, head = true, hands = true, auto = true) }
+            } catch (e: Throwable) {
+                val err = if (e is OutOfMemoryError) Exception("Memoria insufficiente: chiudi le altre app, oppure in Opzioni " +
+                    "scegli la versione ridotta o una griglia più bassa.") else e
+                withContext(Dispatchers.Main) { fail(id, err) }
+            }
+        }
+    }
+
+    private fun sgGrid(id: String, q: TripoSgEngine.Query, n: Int): FloatArray =
+        sg.grid(q, n) { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } }
+
+    private suspend fun finishSg(id: String, q: TripoSgEngine.Query, grid: FloatArray, n: Int, genSeconds: Int?) {
+        finishModel(id, grid, n, 0f, sg.bounds, base = null, dens = { pts -> q.values(pts) }, genSeconds = genSeconds, sgMode = true)
+    }
+
+    private fun runPhone(id: String, res: Int? = null, allowParts: Boolean = true) {
+        work(id, Dispatchers.Default) {
+            val t0 = System.currentTimeMillis()
+            try {
+                val dir = store.dir(id)
+                // ripresa di un lavoro interrotto: i codici (analisi della foto) e la griglia salvati valgono ancora
+                val codesOk = File(dir, "codes.json").exists() && File(dir, "codes.bin").exists()
+                val gridOk = codesOk && File(dir, "grid.json").exists() && File(dir, "grid.bin").exists()
+                val codes = if (codesOk) {
+                    withContext(Dispatchers.Main) { step(id, "Ripresa: analisi della foto già fatta…") }
+                    val shape = JSONArray(File(dir, "codes.json").readText()).let { a -> LongArray(a.length()) { a.getLong(it) } }
+                    TripoEngine.Codes(TripoEngine.loadFloats(File(dir, "codes.bin")), shape)
+                } else {
+                    withContext(Dispatchers.Main) { step(id, "Scontorno del soggetto…") }
+                    val photo = Segmenter.decode(File(dir, "input_0.jpg"), 1536)
+                    val prep = Segmenter.prepare(photo, engine.imageSize, engine.fgRatio)
+                    File(dir, "prep.png").outputStream().use { prep.preview.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    Segmenter.saveDiagnostics(File(dir, "diagnosi"), "ingresso_TripoSR", photo, prep)
+
+                    withContext(Dispatchers.Main) {
+                        jobs[id]?.let { update(it.copy(segmented = prep.segmented)) }
+                        step(id, "Analisi dell'immagine (IA)…")
+                    }
+                    engine.encode(prep.input).also { c ->
+                        TripoEngine.saveFloats(File(dir, "codes.bin"), c.data)
+                        File(dir, "codes.json").writeText(JSONArray(c.shape.toList()).toString())
+                    }
+                }
+
+                val (grid, n) = if (gridOk) {
+                    withContext(Dispatchers.Main) { step(id, "Ripresa: volume già calcolato…") }
+                    TripoEngine.loadFloats(File(dir, "grid.bin")) to JSONObject(File(dir, "grid.json").readText()).getInt("n")
+                } else {
+                    val n0 = res ?: resolution
+                    withContext(Dispatchers.Main) { step(id, "Calcolo del volume (${n0}³)…") }
+                    val g = engine.densityGrid(codes, n0) { prog(id, it) }
+                    TripoEngine.saveFloats(File(dir, "grid.bin"), g)
+                    File(dir, "grid.json").writeText(JSONObject().put("n", n0).toString())
+                    g to n0
+                }
+
+                finishPhone(id, codes, grid, n, ((System.currentTimeMillis() - t0) / 1000).toInt())
+                // testa e mani a parte subito dopo, se scelto «automatico»
+                if (allowParts && autoParts) withContext(Dispatchers.Main) { refineParts(id, head = true, hands = true, auto = true) }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) { fail(id, e) }
+            }
+        }
+    }
+
+    var photoColors by mutableStateOf(prefs.getBoolean("photoColors", true))
+        private set
+    fun updatePhotoColors(on: Boolean) { photoColors = on; prefs.edit().putBoolean("photoColors", on).apply() }
+    var fitSilhouette by mutableStateOf(prefs.getBoolean("fitSil", true))
+        private set
+    fun updateFitSilhouette(on: Boolean) { fitSilhouette = on; prefs.edit().putBoolean("fitSil", on).apply() }
+
+    /** Finitura «Bianco (per la stampa)»: anteprima, OBJ, PLY e GLB tutti bianchi. I colori restano nel modello salvato:
+     *  si torna ai colori quando si vuole, senza rigenerare. STL e 3MF non hanno mai colori. */
+    var whiteFinish by mutableStateOf(prefs.getBoolean("whiteFinish", false))
+        private set
+    fun updateWhiteFinish(on: Boolean) { whiteFinish = on; prefs.edit().putBoolean("whiteFinish", on).apply() }
+    fun shown(m: Mesh?): Mesh? = if (m != null && whiteFinish) Mesh(m.pos, m.idx, FloatArray(m.pos.size) { WHITE }) else m
+
+    /** Pre-elaborazione delle foto prima del motore (buchi, bordi, luce, riduzione di qualità). */
+    var enhanceInput by mutableStateOf(prefs.getBoolean("enhance", true).also { Preprocess.enabled = it })
+        private set
+    fun updateEnhanceInput(on: Boolean) { enhanceInput = on; Preprocess.enabled = on; prefs.edit().putBoolean("enhance", on).apply() }
+
+    var delightPhotos by mutableStateOf(prefs.getBoolean("delight", true))
+        private set
+    fun updateDelight(on: Boolean) { delightPhotos = on; prefs.edit().putBoolean("delight", on).apply() }
+
+    /**
+     * Colori dalle foto vere: la principale e, se ci sono, le altre foto dello stesso oggetto (lati, retro).
+     * null se nessuna foto si riesce ad allineare. Serve sempre (allineamento, sagoma fedele, guida della forma e testa):
+     * «Colori dalla foto vera» spento toglie solo i colori, non più anche la forma.
+     */
+    private fun photoColorizer(dir: File, n: Int, sgMode: Boolean = false, show: ((String, Float) -> Unit)? = null): PhotoColor? {
+        val r = if (sgMode) sg.bounds else engine.radius
+        val files = (0 until 8).map { File(dir, "input_$it.jpg") }.filter { it.exists() }
+        return try {
+            val views = ArrayList<PhotoColor.Photo>()
+            for ((k, f) in files.withIndex()) {
+                val i = f.name.removePrefix("input_").removeSuffix(".jpg").toIntOrNull() ?: k
+                val tag = if (files.size > 1) "Foto ${k + 1} di ${files.size}" else "Foto"
+                show?.invoke("$tag: scontorno…", k.toFloat() / files.size)
+                // tante foto grandi occupano molta memoria: se il telefono è agli sgoccioli si aspetta qui
+                pauseWhileLowMemory { msg -> show?.invoke("$tag: $msg", k.toFloat() / files.size) }
+                try {
+                    val photo = Segmenter.decode(f, 1536)
+                    val prep = Segmenter.prepare(photo, engine.imageSize, engine.fgRatio)
+                    // diagnosi di ogni vista (anche di quelle scartate, che restano segnate come tali)
+                    Segmenter.saveDiagnostics(File(dir, "diagnosi"), "vista_$i", photo, prep)
+                    if (!prep.segmented && i > 0) {
+                        File(dir, "diagnosi/vista_${i}_SCARTATA.txt").writeText(
+                            "vista non usata per i colori: ${prep.reason.ifEmpty { "scontorno non riuscito" }}\n")
+                        show?.invoke("$tag: scartata (scontorno non riuscito)", (k + 1f) / files.size)
+                        continue
+                    }
+                    show?.invoke("$tag: carico i colori a piena risoluzione…", (k + 0.5f) / files.size)
+                    // la principale a piena risoluzione (dettagli del davanti), le altre a 2048: bastano per lati e retro
+                    // e 8 foto a 4096 non stanno nella memoria di un telefono
+                    val hi = Segmenter.decode(f, if (i == 0) 4096 else 2048)
+                    val scale = hi.width.toFloat() / photo.width
+                    views.add(PhotoColor.Photo(hi, prep, scale, isMain = i == 0))
+                    hi.recycle()  // i pixel sono già copiati nella vista
+                } catch (e: Throwable) {
+                    if (e is kotlinx.coroutines.CancellationException) throw e  // «Ferma»: non va inghiottito
+                    if (e is OutOfMemoryError) { System.gc(); show?.invoke("$tag: saltata, memoria piena", (k + 1f) / files.size) }
+                    runCatching { File(dir, "diagnosi").mkdirs(); File(dir, "diagnosi/vista_${i}_ERRORE.txt").writeText("$e\n") }
+                }
+            }
+            if (views.isEmpty()) null else PhotoColor(views, 2.5f * 2f * r / (n - 1), delightPhotos,
+                // TripoSG: la foto principale è sempre «davanti», il motore non stima colori, il retro si riempie dal davanti
+                // TripoSG mette l'oggetto nel suo orientamento «naturale» (non quello della foto): si provano tutte
+                // le direzioni attorno; niente colori stimati; il retro senza foto si riempie dal davanti
+                mainAngles = if (sgMode) (0 until 8).toList() else listOf(0, 4), estimatedBase = !sgMode, fillBack = sgMode)
+        } catch (e: Throwable) {
+            if (e is kotlinx.coroutines.CancellationException) throw e
+            null
+        }
+    }
+
+    private suspend fun finishPhone(id: String, codes: TripoEngine.Codes, grid: FloatArray, n: Int, genSeconds: Int?) =
+        finishModel(id, grid, n, engine.threshold, engine.radius,
+            base = { pts -> engine.query(codes, pts, wantDensity = false, wantColor = true).second!! },
+            dens = { pts -> engine.query(codes, pts, wantDensity = true, wantColor = false).first!! },
+            genSeconds = genSeconds, sgMode = false)
+
+    /**
+     * Foto col grandangolo (focale equivalente sotto 28 mm: fotocamera frontale, selfie): da vicino la prospettiva
+     * ingrandisce il naso e fa rientrare orecchie e fianchi, e il motore ricostruisce proprio quella forma.
+     * Solo un avviso nelle note del modello, con il rimedio.
+     */
+    private fun wideAngleNote(dir: File): String? {
+        val wide = ArrayList<String>()
+        for (i in 0 until 8) {
+            val f = File(dir, "input_$i.jpg").takeIf { it.exists() } ?: continue
+            val mm = runCatching {
+                android.media.ExifInterface(f.path).getAttributeInt(android.media.ExifInterface.TAG_FOCAL_LENGTH_IN_35MM_FILM, 0)
+            }.getOrDefault(0)
+            if (mm in 1..27) wide.add("${i + 1} (${mm} mm)")
+        }
+        if (wide.isEmpty()) return null
+        return "Foto col grandangolo: ${wide.joinToString()}. Da vicino deforma le proporzioni (sul viso: naso più grande, " +
+            "orecchie e guance che rientrano). Per teste e persone: fotocamera posteriore, zoom 2× e almeno 1 m di distanza."
+    }
+
+    /** Colori neutri per i motori senza colori (TripoSG): poi li sostituiscono le foto. */
+    private val neutral: (FloatArray) -> FloatArray = { pts -> FloatArray(pts.size) { 0.75f } }
+
+    /** Dal volume al modello stampabile, uguale per i motori del telefono (stesso sistema di riferimento). */
+    private suspend fun finishModel(
+        id: String, grid0: FloatArray, n: Int, thr: Float, r: Float,
+        base: ((FloatArray) -> FloatArray)?, dens: (FloatArray) -> FloatArray, genSeconds: Int?, sgMode: Boolean,
+    ) {
+        val j = jobs[id] ?: return
+        val p = j.params
+        val baseOf = base ?: neutral
+        // con più foto questa parte dura: ogni passaggio si vede (testo e percentuale), non resta ferma su «Superficie»
+        val showP: (String, Float) -> Unit = { s, f ->
+            Stop.check()
+            viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f.coerceIn(0f, 1f) }
+        }
+        val pc = photoColorizer(store.dir(id), n, sgMode, showP)
+        var grid = grid0
+        val notesExtra = ArrayList<String>()
+        wideAngleNote(store.dir(id))?.let { notesExtra.add(it) }
+        if (pc != null) runCatching {
+            // allineamento sull'oggetto intero, poi (se scelto) il volume si rifila sulla sagoma delle foto
+            showP("Allineo le foto al modello: punti della superficie…", 0f)
+            val sp = Parts.surfacePoints(grid, n, thr, r, 60_000)
+            if (base != null) showP("Allineo le foto al modello: colori stimati…", 0.05f)
+            val sb = baseOf(sp)
+            pc.prime(sp, sb) { done, tot ->
+                if (done < tot) showP("Allineo le foto al modello: foto ${done + 1} di $tot (cerco da che lato è stata scattata)…",
+                    0.1f + 0.9f * done / tot)
+            }
+            if (pc.photoCount > 1) notesExtra.add("Foto allineate al modello: ${pc.fittedCount} di ${pc.photoCount}" +
+                (if (pc.fittedCount < pc.photoCount) " (le altre non combaciano con la sagoma e sono state ignorate)." else "."))
+            if (fitSilhouette) {
+                showP("Rifilo la sagoma sulle foto…", 0f)
+                val g2 = grid.copyOf()
+                val rem = pc.carve(g2, n, thr, r, 6, if (sgMode) 0.85f else 0f)
+                val tot = grid.count { it > thr }
+                // se toglierebbe troppo, l'allineamento è sbagliato: meglio non toccare
+                if (rem in 1 until (tot * 0.25f).toInt()) {
+                    grid = g2
+                    notesExtra.add("Sagoma rifilata sulle foto: tolto il ${(rem * 100f / tot).roundToInt()}% di volume in eccesso ai contorni.")
+                }
+            }
+        }
+        // guida della forma: davanti dalla profondità della foto (viso e mani più fini), retro dalla libreria o
+        // dalle altre foto, mani ricostruite dai punti. Tutto finisce anche nel rapporto di prova.
+        var densFn = dens
+        val report = JSONObject().put("motore", if (sgMode) "TripoSG" else "TripoSR").put("griglia", n).put("foto", (pc?.allFits()?.size ?: 0))
+        val tGuide = System.currentTimeMillis()
+        if (pc != null && (guideDepth || guideLib || guideHandParts || guideHead)) runCatching {
+            val fits = pc.allFits()
+            val mf = fits.firstOrNull { it.photo.isMain } ?: return@runCatching
+            report.put("allineamento_foto", mf.iou.toDouble())
+            if (mf.iou < 0.7f) { notesExtra.add("Guida della forma saltata: la foto non combacia abbastanza col modello."); return@runCatching }
+            val show: (String) -> Unit = { s -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = s), false) } } }
+            val lib = if (guideLib) runCatching { show("Cerco in libreria un modello per il retro…"); libGuideFor(mf.photo.prep.fg, report,
+                fits.drop(1).filter { it.iou >= 0.7f }.take(2).map { it.photo.prep.fg }) }.getOrNull() else null
+            val lm = if (depthEng.hasLandmarks) Landmarks(ctx, depthEng.faceTask, depthEng.handTask) else null
+            // la guida cambia il volume: si lavora su una copia (l'originale si salva dopo, in «Rielabora»)
+            if (grid === grid0) {
+                val rt = Runtime.getRuntime()
+                val free = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
+                if (free < grid0.size * 4L * 13 / 10) {
+                    notesExtra.add("Guida della forma saltata: memoria insufficiente per una copia del volume a ${n}³ (prova una griglia più bassa).")
+                    return@runCatching
+                }
+                grid = grid0.copyOf()
+            }
+            val out = GuideRunner.run(grid, n, thr, r, fits, depthEng.takeIf { it.ready }, lm,
+                GuideRunner.Opts(guideDepth, guideFace, guideHands, guideStrength, head = guideHead), lib, show)
+            notesExtra.addAll(out.notes)
+            report.put("guida", JSONObject(out.stats.mapValues { (_, v) -> if (v is Map<*, *>) JSONObject(v) else v }))
+            out.source?.let { src -> densFn = { pts -> dens(src(pts)) } }
+            // testa completa dai punti del viso: riempie il retro e i lati che la foto non vede (solo aggiunge)
+            val tpl = if (guideHead && out.faces.isNotEmpty()) headTemplate() else null
+            if (guideHead && out.faces.isNotEmpty() && tpl == null)
+                notesExtra.add("Testa dai punti del viso: serve la libreria pronta aggiornata (v5, con la testa deformabile).")
+            if (tpl != null) {
+                show("Adatto la testa ai punti del viso…")
+                val k = HandParts.slope(grid, n, thr, r)
+                val guides = ArrayList<HeadFit.Guide>()
+                out.faces.forEachIndexed { h, pts ->
+                    val js = JSONObject()
+                    val target = HeadFit.place(pts, mf.view, grid, n, thr, r)
+                    val fit0 = target?.let { HeadFit.fit(tpl, it) }
+                    // tutti i ~468 punti del viso per rifinire forme e posa (si tiene solo se migliora)
+                    val fit = fit0?.let { f0 -> runCatching { HeadFit.refineDense(tpl, f0, target) }.getOrNull() ?: f0 }
+                    val agree = fit?.let { HeadFit.agreement(it, mf.view, mf.photo.prep.mask) } ?: 0f
+                    js.put("messa", fit != null).put("errore_punti", (fit?.err ?: -1f).toDouble()).put("accordo_sagoma", agree.toDouble())
+                        .put("errore_punti_prima", (fit0?.err ?: -1f).toDouble()).put("punti_densi", fit?.densePoints ?: 0)
+                        .put("errore_denso", (fit?.denseErr ?: -1f).toDouble())
+                    fit?.let { f -> js.put("forme", JSONObject(f.topShapes(6).associate { it.first to it.second.toDouble() })) }
+                    val tag = if (out.faces.size > 1) "Testa ${h + 1}" else "Testa"
+                    when {
+                        fit == null -> notesExtra.add("$tag: non adattata (il viso non incontra il volume).")
+                        fit.err > 0.06f -> notesExtra.add("$tag: non usata, i punti del viso non tornano con una testa (errore ${(fit.err * 100).roundToInt()}%).")
+                        // la testa adattata ai punti è più affidabile della sagoma su cranio e nuca (capelli corti, colletto,
+                        // testa tagliata dal bordo): sotto il 60% è un'altra cosa, sopra si usa ritagliata sulla sagoma
+                        agree < 0.6f -> notesExtra.add("$tag: non usata, cadrebbe fuori dalla sagoma (${(agree * 100).roundToInt()}%).")
+                        else -> {
+                            val g = HeadFit.guide(fit, mf.view, 0.85f, k, thr, mf.photo.prep.mask)
+                            val ch = HeadFit.apply(grid, n, r, g)
+                            guides.add(g); js.put("celle_aggiunte", ch)
+                            notesExtra.add("$tag: retro e lati completati dalla testa adattata ai punti del viso" +
+                                (if (fit.densePoints > 0) " (rifinita su ${fit.densePoints} punti)" else "") +
+                                " (accordo ${(agree * 100).roundToInt()}%" + (if (agree < 0.85f) ", ritagliata sulla sagoma della foto" else "") + ", " +
+                                "${ch} celle aggiunte; capelli e cappelli restano).")
+                        }
+                    }
+                    report.put(if (out.faces.size > 1) "testa_${h + 1}" else "testa", js)
+                }
+                if (guides.isNotEmpty()) {
+                    val inner = densFn
+                    densFn = { pts ->
+                        val o = inner(pts)
+                        for (q in 0 until pts.size / 3) for (g in guides) o[q] = g.value(pts[q * 3], pts[q * 3 + 1], pts[q * 3 + 2], o[q])
+                        o
+                    }
+                }
+            }
+            // mani ricostruite dai 21 punti (dopo la deformazione: la forma della mano non va toccata)
+            if (guideHandParts && out.hands.isNotEmpty()) {
+                val k = HandParts.slope(grid, n, thr, r)
+                val placed = ArrayList<HandParts.Hand>()
+                out.hands.forEachIndexed { h, pts ->
+                    val hand = HandParts.place(pts, mf.view, grid, n, thr, r)
+                    val agree = hand?.let { HandParts.agreement(it, mf.view, mf.photo.prep.mask) } ?: 0f
+                    report.put("mano_${h + 1}", JSONObject().put("messa", hand != null).put("accordo_sagoma", agree.toDouble()))
+                    if (hand == null) notesExtra.add("Mano ${h + 1}: non ricostruita (il polso non incontra il volume).")
+                    else if (agree < 0.85f) notesExtra.add("Mano ${h + 1}: non ricostruita, cadrebbe fuori dalla sagoma (${(agree * 100).roundToInt()}%).")
+                    else {
+                        HandParts.apply(grid, n, thr, r, hand, k)
+                        placed.add(hand)
+                        notesExtra.add("Mano ${h + 1}: ricostruita dai 21 punti (dita separate, accordo con la foto ${(agree * 100).roundToInt()}%).")
+                    }
+                }
+                if (placed.isNotEmpty()) {
+                    val inner = densFn
+                    densFn = { pts ->
+                        val o = inner(pts)
+                        for (q in 0 until pts.size / 3) for (hd in placed)
+                            o[q] = HandParts.blend(hd, pts[q * 3], pts[q * 3 + 1], pts[q * 3 + 2], o[q], thr, k)
+                        o
+                    }
+                }
+            }
+            Unit
+        }.onFailure { notesExtra.add("Guida della forma non riuscita: ${it.message}"); report.put("errore_guida", it.message ?: "") }
+        report.put("secondi_guida", (System.currentTimeMillis() - tGuide) / 1000.0)
+        val res = Printable.build(
+            grid, n, thr, r,
+            PrintParams(p.dimMm, p.dimAxis, p.flatBase, p.cutMm, p.up),
+            colorFn = { pts ->
+                val b = baseOf(pts)
+                (if (photoColors) pc?.let { runCatching { it.apply(pts, b) }.getOrNull() } else null) ?: b
+            },
+            densityFn = if (refineSurface) densFn else null,
+            progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
+        )
+        val dir = store.dir(id)
+        res.mesh.save(File(dir, "preview.bin"))
+        MeshIO.writeStl(res.mesh, File(dir, "modello.stl"))
+        MeshIO.write3mf(res.mesh, File(dir, "modello.3mf"), j.name)
+        val warn = ArrayList(res.warnings)
+        warn.addAll(0, notesExtra)
+        if (!j.segmented) warn.add(0, "Scontorno non riuscito: usata la foto intera, il risultato può contenere lo sfondo.")
+        val stats = Stats(res.dimsMm.map { (it * 10).roundToInt() / 10f }, res.mesh.tCount, true,
+            (res.volumeCm3 * 10).roundToInt() / 10.0, (res.volumeCm3 * 1.24).roundToInt(), warn,
+            genSeconds ?: j.stats?.genSeconds)
+        // rapporto di prova: numeri della guida, della libreria e del risultato, da mandare per tarare le soglie
+        runCatching {
+            report.put("nome", j.name).put("data", System.currentTimeMillis()).put("secondi_motore", genSeconds ?: JSONObject.NULL)
+                .put("facce", res.mesh.tCount).put("misure_mm", JSONArray(res.dimsMm.map { it.toDouble() }))
+                .put("note", JSONArray(warn)).put("versione_app", BuildConfig.VERSION_NAME)
+                .put("opzioni", JSONObject().put("profondita", guideDepth).put("forza", guideStrength.toDouble()).put("viso", guideFace)
+                    .put("preelaborazione", enhanceInput).put("mani", guideHands).put("mani_ricostruite", guideHandParts).put("testa_dai_punti", guideHead).put("retro_libreria", guideLib).put("acceleratore", accel))
+            File(dir, "rapporto.json").writeText(report.toString(2))
+        }
+        withContext(Dispatchers.Main) {
+            jobs[id]?.let { update(it.copy(status = "done", step = "Pronto", error = null, stats = stats)) }
+            meshVersion++
+        }
+    }
+
+    // ------------------------------------------------------------------ Mac
+    private fun runMac(id: String) {
+        work(id, Dispatchers.IO) {
+            try {
+                val j = jobs[id] ?: return@work
+                val dir = store.dir(id)
+                val photos = (0 until 8).map { File(dir, "input_$it.jpg") }.filter { it.exists() }
+                withContext(Dispatchers.Main) { step(id, "Invio foto al Mac…") }
+                val rid = MacClient(macUrl).submit(photos, 0, j.engine.removePrefix("mac:"), j.name, j.params)
+                withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(remoteId = rid)) } }
+                pollMac(id)
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) { fail(id, Exception("Invio al Mac fallito: ${e.message}")) }
+            }
+        }
+    }
+
+    private fun pollMac(id: String) {
+        if (id in stopping || !polling.add(id)) return
+        work(id, Dispatchers.IO) {
+            var failures = 0
+            try {
+                while (true) {
+                    val j = jobs[id] ?: break
+                    val rid = j.remoteId ?: break
+                    val s = try { MacClient(macUrl).status(rid).also { failures = 0 } } catch (e: Exception) {
+                        failures++
+                        if (failures > 300) throw Exception("Il Mac non risponde da 10 minuti.")
+                        withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = "Mac non raggiungibile, riprovo…"), false) } }
+                        delay(2000); continue
+                    }
+                    when (s.optString("status")) {
+                        "done" -> { fetchMacResult(id, s); break }
+                        "error" -> throw Exception(s.optString("error", "Errore sul Mac"))
+                        else -> {
+                            val extra = when {
+                                s.optInt("queue_pos") > 0 -> " · in coda, posizione ${s.optInt("queue_pos")}"
+                                s.has("elapsed_s") -> " · ${fmtTime(s.optInt("elapsed_s"))}"
+                                else -> ""
+                            }
+                            withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = s.optString("step") + extra), false) } }
+                        }
+                    }
+                    delay(2000)
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) { fail(id, e) }
+            } finally {
+                polling.remove(id)
+            }
+        }
+    }
+
+    private suspend fun fetchMacResult(id: String, s: JSONObject) {
+        val j = jobs[id] ?: return
+        val rid = j.remoteId ?: return
+        val dir = store.dir(id)
+        val c = MacClient(macUrl)
+        withContext(Dispatchers.Main) { step(id, "Scarico il modello…") }
+        val r = s.getJSONObject("result")
+        val files = r.optJSONArray("files")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
+        c.download("/api/jobs/$rid/files/modello.stl", File(dir, "modello.stl")) { prog(id, it) }
+        if ("modello.3mf" in files) c.download("/api/jobs/$rid/files/modello.3mf", File(dir, "modello.3mf"))
+        else File(dir, "modello.3mf").delete()
+        MeshIO.readStl(File(dir, "modello.stl")).save(File(dir, "preview.bin"))
+        val dims = r.getJSONArray("dimensioni_mm").let { a -> List(a.length()) { a.getDouble(it).toFloat() } }
+        val warn = r.optJSONArray("avvisi")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
+        val stats = Stats(dims, r.optInt("facce"), r.optBoolean("chiusa"),
+            if (r.isNull("volume_cm3")) null else r.getDouble("volume_cm3"),
+            if (r.isNull("grammi_pla_pieno")) null else r.getInt("grammi_pla_pieno"),
+            warn, if (s.isNull("generate_s")) j.stats?.genSeconds else s.optInt("generate_s"))
+        withContext(Dispatchers.Main) {
+            jobs[id]?.let { update(it.copy(status = "done", step = "Pronto", error = null, stats = stats)) }
+            meshVersion++
+        }
+    }
+
+    // ------------------------------------------------------------------ correzioni
+    // ------------------------------------------------------------------ testa e mani rifatte a parte (telefono)
+    var partsSymmetry by mutableStateOf(prefs.getString("sym", "auto") ?: "auto")
+        private set
+    fun updateSymmetry(v: String) { partsSymmetry = v; prefs.edit().putString("sym", v).apply() }
+    /** Spunta: testa e mani rifatte da sole dopo ogni generazione col telefono (altrimenti a mano dal modello). */
+    var autoParts by mutableStateOf(prefs.getBoolean("autoParts", false))
+        private set
+    fun updateAutoParts(on: Boolean) { autoParts = on; prefs.edit().putBoolean("autoParts", on).apply() }
+    /** Spunta: testa staccata con perno per stamparla a parte (viso senza supporti). */
+    var splitHead by mutableStateOf(prefs.getBoolean("splitHead", false))
+        private set
+    fun updateSplitHead(on: Boolean) { splitHead = on; prefs.edit().putBoolean("splitHead", on).apply() }
+    var printProfile by mutableStateOf(prefs.getString("printProfile", "standard") ?: "standard")
+        private set
+    fun updatePrintProfile(v: String) { printProfile = v; MeshIO.profile = v; prefs.edit().putString("printProfile", v).apply() }
+
+    /**
+     * Rifà testa e/o mani da sole (ritagliate dalla foto a piena risoluzione) e le sostituisce nel modello.
+     * Usa l'analisi del corpo già salvata: si aggiungono solo le analisi delle parti.
+     */
+    fun refineParts(id: String, head: Boolean, hands: Boolean, auto: Boolean = false, split: Boolean = splitHead) {
+        val j = jobs[id] ?: return
+        val sgMode = j.isSg
+        if (!j.isPhone || !store.file(id, if (sgMode) "latent.bin" else "codes.bin").exists()) return
+        if (id in stopping) return
+        update(j.copy(status = "running", step = "Cerco testa e mani…", error = null))
+        val sym = partsSymmetry
+        work(id, Dispatchers.Default) {
+            val t0 = System.currentTimeMillis()
+            val closers = ArrayList<AutoCloseable>()
+            try {
+                val dir = store.dir(id)
+                val thr = if (sgMode) 0f else engine.threshold; val r = if (sgMode) sg.bounds else engine.radius
+                // il modello del corpo: TripoSR (codici) o TripoSG (forma salvata → memoria del decoder)
+                val codes = if (sgMode) null else {
+                    val shape = JSONArray(File(dir, "codes.json").readText()).let { a -> LongArray(a.length()) { a.getLong(it) } }
+                    TripoEngine.Codes(TripoEngine.loadFloats(File(dir, "codes.bin")), shape)
+                }
+                val bodyQ = if (sgMode) sg.Query(sg.memory(TripoEngine.loadFloats(File(dir, "latent.bin")))).also { closers.add(it) } else null
+                val bodyDens: (FloatArray) -> FloatArray = if (bodyQ != null) { pts -> bodyQ.values(pts) }
+                    else { pts -> engine.query(codes!!, pts, wantDensity = true, wantColor = false).first!! }
+                val bodyCol: (FloatArray) -> FloatArray = if (sgMode) neutral
+                    else { pts -> engine.query(codes!!, pts, wantDensity = false, wantColor = true).second!! }
+                val n = JSONObject(File(dir, "grid.json").readText()).getInt("n")
+                val grid = TripoEngine.loadFloats(File(dir, "grid.bin"))
+                val photo = Segmenter.decode(File(dir, "input_0.jpg"), 1536)
+                val prep = Segmenter.prepare(photo, engine.imageSize, engine.fgRatio)
+                val regions = Parts.detect(prep, head || split, hands)
+                if (regions.isEmpty()) throw IllegalStateException(
+                    "Non trovo né testa né mani in questa foto (serve una figura con il viso visibile, di fronte).")
+                val body = Parts.register(grid, n, thr, r, prep.mask, prep.size)
+                val sign = if (body.ay > 0) 1f else -1f
+                val hi = Segmenter.decode(File(dir, "input_0.jpg"), 4096)  // ritagli dalla foto più grande possibile
+                val k = hi.width.toFloat() / photo.width
+
+                val carved = grid.copyOf()
+                // stampa a pezzi: mm per unità del modello (dalla misura attuale) e perno al collo
+                val mmPerUnit = (j.stats?.dims?.maxOrNull() ?: 80f) / Parts.occupiedMax(grid, n, thr, r)
+                var peg: Mesh? = null
+                var headIndex = -1
+                val parts3d = ArrayList<Triple<Mesh, Parts.Xform, (FloatArray) -> FloatArray>>()
+                val notes = ArrayList<String>()
+                for ((ri, rg) in regions.withIndex()) {
+                    val label = rg.kind.label
+                    withContext(Dispatchers.Main) { step(id, "${label.replaceFirstChar { it.uppercase() }}: analisi a parte (${ri + 1}/${regions.size})…") }
+                    val zone = Parts.zoneOf(rg, body)
+                    val xr = Parts.depthRange(grid, n, thr, r, zone, if (rg.kind == Parts.Kind.HEAD) 0.12f else 0.35f) ?: continue
+                    val isHead = rg.kind == Parts.Kind.HEAD
+                    val xf: Parts.Xform
+                    val partDens: (FloatArray) -> FloatArray
+                    val partCol: (FloatArray) -> FloatArray
+                    if (isHead && !head) {
+                        // testa non rifatta, solo staccata: si usa il modello del corpo così com'è
+                        xf = Parts.Xform(1f, 1f, 1f, 0f, 0f, 0f); partDens = bodyDens; partCol = bodyCol
+                    } else {
+                        // ritaglio della parte: colori dalla foto grande, contorno dallo scontorno
+                        val x0 = prep.toPhotoX(rg.u0) * k; val y0 = prep.toPhotoY(rg.v0) * k
+                        val x1 = prep.toPhotoX(rg.u1) * k; val y1 = prep.toPhotoY(rg.v1) * k
+                        val cx0 = x0.toInt().coerceIn(0, hi.width - 2); val cy0 = y0.toInt().coerceIn(0, hi.height - 2)
+                        val cx1 = x1.toInt().coerceIn(cx0 + 1, hi.width); val cy1 = y1.toInt().coerceIn(cy0 + 1, hi.height)
+                        val cut = cutoutRegion(hi, prep.fg, k, cx0, cy0, cx1, cy1)
+                        val pp: Segmenter.Prepared; val pg: FloatArray; val pn: Int
+                        if (sgMode) {
+                            // la parte da sola con TripoSG: ritaglio a piena risoluzione → forma propria
+                            pp = Segmenter.fromForeground(cut, 256, 1f / 1.2f, 255)
+                            val cond = sg.encode(sg.pixels(pp.input, 256))
+                            val ps = minOf(sgSteps, 30)
+                            val lat = sg.sample(cond, minOf(sgTokens, 1024), ps, System.currentTimeMillis(), sgPickTier().first, sgCfgFrac) { i, tot ->
+                                viewModelScope.launch(Dispatchers.Main) {
+                                    jobs[id]?.let { update(it.copy(step = "${label.replaceFirstChar { c -> c.uppercase() }}: forma a parte, passo $i di $tot"), false) }
+                                    progress[id] = 0.8f * i / tot
+                                }
+                            }
+                            val pq = sg.Query(sg.memory(lat)).also { closers.add(it) }
+                            pn = 97
+                            pg = sg.grid(pq, pn) { _, f -> prog(id, 0.8f + 0.2f * f) }
+                            partDens = { pts -> pq.values(pts) }; partCol = neutral
+                        } else {
+                            pp = Segmenter.fromForeground(cut, engine.imageSize, engine.fgRatio)
+                            val pcodes = engine.encode(pp.input)
+                            pn = 96
+                            pg = engine.densityGrid(pcodes, pn) { prog(id, it * 0.5f) }
+                            partDens = { pts -> engine.query(pcodes, pts, wantDensity = true, wantColor = false).first!! }
+                            partCol = { pts -> engine.query(pcodes, pts, wantDensity = false, wantColor = true).second!! }
+                        }
+                        val part = Parts.register(pg, pn, thr, r, pp.mask, pp.size, forceSign = sign)
+                        // parte → corpo, asse per asse: Y e Z dalle due sagome, X (profondità) dai centri
+                        fun bodyU(up: Float) = prep.toPrepU((pp.toPhotoX(up) + cx0) / k)
+                        fun bodyV(vp: Float) = prep.toPrepV((pp.toPhotoY(vp) + cy0) / k)
+                        val yA = body.y(bodyU(part.u(0f))); val yB = body.y(bodyU(part.u(1f)))
+                        val zA = body.z(bodyV(part.v(0f))); val zB = body.z(bodyV(part.v(1f)))
+                        val sy = yB - yA; val sz = zB - zA
+                        val dBody = Parts.depthCenter(grid, n, thr, r, zone.ya, zone.yb, zone.za, zone.zb) ?: continue
+                        // centro in profondità della parte nello stesso riquadro (non di tutto il ritaglio, che ha anche le spalle)
+                        val pya = (zone.ya - yA) / sy; val pyb = (zone.yb - yA) / sy
+                        val pza = (zone.za - zA) / sz; val pzb = (zone.zb - zA) / sz
+                        val dPart = Parts.depthCenter(pg, pn, thr, r, min(pya, pyb), max(pya, pyb), min(pza, pzb), max(pza, pzb))
+                            ?: Parts.depthCenter(pg, pn, thr, r, -r, r, -r, r) ?: continue
+                        val sx = (abs(sy) + abs(sz)) / 2
+                        xf = Parts.Xform(sx, sy, sz, dBody - sx * dPart, yA, zA)
+                    }
+                    val dens = partDens
+
+                    // testa staccata: perno nel collo del corpo, foro (con gioco) nella testa
+                    var hole: ((Float, Float, Float) -> Boolean)? = null
+                    if (isHead && split) {
+                        val neck = Parts.neckSection(grid, n, thr, r, zone, xr)
+                        if (neck != null) {
+                            val (nx, ny, nw) = neck
+                            val rMm = (nw * mmPerUnit * 0.22f).coerceIn(1.5f, 4f)
+                            val lenMm = (rMm * 1.6f).coerceIn(3f, 7f)
+                            val rad = rMm / mmPerUnit; val len = lenMm / mmPerUnit
+                            val ax = floatArrayOf(0f, zone.dy, zone.dz)
+                            // punto sul piano di taglio sopra il centro del collo
+                            val zq = if (abs(zone.dz) > 1e-3f) zone.cz - (ny - zone.cy) * zone.dy / zone.dz else zone.cz
+                            val c0 = floatArrayOf(nx, ny, zq)
+                            peg = Parts.cylinder(c0, ax, rad, -2f / mmPerUnit, len)
+                            val gioco = (0.2f / mmPerUnit) + 0.5f * (2f * r / (n - 1)) * 0.5f
+                            val rh = rad + gioco; val lh = len + 0.4f / mmPerUnit
+                            hole = { x, y, z ->
+                                val px = x - c0[0]; val py = y - c0[1]; val pz = z - c0[2]
+                                val tt = py * ax[1] + pz * ax[2]
+                                val qx = px; val qy = py - tt * ax[1]; val qz = pz - tt * ax[2]
+                                tt > -0.01f && tt < lh && qx * qx + qy * qy + qz * qz < rh * rh
+                            }
+                            notes.add("Testa staccata con perno Ø ${"%.1f".format(Locale.ITALY, rMm * 2)} mm × ${"%.1f".format(Locale.ITALY, lenMm)} mm (foro con 0,2 mm di gioco).")
+                        } else notes.add("Testa staccata senza perno (collo non trovato): incollala.")
+                    }
+                    var w = 0f; var mirror: Float? = null
+                    if (rg.kind == Parts.Kind.HEAD && sym != "nessuna") {
+                        mirror = Parts.bestMirror(zone, xr, xf, thr, dens)
+                        val a = Parts.asymmetry(zone, xr, xf, thr, dens, mirror)
+                        w = when (sym) {
+                            "piena" -> 1f
+                            "leggera" -> 0.4f
+                            else -> if (a > 0.12f) 0.75f else if (a > 0.06f) 0.4f else 0.15f  // auto: più è storto, più si pareggia
+                        }
+                        notes.add("Viso: asimmetria ${(a * 100).roundToInt()}% → simmetria ${(w * 100).roundToInt()}%.")
+                    }
+                    withContext(Dispatchers.Main) { step(id, "${label.replaceFirstChar { it.uppercase() }}: superficie fine…") }
+                    val cell = 2f * r / (n - 1)
+                    val m = if (isHead) 160 else 112
+                    val overlap = if (isHead && split) 0f else 2.5f * cell
+                    val mesh = Parts.partMesh(zone, xr, m, thr, xf, r, dens, w, overlap, mirror, hole) ?: continue
+                    Parts.carve(carved, n, r, zone, thr, xr)
+                    if (isHead && split) headIndex = parts3d.size
+                    parts3d.add(Triple(mesh, xf, partCol))
+                    if (!(isHead && !head)) notes.add("${label.replaceFirstChar { it.uppercase() }} rifatta a parte.")
+                }
+                if (parts3d.isEmpty()) throw IllegalStateException("Le parti trovate non si sono potute allineare al corpo.")
+
+                withContext(Dispatchers.Main) { step(id, "Unisco le parti al corpo…") }
+                val p = j.params
+                withContext(Dispatchers.Main) { step(id, "Colori dalle foto…") }
+                val pcol = photoColorizer(dir, n, sgMode)?.also { pcz ->
+                    // allineamento delle foto sull'oggetto intero, prima di colorare i pezzi
+                    runCatching {
+                        val sp = Parts.surfacePoints(grid, n, thr, r, 60_000)
+                        pcz.prime(sp, bodyCol(sp))
+                        if (fitSilhouette) {
+                            val g2 = carved.copyOf()
+                            val rem = pcz.carve(g2, n, thr, r, 6, if (sgMode) 0.85f else 0f)
+                            val tot = carved.count { it > thr }
+                            if (rem in 1 until (tot * 0.25f).toInt()) System.arraycopy(g2, 0, carved, 0, g2.size)
+                        }
+                    }
+                }
+                val res = Printable.build(
+                    carved, n, thr, r, PrintParams(p.dimMm, p.dimAxis, p.flatBase, p.cutMm, p.up),
+                    colorFn = { pts ->
+                        val base = bodyCol(pts)
+                        (if (photoColors) pcol?.let { runCatching { it.apply(pts, base) }.getOrNull() } else null) ?: base
+                    },
+                    progress = { s, f -> prog(id, f) },
+                    densityFn = if (refineSurface) bodyDens else null,
+                )
+                val all = arrayListOf(res.mesh)
+                peg?.let { pm -> all.add(Mesh(res.toPrint(pm.pos), pm.idx, pm.col)) }
+                val firstPart = all.size
+                val o = FloatArray(3)
+                for ((mesh, xf, colFn) in parts3d) {
+                    // colori della parte dal suo modello, poi coordinate di stampa come il corpo
+                    val q = FloatArray(mesh.pos.size)
+                    for (v in 0 until mesh.vCount) { xf.toPart(mesh.pos[v * 3], mesh.pos[v * 3 + 1], mesh.pos[v * 3 + 2], o); System.arraycopy(o, 0, q, v * 3, 3) }
+                    val base = runCatching { colFn(q) }.getOrNull()
+                    // la parte è in coordinate del corpo: i colori della foto si proiettano allo stesso modo
+                    mesh.col = if (base != null && pcol != null && photoColors) runCatching { pcol.apply(mesh.pos, base) }.getOrDefault(base) else base
+                    all.add(Mesh(res.toPrint(mesh.pos), mesh.idx, mesh.col ?: FloatArray(mesh.pos.size) { 0.8f }))
+                }
+                val merged = Parts.merge(all)
+                // il corpo senza testa è stato scalato sulla sua altezza: si riporta tutto alla misura di prima,
+                // appoggiato sul piatto e centrato
+                val prevMax = j.stats?.dims?.maxOrNull()
+                run {
+                    val (mn, mx) = merged.bounds()
+                    val cur = maxOf(mx[0] - mn[0], mx[1] - mn[1], mx[2] - mn[2])
+                    val f = if (prevMax != null && cur > 0f) prevMax / cur else 1f
+                    val cx = (mn[0] + mx[0]) / 2; val cy = (mn[1] + mx[1]) / 2
+                    for (v in 0 until merged.vCount) {
+                        merged.pos[v * 3] = (merged.pos[v * 3] - cx) * f
+                        merged.pos[v * 3 + 1] = (merged.pos[v * 3 + 1] - cy) * f
+                        merged.pos[v * 3 + 2] = (merged.pos[v * 3 + 2] - mn[2]) * f
+                    }
+                }
+                // testa staccata: accanto al corpo, appoggiata sul taglio (il foro guarda il piatto)
+                if (headIndex >= 0) {
+                    var v0 = 0
+                    for (q in 0 until firstPart + headIndex) v0 += all[q].vCount
+                    val v1 = v0 + all[firstPart + headIndex].vCount
+                    var hxMin = Float.MAX_VALUE; var hzMin = Float.MAX_VALUE; var bxMax = -Float.MAX_VALUE
+                    for (v in 0 until merged.vCount) {
+                        if (v in v0 until v1) { hxMin = min(hxMin, merged.pos[v * 3]); hzMin = min(hzMin, merged.pos[v * 3 + 2]) }
+                        else bxMax = max(bxMax, merged.pos[v * 3])
+                    }
+                    for (v in v0 until v1) { merged.pos[v * 3] += bxMax + 8f - hxMin; merged.pos[v * 3 + 2] -= hzMin }
+                }
+                File(dir, "prep.png").outputStream().use { prep.preview.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                merged.save(File(dir, "preview.bin"))
+                MeshIO.writeStl(merged, File(dir, "modello.stl"))
+                MeshIO.write3mf(merged, File(dir, "modello.3mf"), j.name)
+                val vol = merged.volume() / 1000.0
+                val stats = Stats(merged.extents().map { (it * 10).roundToInt() / 10f }, merged.tCount, true,
+                    (vol * 10).roundToInt() / 10.0, (vol * 1.24).roundToInt(),
+                    notes + res.warnings + (if (headIndex >= 0) "Due pezzi sullo stesso piatto: corpo con perno e testa con foro."
+                        else "Le parti rifatte si compenetrano col corpo: il programma di stampa le salda."),
+                    j.stats?.genSeconds)
+                withContext(Dispatchers.Main) {
+                    jobs[id]?.let { update(it.copy(status = "done", step = "Pronto", stats = stats)) }
+                    meshVersion++
+                    toast = "Parti rifatte in ${fmtTime(((System.currentTimeMillis() - t0) / 1000).toInt())}"
+                }
+            } catch (e: Throwable) {
+                val err = if (e is OutOfMemoryError) Exception("Memoria del telefono insufficiente: chiudi altre app e riprova.") else e
+                withContext(Dispatchers.Main) {
+                    if (auto) {
+                        // in automatico un insuccesso non rovina il modello: resta quello normale, già salvato
+                        jobs[id]?.let { update(it.copy(status = "done", step = "Pronto", error = null)) }
+                        toast = "Testa e mani a parte non applicate: ${err.message}"
+                    } else fail(id, err)
+                }
+            } finally {
+                closers.forEach { runCatching { it.close() } }
+            }
+        }
+    }
+
+    /** Ritaglio RGBA della parte: colori dalla foto grande, trasparenza dallo scontorno (più piccolo, scalato). */
+    private fun cutoutRegion(hi: Bitmap, fg: Bitmap, k: Float, x0: Int, y0: Int, x1: Int, y1: Int): Bitmap {
+        val w = x1 - x0; val h = y1 - y0
+        val rgb = Bitmap.createBitmap(hi, x0, y0, w, h)
+        val fx0 = (x0 / k).toInt().coerceIn(0, fg.width - 1); val fy0 = (y0 / k).toInt().coerceIn(0, fg.height - 1)
+        val fw = ((w / k).toInt()).coerceIn(1, fg.width - fx0); val fh = ((h / k).toInt()).coerceIn(1, fg.height - fy0)
+        val a = Bitmap.createScaledBitmap(Bitmap.createBitmap(fg, fx0, fy0, fw, fh), w, h, true)
+        val pc = IntArray(w * h); val pa = IntArray(w * h)
+        rgb.getPixels(pc, 0, w, 0, 0, w, h); a.getPixels(pa, 0, w, 0, 0, w, h)
+        for (i in pc.indices) pc[i] = (pa[i] and 0xFF000000.toInt()) or (pc[i] and 0x00FFFFFF)
+        return Bitmap.createBitmap(pc, w, h, Bitmap.Config.ARGB_8888)
+    }
+
+    /** Risoluzione della griglia con cui è stato calcolato un modello del telefono (null se non c'è). */
+    fun gridRes(id: String): Int? =
+        runCatching { JSONObject(store.file(id, "grid.json").readText()).getInt("n") }.getOrNull()
+
+    fun reprocess(id: String, params: Params, newRes: Int? = null) {
+        val j = jobs[id] ?: return
+        if (id in stopping || isComputing(id)) return
+        update(j.copy(status = "running", step = "Riprocesso…", error = null, params = params))
+        if (j.isLib) {
+            runLib(id)
+        } else if (j.isMech) {
+            runMech(id)  // si rifà tutto: bastano pochi secondi
+        } else if (j.isSg) {
+            work(id, Dispatchers.Default) {
+                try {
+                    val dir = store.dir(id)
+                    val lat = TripoEngine.loadFloats(File(dir, "latent.bin"))
+                    val old = JSONObject(File(dir, "grid.json").readText()).getInt("n")
+                    val n = newRes ?: old
+                    // la forma (il latente) è salvata: si rifà solo la superficie, niente passi
+                    if (n != old) withContext(Dispatchers.Main) { step(id, "Superficie a ${n}³…") }
+                    sg.Query(sg.memory(lat)).use { q ->
+                        val grid = if (n != old) sgGrid(id, q, n) else TripoEngine.loadFloats(File(dir, "grid.bin"))
+                        finishSg(id, q, grid, n, null)
+                        if (n != old) {  // salvata solo se è andata: in caso di errore resta la versione precedente
+                            TripoEngine.saveFloats(File(dir, "grid.bin"), grid)
+                            File(dir, "grid.json").writeText(JSONObject().put("n", n).put("engine", "triposg").toString())
+                        }
+                    }
+                } catch (e: Throwable) {
+                    val err = if (e is OutOfMemoryError) Exception("Memoria del telefono insufficiente per ${newRes}³: prova una griglia più bassa.") else e
+                    withContext(Dispatchers.Main) { fail(id, err) }
+                }
+            }
+        } else if (j.isPhone) {
+            work(id, Dispatchers.Default) {
+                try {
+                    val dir = store.dir(id)
+                    val shape = JSONArray(File(dir, "codes.json").readText()).let { a -> LongArray(a.length()) { a.getLong(it) } }
+                    val codes = TripoEngine.Codes(TripoEngine.loadFloats(File(dir, "codes.bin")), shape)
+                    val old = JSONObject(File(dir, "grid.json").readText()).getInt("n")
+                    // più dettaglio: si ricalcola solo la griglia dai codici già salvati (l'analisi della foto non si rifà)
+                    val (grid, n) = if (newRes != null && newRes != old) {
+                        withContext(Dispatchers.Main) { step(id, "Ricalcolo il volume a ${newRes}³…") }
+                        engine.densityGrid(codes, newRes) { prog(id, it) } to newRes
+                    } else TripoEngine.loadFloats(File(dir, "grid.bin")) to old
+                    finishPhone(id, codes, grid, n, null)
+                    if (n != old) {  // salvata solo se è andata: in caso di errore resta la versione precedente
+                        TripoEngine.saveFloats(File(dir, "grid.bin"), grid)
+                        File(dir, "grid.json").writeText(JSONObject().put("n", n).toString())
+                    }
+                } catch (e: Throwable) {
+                    val err = if (e is OutOfMemoryError) Exception("Memoria del telefono insufficiente per ${newRes}³: prova una risoluzione più bassa.") else e
+                    withContext(Dispatchers.Main) { fail(id, err) }
+                }
+            }
+        } else {
+            work(id, Dispatchers.IO) {
+                try {
+                    MacClient(macUrl).reprocess(j.remoteId ?: throw Exception("Lavoro Mac senza riferimento"), params)
+                    pollMac(id)
+                } catch (e: Throwable) { withContext(Dispatchers.Main) { fail(id, Exception("Mac: ${e.message}")) } }
+            }
+        }
+    }
+
+    fun canReprocess(j: Job): Boolean =
+        if (j.isMech || j.isLib) true else if (j.isPhone) store.file(j.id, "grid.bin").exists() else j.remoteId != null
+
+    fun delete(id: String) {
+        // un lavoro ancora vivo prima si ferma, poi si elimina: altrimenti il calcolo ricreerebbe la cartella
+        if (isComputing(id)) { stopJob(id, thenDelete = true); screen = Screen.History; return }
+        Stop.clear(id); stopping.remove(id); polling.remove(id)
+        jobs.remove(id); progress.remove(id); phases.remove(id); store.delete(id); screen = Screen.History
+    }
+
+    // ------------------------------------------------------------------ componi (oggetti aggiunti al modello)
+    fun openCompose(id: String) { screen = Screen.Compose(id) }
+
+    fun cacheDir(): File = ctx.cacheDir
+
+    /** Modelli pronti da usare come oggetti, per la pagina Componi. */
+    fun composableJobsJson(): String {
+        val arr = JSONArray()
+        store.all().filter { it.status == "done" && store.file(it.id, "preview.bin").exists() }.forEach {
+            arr.put(JSONObject().put("id", it.id).put("name", it.name))
+        }
+        // anche i pezzi della libreria (mani, occhiali, ruote…) si possono aggiungere e posizionare
+        library.all().forEach { arr.put(JSONObject().put("id", "lib" + it.id).put("name", "Libreria · ${it.name}")) }
+        return arr.toString()
+    }
+
+    /** La pagina consegna un'unica mesh (formato anteprima): diventa un nuovo modello. Ritorna l'id. */
+    fun saveComposition(name: String, bin: File): String {
+        val mesh = Mesh.load(bin)
+        require(mesh.tCount > 0) { "mesh vuota" }
+        val id = store.newId()
+        val dir = store.dir(id).apply { mkdirs() }
+        mesh.save(File(dir, "preview.bin"))
+        MeshIO.writeStl(mesh, File(dir, "modello.stl"))
+        MeshIO.write3mf(mesh, File(dir, "modello.3mf"), name)
+        val vol = mesh.volume() / 1000.0
+        val dims = mesh.extents().map { (it * 10).roundToInt() / 10f }
+        val stats = Stats(dims, mesh.tCount, true, (vol * 10).roundToInt() / 10.0, (vol * 1.24).roundToInt(),
+            listOf("Composizione: le parti si compenetrano di 1 mm e il programma di stampa le salda in un pezzo unico. " +
+                "Volume e grammi sono stimati per eccesso nelle zone dove le parti si sovrappongono."), null)
+        val job = Job(id, name.trim().ifBlank { "Composizione" }, System.currentTimeMillis(), "composizione", "Composizione",
+            "done", "Pronto", stats = stats)
+        store.save(job)
+        viewModelScope.launch(Dispatchers.Main) { jobs[id] = job; meshVersion++ }
+        return id
+    }
+
+    // ------------------------------------------------------------------ mini generatore 3D da testo (per Componi)
+    /** Pronto solo se ci sono sia il generatore di immagini sia il modello 3D del telefono. */
+    fun textTo3dMissing(): String = when {
+        !images.ready -> "Manca il generatore di immagini: Opzioni → «Scarica il generatore»."
+        !engine.ready -> "Manca il modello 3D del telefono: Opzioni → «Scarica il modello»."
+        else -> ""
+    }
+
+    /**
+     * Testo → immagine (SDXS) → 3D (TripoSR), tutto sul telefono. Ritorna subito l'id del nuovo modello;
+     * la pagina Componi ne segue l'avanzamento e, quando è pronto, lo aggiunge alla scena.
+     */
+    fun textTo3d(text: String): String {
+        if (textTo3dMissing().isNotEmpty() || text.isBlank()) return ""
+        val id = store.newId()
+        val job = Job(id, text.trim().take(60), System.currentTimeMillis(), "phone", "Testo → 3D", "running",
+            "Disegno l'oggetto…", params = Params(flatBase = false, up = defaultUp()))
+        store.dir(id).mkdirs()
+        viewModelScope.launch(Dispatchers.Main) { update(job) }
+        work(id, Dispatchers.Default) {
+            try {
+                val en = PromptTranslator.toEnglish(text).text
+                val bmp = if (useQuality && images.lcmReady)
+                    images.generateLcm(ImageEngine.forObject(en), System.currentTimeMillis(), lcmSteps, useHq && images.hqReady) { p, _ -> prog(id, p) }
+                else images.generate(ImageEngine.forObject(en), System.currentTimeMillis()) { p, _ -> prog(id, p) }
+                File(store.dir(id), "input_0.jpg").outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
+                // oggetto piccolo da aggiungere: griglia media, basta e fa prima
+                withContext(Dispatchers.Main) { runPhone(id, minOf(resolution, 160), allowParts = false) }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) { fail(id, e) }
+            }
+        }
+        return id
+    }
+
+    /** Stato di un modello per la pagina Componi: {status, step, progress, error}. */
+    fun jobStateJson(id: String): String {
+        val j = jobs[id] ?: store.load(id) ?: return JSONObject().put("status", "missing").toString()
+        return JSONObject().put("status", j.status).put("step", j.step).put("progress", (progress[id] ?: 0f).toDouble())
+            .put("error", j.error ?: "").toString()
+    }
+
+    fun openDetailLater(id: String) { viewModelScope.launch(Dispatchers.Main) { screen = Screen.Detail(id) } }
+    fun openImagesLater() { viewModelScope.launch(Dispatchers.Main) { screen = Screen.Images } }
+
+    // ------------------------------------------------------------------ anteprima, condivisione, salvataggio
+
+    suspend fun loadMesh(id: String): Mesh? = withContext(Dispatchers.IO) {
+        store.file(id, "preview.bin").takeIf { it.exists() }?.let { runCatching { Mesh.load(it) }.getOrNull() }
+    }
+
+    private fun safeName(j: Job) = j.name.replace(Regex("[^\\w\\- ]"), "").trim().replace(' ', '_').ifBlank { "modello" }
+
+    fun shareIntent(id: String, ext: String): Intent? {
+        val j = jobs[id] ?: return null
+        val src = store.file(id, "modello.$ext").takeIf { it.exists() } ?: return null
+        val named = store.file(id, "${safeName(j)}.$ext")
+        src.copyTo(named, overwrite = true)
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", named)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = if (ext == "3mf") "model/3mf" else "model/stl"
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(send, "Invia ${ext.uppercase()} a…")
+    }
+
+    /** Condivide un file qualsiasi del modello (con il nome del modello). */
+    fun shareFile(id: String, file: File, mime: String, title: String): Intent? {
+        val j = jobs[id] ?: return null
+        if (!file.exists()) return null
+        val named = store.file(id, "${safeName(j)}${file.name.substringAfter("modello").let { if (it == file.name) "_" + file.name else it }}")
+        file.copyTo(named, overwrite = true)
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", named)
+        return Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = mime; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, title)
+    }
+
+    fun hasDiagnostics(id: String) = store.file(id, "diagnosi").listFiles()?.isNotEmpty() == true
+
+    /** Tutti i file della cartella «diagnosi» in un solo zip, da mandare al PC (Drive, Telegram, mail). */
+    fun shareDiagnostics(id: String): Intent? {
+        val j = jobs[id] ?: return null
+        val files = store.file(id, "diagnosi").listFiles()?.filter { it.isFile }?.sortedBy { it.name } ?: return null
+        if (files.isEmpty()) return null
+        // nella cache (la ripulisce il sistema), non nella cartella del modello
+        val zip = File(File(ctx.cacheDir, "condivisi").apply { mkdirs() }, "${safeName(j)}_diagnosi_$id.zip")
+        java.util.zip.ZipOutputStream(zip.outputStream().buffered()).use { z ->
+            files.forEach { f -> z.putNextEntry(java.util.zip.ZipEntry(f.name)); f.inputStream().use { it.copyTo(z) }; z.closeEntry() }
+        }
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", zip)
+        return Intent.createChooser(Intent(Intent.ACTION_SEND).apply {
+            type = "application/zip"; putExtra(Intent.EXTRA_STREAM, uri); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }, "Invia la diagnosi dello scontorno a…")
+    }
+
+    var exportBusy by mutableStateOf(false)
+
+    /**
+     * Esporta: «leggero» (facce a scelta, STL+3MF), oppure OBJ / PLY con i colori per Blender, ZBrush, giochi.
+     * Poi apre la condivisione. faces = null → mesh completa.
+     */
+    fun export(id: String, format: String, faces: Int?, open: (Intent) -> Unit) {
+        val j = jobs[id] ?: return
+        exportBusy = true
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val full = Mesh.load(store.file(id, "preview.bin"))
+                if (whiteFinish) full.col = FloatArray(full.pos.size) { WHITE }
+                val m = if (faces != null) Light.decimate(full, faces) else full
+                if (format == "glb") {
+                    // texture dal modello pieno: il leggero tiene il dettaglio del colore, e si vede colorato ovunque
+                    val size = if (m.tCount <= 60_000) 2048 else 4096
+                    val at = Textured.bake(m, full, size)
+                    val png = java.io.ByteArrayOutputStream().also { bo ->
+                        Bitmap.createBitmap(at.argb, size, size, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, bo)
+                    }.toByteArray()
+                    val f = store.file(id, "modello${if (faces != null) "_${faces / 1000}k" else ""}${if (whiteFinish) "_bianco" else ""}.glb")
+                    Textured.writeGlb(m, at, png, f, j.name)
+                    val intent = shareFile(id, f, "model/gltf-binary", "Invia GLB con texture (${m.tCount / 1000}k facce) a…")
+                    withContext(Dispatchers.Main) { exportBusy = false; intent?.let(open) }
+                    return@launch
+                }
+                val tag = if (faces != null) "_${faces / 1000}k" else ""
+                val f = store.file(id, "modello$tag${if (whiteFinish && format in setOf("obj", "ply")) "_bianco" else ""}.$format")
+                when (format) {
+                    "stl" -> MeshIO.writeStl(m, f)
+                    "3mf" -> MeshIO.write3mf(m, f, j.name)
+                    "obj" -> Light.writeObj(m, f, j.name)
+                    "ply" -> Light.writePly(m, f)
+                }
+                val mime = mapOf("stl" to "model/stl", "3mf" to "model/3mf", "obj" to "model/obj", "ply" to "application/octet-stream")[format]!!
+                val intent = shareFile(id, f, mime, "Invia ${format.uppercase()}${if (faces != null) " leggero (${m.tCount / 1000}k facce)" else ""} a…")
+                withContext(Dispatchers.Main) { exportBusy = false; intent?.let(open) }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) { exportBusy = false; toast = "Esportazione non riuscita: ${e.message}" }
+            }
+        }
+    }
+
+    fun saveToDownloads(id: String) {
+        val j = jobs[id] ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = ArrayList<String>()
+            for (ext in listOf("3mf", "stl")) {
+                val src = store.file(id, "modello.$ext").takeIf { it.exists() } ?: continue
+                val name = "${safeName(j)}.$ext"
+                val cv = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, name)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "Download/Foto3D")
+                }
+                runCatching {
+                    val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return@runCatching
+                    ctx.contentResolver.openOutputStream(uri)?.use { out -> src.inputStream().use { it.copyTo(out) } }
+                    saved.add(name)
+                }
+            }
+            withContext(Dispatchers.Main) {
+                toast = if (saved.isEmpty()) "Salvataggio non riuscito" else "Salvati in Download/Foto3D: ${saved.joinToString()}"
+            }
+        }
+    }
+
+    companion object {
+        /** Bianco PLA: non 1.0, altrimenti in luce piena il modello «brucia» e non si leggono i dettagli. */
+        const val WHITE = 0.93f
+        fun fmtTime(s: Int) = if (s < 60) "$s s" else "${s / 60} min ${(s % 60).toString().padStart(2, '0')} s"
+    }
+}
