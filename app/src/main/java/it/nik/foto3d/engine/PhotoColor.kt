@@ -1,5 +1,7 @@
 package it.nik.foto3d.engine
 
+import it.nik.foto3d.mesh.ShadeSample
+
 import android.graphics.Bitmap
 import kotlin.math.abs
 import kotlin.math.cos
@@ -311,9 +313,10 @@ class PhotoColor(
 
     /**
      * Per lo «scalpello»: luminosità della foto principale (0..1, senza «togli le ombre»: qui le ombre servono,
-     * sono loro a dire la forma) e quanto bene la foto vede ogni punto (0..1). null se la foto non è allineata.
+     * sono loro a dire la forma), quanto bene la foto vede ogni punto (0..1) e il colore indipendente dalla luce
+     * (cromaticità r, g: un cambio di colore è disegno, non rilievo). null se la foto non è allineata.
      */
-    fun shading(world: FloatArray): Pair<FloatArray, FloatArray>? {
+    fun shading(world: FloatArray): ShadeSample? {
         val ph = views.firstOrNull { it.isMain } ?: return null
         val f = fits[ph] ?: return null
         if (f.iou < 0.7f) return null
@@ -328,7 +331,7 @@ class PhotoColor(
             cell[v] = if (gu in 0 until g && gv in 0 until g) gv * g + gu else -1
             if (cell[v] >= 0) front[cell[v]] = max(front[cell[v]], f.depth(world[v * 3], world[v * 3 + 1]))
         }
-        val lum = FloatArray(n); val vis = FloatArray(n)
+        val lum = FloatArray(n); val vis = FloatArray(n); val chroma = FloatArray(n * 2)
         val rgb = FloatArray(3)
         val saved = ph.light; ph.light = null
         try {
@@ -344,10 +347,12 @@ class PhotoColor(
                 if (vis[v] > 0f) {
                     sample(ph, ph.prep.toPhotoX(u) * ph.scale, ph.prep.toPhotoY(vv) * ph.scale, rgb, 0)
                     lum[v] = 0.299f * rgb[0] + 0.587f * rgb[1] + 0.114f * rgb[2]
+                    val sum = rgb[0] + rgb[1] + rgb[2] + 0.03f
+                    chroma[v * 2] = rgb[0] / sum; chroma[v * 2 + 1] = rgb[1] / sum
                 }
             }
         } finally { ph.light = saved }
-        return lum to vis
+        return ShadeSample(lum, vis, chroma)
     }
 
     /** Peso di visibilità per vertice (0..1) e colore della foto in col. */

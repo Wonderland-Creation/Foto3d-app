@@ -2398,7 +2398,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             densityFn = if (refineSurface) densFn else null,
             sculpt = refineSurface && sculptSurface,
             shadeFn = if (photoDetail > 0f && pc != null) { w -> runCatching { pc.shading(w) }.getOrNull() } else null,
-            shadeStrength = photoDetail * 1.5f,
+            shadeStrength = photoDetail / 0.6f,
             progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
         )
         val dir = store.dir(id)
@@ -2702,7 +2702,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     densityFn = if (refineSurface) bodyDens else null,
                     sculpt = refineSurface && sculptSurface,
                     shadeFn = if (photoDetail > 0f && pcol != null) { w -> runCatching { pcol.shading(w) }.getOrNull() } else null,
-                    shadeStrength = photoDetail * 1.5f,
+                    shadeStrength = photoDetail / 0.6f,
                 )
                 val all = arrayListOf(res.mesh)
                 peg?.let { pm -> all.add(Mesh(res.toPrint(pm.pos), pm.idx, pm.col)) }

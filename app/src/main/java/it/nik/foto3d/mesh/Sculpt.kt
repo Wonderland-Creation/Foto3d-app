@@ -1,9 +1,13 @@
 package it.nik.foto3d.mesh
 
 import kotlin.math.abs
+import kotlin.math.exp
+import kotlin.math.hypot
+import kotlin.math.ln
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.sqrt
+import kotlin.math.tanh
 
 /**
  * «Scalpello»: il passaggio che va dallo sbozzo alla superficie rifinita.
@@ -14,14 +18,17 @@ import kotlin.math.sqrt
  *    dei vicini (minimi quadrati, «QEF»). Su una faccia piana i piani coincidono e il vertice non si muove; su uno
  *    spigolo i piani si incrociano e il vertice va sullo spigolo vivo; su un angolo va sull'angolo. Il modello
  *    neurale da solo arrotonda gli spigoli: qui si ricostruiscono estendendo le facce finché si incontrano.
- * 3. [shadeDetail]: il dettaglio dalla foto. Si stima la luce della foto (armoniche sferiche del primo ordine)
- *    sulle normali attuali; dove la foto è più chiara o più scura di come sarebbe la superficie con quella luce,
- *    la superficie lì è inclinata diversamente. Si correggono le normali (solo la parte «fine» della differenza:
- *    quella lenta è colore del materiale, non forma) e si spostano i vertici finché i triangoli seguono le normali
- *    corrette. Pieghe, incisioni e lineamenti che il motore non ha visto tornano dalla foto vera.
+ * 3. [shadeDetail]: il dettaglio dalla foto. Si stimano la luce della foto (armoniche sferiche del primo ordine)
+ *    e il colore del materiale (albedo, che non attraversa i cambi di colore); dove la foto è più chiara o più scura
+ *    di come sarebbe la superficie con quella luce, la superficie lì è inclinata diversamente. Si correggono le
+ *    normali e si trova in un colpo solo (minimi quadrati sugli spigoli) lo spostamento dei vertici che dà quelle
+ *    normali. Pieghe, incisioni e lineamenti che il motore non ha visto tornano dalla foto vera, in misura giusta.
  *
  * Tutte le coordinate della mesh sono in celle di griglia; [toWorld] le porta nelle coordinate del modello.
  */
+/** Dalla foto, per ogni punto: luminosità 0..1, visibilità 0..1, cromaticità (r, g) indipendente dalla luce o null. */
+class ShadeSample(val lum: FloatArray, val vis: FloatArray, val chroma: FloatArray? = null)
+
 object Sculpt {
 
     class Adjacency(val vStart: IntArray, val vNb: IntArray, val fStart: IntArray, val vFace: IntArray)
@@ -182,61 +189,110 @@ object Sculpt {
         )
     }
 
-    /** Esito del dettaglio dalla foto, per il rapporto di prova. */
-    class ShadeReport(val used: Boolean, val vertices: Int, val lightStrength: Float, val note: String)
+    /**
+     * Esito del dettaglio dalla foto, per il rapporto di prova. relief = rilievo medio aggiunto (celle), edges = punti
+     * esclusi perché su un cambio di colore (disegni, scritte, cuciture di colore diverso).
+     */
+    class ShadeReport(val used: Boolean, val vertices: Int, val lightStrength: Float, val note: String,
+                      val relief: Float = 0f, val edges: Int = 0)
 
     /**
-     * Dettaglio dalla foto (shape-from-shading leggero). lum = luminosità 0..1 della foto principale per vertice,
-     * vis = quanto il vertice è visto bene da quella foto (0..1). strength 0..1. maxDisp = spostamento massimo in
-     * celle rispetto alla superficie di partenza (il dettaglio aggiunge rilievo, non cambia la forma).
+     * Dettaglio dalla foto (shape-from-shading). lum = luminosità 0..1 della foto principale per vertice, vis = quanto
+     * il vertice è visto bene da quella foto (0..1), chroma = due componenti di colore per vertice (Cb, Cr) o null.
+     * strength: 1 = rilievo nella misura che le ombre indicano, sotto 1 più leggero, sopra 1 accentuato.
+     * maxDisp = rilievo massimo in celle (limite morbido): il dettaglio aggiunge rilievo, non cambia la forma.
+     *
+     * Rispetto alla prima versione:
+     *  - modello moltiplicativo I = albedo · luce(n): l'albedo (colore del materiale) si stima con una media che non
+     *    attraversa i cambi di colore e i salti netti di luminosità, quindi strisce, scritte e disegni non diventano
+     *    rilievo e il rilievo vero sopravvive anche sopra un disegno;
+     *  - i vertici non inseguono più le normali a piccoli passi (arrivavano a 1/5–1/10 del rilievo vero): lo spostamento
+     *    lungo la normale si trova in un colpo solo, ai minimi quadrati su tutti gli spigoli della mesh (integrazione
+     *    di Poisson schermata, gradiente coniugato). Il rilievo esce nella misura giusta.
      */
     fun shadeDetail(m: Mesh, nor: FloatArray, adj: Adjacency, fixed: BooleanArray,
-                    lum: FloatArray, vis: FloatArray, strength: Float, maxDisp: Float = 0.6f,
-                    iterations: Int = 40): ShadeReport {
+                    lum: FloatArray, vis: FloatArray, strength: Float, maxDisp: Float = 2.5f,
+                    chroma: FloatArray? = null): ShadeReport {
         val nv = m.vCount
-        val use = BooleanArray(nv) { vis[it] > 0.25f && !fixed[it] && lum[it].isFinite() }
+        val use = BooleanArray(nv) { vis[it] > 0.25f && !fixed[it] && lum[it].isFinite() && lum[it] > 0.02f }
         val cnt = use.count { it }
         if (cnt < 500) return ShadeReport(false, cnt, 0f, "poche parti visibili nella foto")
 
-        // 1. luce della foto: I ≈ c0 + c·n (albedo media inclusa), due passi pesati per ignorare i punti strani
-        val c = DoubleArray(4)
-        val wRob = FloatArray(nv) { if (use[it]) vis[it] else 0f }
-        repeat(3) { pass ->
-            val A = Array(4) { DoubleArray(4) }; val b = DoubleArray(4)
-            for (v in 0 until nv) {
-                val w = wRob[v].toDouble(); if (w <= 0.0) continue
-                val f = doubleArrayOf(1.0, nor[v * 3].toDouble(), nor[v * 3 + 1].toDouble(), nor[v * 3 + 2].toDouble())
-                for (i in 0..3) { b[i] += w * f[i] * lum[v]; for (j in 0..3) A[i][j] += w * f[i] * f[j] }
+        // pesi fra vicini: bassi dove cambia il colore (chroma) o dove la luminosità salta di netto (bordo di un disegno)
+        val logI = FloatArray(nv) { if (use[it]) ln(lum[it]) else 0f }
+        val conf = FloatArray(nv) { if (use[it]) 1f else 0f }      // fiducia del dato: bassa sui bordi di colore
+        val wNb = FloatArray(adj.vNb.size)
+        var edgeVerts = 0
+        for (v in 0 until nv) {
+            if (!use[v]) continue
+            var minW = 1f
+            for (q in adj.vStart[v] until adj.vStart[v + 1]) {
+                val u = adj.vNb[q]
+                if (!use[u]) continue
+                var w = 1f
+                if (chroma != null) {
+                    val dc = hypot(chroma[v * 2] - chroma[u * 2], chroma[v * 2 + 1] - chroma[u * 2 + 1]) / CHROMA_SIGMA
+                    w *= exp(-dc * dc)
+                }
+                val dl = (logI[v] - logI[u]) / LOG_JUMP_SIGMA
+                w *= exp(-dl * dl)
+                wNb[q] = w
+                minW = min(minW, w)
             }
-            for (i in 0..3) A[i][i] += 1e-6
-            val sol = solve4(A, b) ?: return ShadeReport(false, cnt, 0f, "luce non stimabile")
-            System.arraycopy(sol, 0, c, 0, 4)
-            if (pass < 2) {
-                // Huber: i punti molto lontani dalla previsione (riflessi, scritte) pesano meno
-                var mad = 0.0; var k = 0
-                for (v in 0 until nv) if (use[v]) { mad += abs(lum[v] - pred(c, nor, v)); k++ }
-                val s = max(mad / max(k, 1) * 1.5, 0.01)
-                for (v in 0 until nv) if (use[v]) {
-                    val r = abs(lum[v] - pred(c, nor, v))
-                    wRob[v] = vis[v] * (if (r <= s) 1f else (s / r).toFloat())
+            if (minW < 0.3f) { conf[v] = minW / 0.3f; edgeVerts++ }
+        }
+
+        // 1. luce della foto e albedo, alternati: I ≈ a(v) · (c0 + c·n)
+        val alb = FloatArray(nv) { 1f }
+        val c = DoubleArray(4)
+        val wRob = FloatArray(nv) { if (use[it]) vis[it] * conf[it] else 0f }
+        val ratio = FloatArray(nv)
+        for (round in 0 until 3) {
+            repeat(2) { pass ->
+                val A = Array(4) { DoubleArray(4) }; val b = DoubleArray(4)
+                for (v in 0 until nv) {
+                    val w = wRob[v].toDouble(); if (w <= 0.0) continue
+                    val y = lum[v] / alb[v]
+                    val f = doubleArrayOf(1.0, nor[v * 3].toDouble(), nor[v * 3 + 1].toDouble(), nor[v * 3 + 2].toDouble())
+                    for (i in 0..3) { b[i] += w * f[i] * y; for (j in 0..3) A[i][j] += w * f[i] * f[j] }
+                }
+                for (i in 0..3) A[i][i] += 1e-6
+                val sol = solve4(A, b) ?: return ShadeReport(false, cnt, 0f, "luce non stimabile")
+                System.arraycopy(sol, 0, c, 0, 4)
+                if (pass == 0) {
+                    // Huber: i punti molto lontani dalla previsione (riflessi, ombre portate) pesano meno
+                    var mad = 0.0; var k = 0
+                    for (v in 0 until nv) if (use[v]) { mad += abs(lum[v] / alb[v] - pred(c, nor, v)); k++ }
+                    val s = max(mad / max(k, 1) * 1.5, 0.01)
+                    for (v in 0 until nv) if (use[v]) {
+                        val r = abs(lum[v] / alb[v] - pred(c, nor, v))
+                        wRob[v] = vis[v] * conf[v] * (if (r <= s) 1f else (s / r).toFloat())
+                    }
                 }
             }
+            // albedo = parte lenta del rapporto foto / luce, mediata solo fra vicini dello stesso colore
+            for (v in 0 until nv) ratio[v] = if (use[v]) (lum[v] / pred(c, nor, v).toFloat().coerceAtLeast(0.03f)) else 1f
+            val a = screenedSmooth(ratio, use, adj, wNb, ALBEDO_MU)
+            var mean = 0.0; var k = 0
+            for (v in 0 until nv) if (use[v]) { mean += a[v]; k++ }
+            mean /= max(k, 1)
+            for (v in 0 until nv) alb[v] = if (use[v]) (a[v] / mean.toFloat()).coerceIn(0.2f, 5f) else 1f
         }
         val lx = c[1].toFloat(); val ly = c[2].toFloat(); val lz = c[3].toFloat()
         val lLen = sqrt(lx * lx + ly * ly + lz * lz)
         // foto con luce del tutto piatta: le ombre non dicono niente sulla forma
-        if (lLen < 0.04f) return ShadeReport(false, cnt, lLen, "luce della foto troppo piatta")
+        if (lLen < 0.04f) return ShadeReport(false, cnt, lLen, "luce della foto troppo piatta", edges = edgeVerts)
 
-        // 2. differenza fra foto e superficie illuminata, poi solo la parte fine (la parte lenta è colore)
-        val res = FloatArray(nv) { v -> if (use[v]) lum[v] - pred(c, nor, v).toFloat() else 0f }
-        val low = smoothOnVisible(res, use, adj, 40)
-        val hp = FloatArray(nv) { v -> if (use[v]) res[v] - low[v] else 0f }
-        // salti netti di colore (bordi di disegni, scritte) non sono forma: si attenuano le differenze enormi
-        var spread = 0.0; for (v in 0 until nv) if (use[v]) spread += abs(hp[v]); spread /= cnt
-        val cap = (spread * 3).toFloat().coerceAtLeast(1e-3f)
+        // 2. differenza fra foto (senza albedo) e superficie illuminata; si tolgono riflessi e valori assurdi
+        val res = FloatArray(nv)
+        var spread = 0.0
+        for (v in 0 until nv) if (use[v]) { res[v] = lum[v] / alb[v] - pred(c, nor, v).toFloat(); spread += abs(res[v]) }
+        spread /= cnt
+        val cap = (spread * 4).toFloat().coerceAtLeast(1e-3f)
 
-        // 3. normali corrette: dI/dn = c, si inclina la normale lungo la parte di c tangente alla superficie
+        // 3. normali volute: dI/dn = c, la normale si inclina lungo la parte di c tangente alla superficie
         val tn = FloatArray(nv * 3)
+        val ldir = FloatArray(nv * 3)   // direzione (sulla superficie) in cui le ombre dicono la pendenza
         for (v in 0 until nv) {
             val nx = nor[v * 3]; val ny = nor[v * 3 + 1]; val nz = nor[v * 3 + 2]
             var ox = nx; var oy = ny; var oz = nz
@@ -245,93 +301,211 @@ object Sculpt {
                 val tx = lx - d * nx; val ty = ly - d * ny; val tz = lz - d * nz
                 val t2 = tx * tx + ty * ty + tz * tz
                 if (t2 > 1e-4f * lLen * lLen) {
-                    val r = hp[v].coerceIn(-cap, cap)
-                    var k = strength * vis[v] * r / (t2 + 0.05f * lLen * lLen)
-                    k = k.coerceIn(-0.45f, 0.45f)
+                    val tl = sqrt(t2); ldir[v * 3] = tx / tl; ldir[v * 3 + 1] = ty / tl; ldir[v * 3 + 2] = tz / tl
+                    val r = res[v].coerceIn(-cap, cap)
+                    var k = strength * vis[v] * conf[v] * r / (t2 + 0.02f * lLen * lLen)
+                    k = k.coerceIn(-0.7f, 0.7f)
                     ox += k * tx; oy += k * ty; oz += k * tz
                 }
             }
             val l = sqrt(ox * ox + oy * oy + oz * oz)
             tn[v * 3] = ox / l; tn[v * 3 + 1] = oy / l; tn[v * 3 + 2] = oz / l
         }
-        // un filo di levigatura sulle normali corrette: niente puntinato da rumore della foto
-        val tnS = smoothNormals(tn, use, adj, 1)
 
-        // 4. i vertici seguono le normali: aggiornamento per triangoli (Sun et al.), solo lungo la normale di partenza
-        val nt = m.tCount
-        val start = m.pos.copyOf()
-        val ft = FloatArray(nt * 3)
-        for (t in 0 until nt) {
-            var x = 0f; var y = 0f; var z = 0f; var any = false
-            for (e in 0..2) { val v = m.idx[t * 3 + e]; x += tnS[v * 3]; y += tnS[v * 3 + 1]; z += tnS[v * 3 + 2]; if (use[v]) any = true }
-            if (!any) { ft[t * 3] = Float.NaN; continue }
-            val l = sqrt(x * x + y * y + z * z)
-            ft[t * 3] = x / l; ft[t * 3 + 1] = y / l; ft[t * 3 + 2] = z / l
+        // 4. spostamento h lungo la normale di partenza, ai minimi quadrati sugli spigoli:
+        //    per ogni spigolo u→v la differenza (h_v n_v − h_u n_u)·t deve dare all'arco l'inclinazione voluta t,
+        //    cioè (h_v n_v − h_u n_u)·t = −e·(t − n). Più un piccolo «schermo» λ·h² che tiene ferma la forma lenta.
+        //    Da una foto sola le ombre dicono la pendenza solo lungo la direzione della luce: gli archi in quella
+        //    direzione pesano pieno, quelli di traverso poco (lì la pendenza non è nota e la decide la continuità).
+        val h = integrate(m, nor, tn, use, adj, conf, ldir)
+        // la parte lenta di h è forma, non dettaglio: si toglie (la forma la decide il motore)
+        val hLow = screenedSmooth(h, use, adj, null, LOWPASS_MU)
+        var rel = 0.0
+        for (v in 0 until nv) {
+            if (!use[v]) continue
+            val d = h[v] - hLow[v]
+            val dd = maxDisp * tanh(d / maxDisp)     // limite morbido
+            m.pos[v * 3] += dd * nor[v * 3]; m.pos[v * 3 + 1] += dd * nor[v * 3 + 1]; m.pos[v * 3 + 2] += dd * nor[v * 3 + 2]
+            rel += abs(dd)
         }
-        val np = FloatArray(m.pos.size)
-        repeat(iterations) {
-            System.arraycopy(m.pos, 0, np, 0, np.size)
+        return ShadeReport(true, cnt, lLen, "", (rel / cnt).toFloat(), edgeVerts)
+    }
+
+    /**
+     * Integrazione delle normali volute (vedi [shadeDetail], passo 4). Incognita: lo spostamento h di ogni vertice
+     * lungo la sua normale. Per ogni triangolo la pendenza di h (gradiente lineare sul triangolo) lungo la direzione
+     * della luce deve valere quella che dicono le ombre: −(normale voluta − normale di partenza)·d. Di traverso alla
+     * luce le ombre non dicono niente: lì decide una continuità debole (ε·|h_u − h_v|² sugli archi). Uno schermo
+     * λ·h² tiene ferma la forma. Gradiente coniugato con precondizionatore di Jacobi.
+     * Senza ldir (tutte le direzioni note) ogni triangolo dà la pendenza in due direzioni del suo piano.
+     */
+    internal fun integrate(m: Mesh, nor: FloatArray, tn: FloatArray, use: BooleanArray, adj: Adjacency, conf: FloatArray,
+                           ldir: FloatArray? = null): FloatArray {
+        val nv = m.vCount; val nt = m.tCount
+        // righe: g0 h_a + g1 h_b + g2 h_c = s, peso w (fino a 2 righe per triangolo)
+        val rv = IntList(nt * 6); val rg = FloatArray(nt * 6); val rs = FloatArray(nt * 2); val rw = FloatArray(nt * 2)
+        var rows = 0
+        val gx = FloatArray(3); val gy = FloatArray(3); val gz = FloatArray(3)
+        for (t in 0 until nt) {
+            val a = m.idx[t * 3]; val b = m.idx[t * 3 + 1]; val c = m.idx[t * 3 + 2]
+            if (!use[a] && !use[b] && !use[c]) continue
+            val e1x = m.pos[b * 3] - m.pos[a * 3]; val e1y = m.pos[b * 3 + 1] - m.pos[a * 3 + 1]; val e1z = m.pos[b * 3 + 2] - m.pos[a * 3 + 2]
+            val e2x = m.pos[c * 3] - m.pos[a * 3]; val e2y = m.pos[c * 3 + 1] - m.pos[a * 3 + 1]; val e2z = m.pos[c * 3 + 2] - m.pos[a * 3 + 2]
+            var nx = e1y * e2z - e1z * e2y; var ny = e1z * e2x - e1x * e2z; var nz = e1x * e2y - e1y * e2x
+            val a2 = sqrt(nx * nx + ny * ny + nz * nz)           // doppia area
+            if (a2 < 1e-8f) continue
+            nx /= a2; ny /= a2; nz /= a2
+            // ∇φ_i = N × (lato opposto a i, in verso antiorario) / (2A)
+            val vs = intArrayOf(a, b, c)
+            for (i in 0..2) {
+                val p = vs[(i + 1) % 3]; val q = vs[(i + 2) % 3]
+                val ex = m.pos[q * 3] - m.pos[p * 3]; val ey = m.pos[q * 3 + 1] - m.pos[p * 3 + 1]; val ez = m.pos[q * 3 + 2] - m.pos[p * 3 + 2]
+                gx[i] = (ny * ez - nz * ey) / a2; gy[i] = (nz * ex - nx * ez) / a2; gz[i] = (nx * ey - ny * ex) / a2
+            }
+            // inclinazione voluta media del triangolo
+            var tx = 0f; var ty = 0f; var tz = 0f; var cf = 0f
+            for (v in vs) { tx += tn[v * 3] - nor[v * 3]; ty += tn[v * 3 + 1] - nor[v * 3 + 1]; tz += tn[v * 3 + 2] - nor[v * 3 + 2]; cf += conf[v] }
+            tx /= 3; ty /= 3; tz /= 3; cf /= 3
+            val w = 0.5f * a2 * max(0.05f, cf)
+            fun row(dx: Float, dy: Float, dz: Float) {
+                // direzione nel piano del triangolo
+                val dn = dx * nx + dy * ny + dz * nz
+                var ux = dx - dn * nx; var uy = dy - dn * ny; var uz = dz - dn * nz
+                val ul = sqrt(ux * ux + uy * uy + uz * uz); if (ul < 1e-4f) return
+                ux /= ul; uy /= ul; uz /= ul
+                for (i in 0..2) { rv.add(vs[i]); rg[rows * 3 + i] = gx[i] * ux + gy[i] * uy + gz[i] * uz }
+                // la normale si inclina verso −∇h: pendenza voluta = −inclinazione lungo u
+                rs[rows] = -(tx * ux + ty * uy + tz * uz); rw[rows] = w
+                rows++
+            }
+            if (ldir != null) {
+                var dx = 0f; var dy = 0f; var dz = 0f
+                for (v in vs) { dx += ldir[v * 3]; dy += ldir[v * 3 + 1]; dz += ldir[v * 3 + 2] }
+                if (dx * dx + dy * dy + dz * dz > 1e-6f) row(dx, dy, dz)
+            } else {
+                row(e1x, e1y, e1z)
+                row(ny * e1z - nz * e1y, nz * e1x - nx * e1z, nx * e1y - ny * e1x)
+            }
+        }
+        var wMean = 0.0; for (r in 0 until rows) wMean += rw[r]; wMean /= max(rows, 1)
+        val eps = (SMOOTH * wMean).toFloat(); val lam = (SCREEN * wMean).toFloat()
+        val rvA = rv.toArray()
+        fun mul(x: FloatArray, out: FloatArray) {
+            for (v in 0 until nv) out[v] = if (use[v]) lam * x[v] else 0f
+            for (r in 0 until rows) {
+                var s = 0f
+                for (i in 0..2) { val v = rvA[r * 3 + i]; if (use[v]) s += rg[r * 3 + i] * x[v] }
+                s *= rw[r]
+                for (i in 0..2) { val v = rvA[r * 3 + i]; if (use[v]) out[v] += rg[r * 3 + i] * s }
+            }
             for (v in 0 until nv) {
                 if (!use[v]) continue
-                var dx = 0f; var dy = 0f; var dz = 0f; var k = 0
-                val px = m.pos[v * 3]; val py = m.pos[v * 3 + 1]; val pz = m.pos[v * 3 + 2]
-                for (q in adj.fStart[v] until adj.fStart[v + 1]) {
-                    val t = adj.vFace[q]
-                    if (ft[t * 3].isNaN()) continue
-                    val a = m.idx[t * 3] * 3; val b = m.idx[t * 3 + 1] * 3; val cc = m.idx[t * 3 + 2] * 3
-                    val cx = (m.pos[a] + m.pos[b] + m.pos[cc]) / 3f - px
-                    val cy = (m.pos[a + 1] + m.pos[b + 1] + m.pos[cc + 1]) / 3f - py
-                    val cz = (m.pos[a + 2] + m.pos[b + 2] + m.pos[cc + 2]) / 3f - pz
-                    val fx = ft[t * 3]; val fy = ft[t * 3 + 1]; val fz = ft[t * 3 + 2]
-                    val s = fx * cx + fy * cy + fz * cz
-                    dx += s * fx; dy += s * fy; dz += s * fz; k++
-                }
-                if (k == 0) continue
-                dx /= k; dy /= k; dz /= k
-                // solo lungo la normale di partenza: niente scivolamenti dei vertici sulla superficie
-                val nx = nor[v * 3]; val ny = nor[v * 3 + 1]; val nz = nor[v * 3 + 2]
-                val along = dx * nx + dy * ny + dz * nz
-                var ex = np[v * 3] + along * nx - start[v * 3]
-                var ey = np[v * 3 + 1] + along * ny - start[v * 3 + 1]
-                var ez = np[v * 3 + 2] + along * nz - start[v * 3 + 2]
-                val l = sqrt(ex * ex + ey * ey + ez * ez)
-                if (l > maxDisp) { val sc = maxDisp / l; ex *= sc; ey *= sc; ez *= sc }
-                np[v * 3] = start[v * 3] + ex; np[v * 3 + 1] = start[v * 3 + 1] + ey; np[v * 3 + 2] = start[v * 3 + 2] + ez
+                var s = 0f
+                for (q in adj.vStart[v] until adj.vStart[v + 1]) { val u = adj.vNb[q]; s += x[v] - (if (use[u]) x[u] else 0f) }
+                out[v] += eps * s
             }
-            System.arraycopy(np, 0, m.pos, 0, np.size)
         }
-        return ShadeReport(true, cnt, lLen, "")
+        val rhs = FloatArray(nv)
+        val diag = FloatArray(nv) { v -> if (use[v]) lam + eps * (adj.vStart[v + 1] - adj.vStart[v]) else 1f }
+        for (r in 0 until rows) for (i in 0..2) {
+            val v = rvA[r * 3 + i]; if (!use[v]) continue
+            rhs[v] += rw[r] * rg[r * 3 + i] * rs[r]; diag[v] += rw[r] * rg[r * 3 + i] * rg[r * 3 + i]
+        }
+        val x = FloatArray(nv); val r = rhs.copyOf(); val z = FloatArray(nv) { r[it] / diag[it] }; val p = z.copyOf(); val ap = FloatArray(nv)
+        var rz = 0.0; for (v in 0 until nv) rz += r[v].toDouble() * z[v]
+        val r0 = sqrt(r.sumOf { (it * it).toDouble() }).coerceAtLeast(1e-20)
+        for (it in 0 until CG_ITERS) {
+            mul(p, ap)
+            var pap = 0.0; for (v in 0 until nv) pap += p[v].toDouble() * ap[v]
+            if (pap <= 1e-30) break
+            val alpha = (rz / pap).toFloat()
+            var rr = 0.0
+            for (v in 0 until nv) { x[v] += alpha * p[v]; r[v] -= alpha * ap[v]; rr += r[v].toDouble() * r[v] }
+            if (sqrt(rr) < 1e-5 * r0) break
+            var rzNew = 0.0
+            for (v in 0 until nv) { z[v] = r[v] / diag[v]; rzNew += r[v].toDouble() * z[v] }
+            val beta = (rzNew / rz).toFloat(); rz = rzNew
+            for (v in 0 until nv) p[v] = z[v] + beta * p[v]
+        }
+        for (v in 0 until nv) if (!use[v] || !x[v].isFinite()) x[v] = 0f
+        return x
     }
+
+    // tarature dello shape-from-shading (provate sulla sfera con bozzi e strisce di colore di SculptTest)
+    private const val CHROMA_SIGMA = 0.05f      // differenza di colore oltre la quale due vicini sono «altro materiale»
+    private const val LOG_JUMP_SIGMA = 0.12f    // salto di luminosità fra vicini (log) che è bordo di disegno, non ombra
+    // filtri di Poisson schermati: μ = (2π/λ)², λ = lunghezza d'onda (in archi) oltre la quale si considera «lento».
+    private const val ALBEDO_MU = 1e-4f         // albedo quasi costante dentro ogni zona dello stesso colore (λ ≈ 600)
+    private const val LOWPASS_MU = 0.02f        // rilievo più largo di ~45 archi è forma, non dettaglio: lo decide il motore
+    private const val SCREEN = 2e-4             // schermo di Poisson: quanto si tiene ferma la forma
+    private const val CG_ITERS = 600
+    private const val SMOOTH = 0.02             // continuità debole: decide la pendenza dove le ombre non la dicono
 
     private fun pred(c: DoubleArray, nor: FloatArray, v: Int) =
         c[0] + c[1] * nor[v * 3] + c[2] * nor[v * 3 + 1] + c[3] * nor[v * 3 + 2]
 
-    private fun smoothOnVisible(a: FloatArray, use: BooleanArray, adj: Adjacency, iters: Int): FloatArray {
-        var cur = a.copyOf(); val nxt = FloatArray(a.size)
+    /**
+     * Filtro passa-basso «schermato»: risolve (μ·I + L_w)·x = μ·a sui vertici use (L_w = laplaciano coi pesi w fra
+     * vicini, come adj.vNb; null = tutti 1). Con μ piccolo x è quasi costante dentro ogni zona separata dai bordi.
+     * Gradiente coniugato con precondizionatore di Jacobi.
+     */
+    private fun screenedSmooth(a: FloatArray, use: BooleanArray, adj: Adjacency, w: FloatArray?, mu: Float, iters: Int = 600): FloatArray {
+        val n = a.size
+        val diag = FloatArray(n) { v ->
+            if (!use[v]) 1f else {
+                var d = mu
+                for (q in adj.vStart[v] until adj.vStart[v + 1]) if (use[adj.vNb[q]]) d += w?.get(q) ?: 1f
+                d
+            }
+        }
+        fun mul(x: FloatArray, out: FloatArray) {
+            for (v in 0 until n) {
+                if (!use[v]) { out[v] = 0f; continue }
+                var s = diag[v] * x[v]
+                for (q in adj.vStart[v] until adj.vStart[v + 1]) { val u = adj.vNb[q]; if (use[u]) s -= (w?.get(q) ?: 1f) * x[u] }
+                out[v] = s
+            }
+        }
+        // si parte dal dato: con μ piccolo la soluzione è vicina alla media, il CG fa il resto
+        val x = FloatArray(n) { if (use[it]) a[it] else a[it] }
+        val r = FloatArray(n); val ap = FloatArray(n)
+        mul(x, ap)
+        for (v in 0 until n) r[v] = if (use[v]) mu * a[v] - ap[v] else 0f
+        val z = FloatArray(n) { r[it] / diag[it] }; val p = z.copyOf()
+        var rz = 0.0; for (v in 0 until n) rz += r[v].toDouble() * z[v]
+        var b0 = 0.0; for (v in 0 until n) if (use[v]) b0 += (mu * a[v]).toDouble().let { it * it }
+        val tol = 1e-10 * b0.coerceAtLeast(1e-30)
+        for (it in 0 until iters) {
+            mul(p, ap)
+            var pap = 0.0; for (v in 0 until n) pap += p[v].toDouble() * ap[v]
+            if (pap <= 1e-30) break
+            val alpha = (rz / pap).toFloat()
+            var rr = 0.0
+            for (v in 0 until n) { x[v] += alpha * p[v]; r[v] -= alpha * ap[v]; rr += r[v].toDouble() * r[v] }
+            if (rr < tol) break
+            var rzNew = 0.0
+            for (v in 0 until n) { z[v] = r[v] / diag[v]; rzNew += r[v].toDouble() * z[v] }
+            val beta = (rzNew / rz).toFloat(); rz = rzNew
+            for (v in 0 until n) p[v] = z[v] + beta * p[v]
+        }
+        return x
+    }
+
+    /** Media fra vicini visibili, ripetuta; w (per coppia, come adj.vNb) frena la media attraverso i bordi. */
+    private fun smoothWeighted(a: FloatArray, use: BooleanArray, adj: Adjacency, w: FloatArray?, iters: Int): FloatArray {
+        var cur = a.copyOf(); var nxt = FloatArray(a.size)
         repeat(iters) {
             for (v in a.indices) {
                 if (!use[v]) { nxt[v] = cur[v]; continue }
-                var s = cur[v]; var k = 1
-                for (q in adj.vStart[v] until adj.vStart[v + 1]) { val u = adj.vNb[q]; if (use[u]) { s += cur[u]; k++ } }
+                var s = cur[v]; var k = 1f
+                for (q in adj.vStart[v] until adj.vStart[v + 1]) {
+                    val u = adj.vNb[q]; if (!use[u]) continue
+                    val ww = w?.get(q) ?: 1f
+                    s += ww * cur[u]; k += ww
+                }
                 nxt[v] = s / k
             }
-            cur = nxt.copyOf()
-        }
-        return cur
-    }
-
-    private fun smoothNormals(n: FloatArray, use: BooleanArray, adj: Adjacency, iters: Int): FloatArray {
-        var cur = n.copyOf()
-        repeat(iters) {
-            val nxt = cur.copyOf()
-            for (v in use.indices) {
-                if (!use[v]) continue
-                var x = cur[v * 3] * 2; var y = cur[v * 3 + 1] * 2; var z = cur[v * 3 + 2] * 2
-                for (q in adj.vStart[v] until adj.vStart[v + 1]) { val u = adj.vNb[q]; x += cur[u * 3]; y += cur[u * 3 + 1]; z += cur[u * 3 + 2] }
-                val l = sqrt(x * x + y * y + z * z)
-                if (l > 1e-9f) { nxt[v * 3] = x / l; nxt[v * 3 + 1] = y / l; nxt[v * 3 + 2] = z / l }
-            }
-            cur = nxt
+            val t = cur; cur = nxt; nxt = t
         }
         return cur
     }

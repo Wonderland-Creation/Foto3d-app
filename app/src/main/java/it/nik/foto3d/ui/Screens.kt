@@ -1100,8 +1100,9 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Modifier.padding(top = 8.dp))
             Slider(vm.photoDetail, { vm.updatePhotoDetail(((it * 20).toInt() / 20f)) }, valueRange = 0f..1f, enabled = vm.refineSurface && vm.sculptSurface)
             Hint("Scolpisce il rilievo fine (pieghe, incisioni, lineamenti) dalle ombre della foto principale, solo dove la " +
-                "foto vede il pezzo. Funziona meglio con luce laterale morbida; su oggetti con disegni o scritte stampati " +
-                "abbassalo, perché i cambi di colore possono sembrare rilievo. 0 = spento.")
+                "foto vede il pezzo. 60% = il rilievo nella misura che le ombre indicano, 100% = accentuato. I cambi di " +
+                "colore (disegni, scritte) si riconoscono e non diventano rilievo. Funziona meglio con luce laterale " +
+                "morbida. 0 = spento.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.livePreview, { vm.updateLivePreview(it) })
                 Spacer(Modifier.width(10.dp))

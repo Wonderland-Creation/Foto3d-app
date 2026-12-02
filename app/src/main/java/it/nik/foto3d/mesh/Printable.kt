@@ -106,8 +106,8 @@ object Printable {
         densityFn: ((FloatArray) -> FloatArray)? = null,
         /** «Scalpello»: normali vere dal campo + spigoli vivi (serve densityFn). */
         sculpt: Boolean = false,
-        /** Dettaglio dalla foto: dai punti (coordinate modello) luminosità 0..1 e visibilità 0..1 per punto, o null. */
-        shadeFn: ((FloatArray) -> Pair<FloatArray, FloatArray>?)? = null,
+        /** Dettaglio dalla foto: dai punti (coordinate modello) luminosità, visibilità e colore per punto, o null. */
+        shadeFn: ((FloatArray) -> ShadeSample?)? = null,
         shadeStrength: Float = 0.6f,
     ): PrintResult {
         val warnings = ArrayList<String>()
@@ -170,7 +170,7 @@ object Printable {
             runCatching { refine(mesh, fixed, n, thr, radius, densityFn, p, baseLevel) }
                 .onFailure { warnings.add("Rifinitura saltata: ${it.message}") }
             // con lo scalpello niente levigatura finale: cancellerebbe proprio gli spigoli e i dettagli appena ripresi
-            if (sculpt) runCatching { sculptPass(mesh, fixed, n, thr, radius, densityFn, shadeFn, shadeStrength, p, baseLevel, warnings, progress) }
+            if (sculpt) runCatching { sculptPass(mesh, fixed, n, thr, radius, densityFn, shadeFn, shadeStrength, p, baseLevel, warnings, progress, mmPerCell) }
                 .onFailure { warnings.add("Scalpello saltato: ${it.message}"); taubin(mesh, 1, fixed, p.up.axis) }
             else taubin(mesh, 1, fixed, p.up.axis)
         } else taubin(mesh, 6, fixed, p.up.axis)
@@ -372,8 +372,9 @@ object Printable {
 
     // ------------------------------------------------ scalpello (spigoli vivi + dettaglio dalla foto)
     private fun sculptPass(m: Mesh, fixed: BooleanArray, n: Int, thr: Float, radius: Float, densityFn: (FloatArray) -> FloatArray,
-                           shadeFn: ((FloatArray) -> Pair<FloatArray, FloatArray>?)?, strength: Float,
-                           p: PrintParams, baseLevel: Float, warnings: MutableList<String>, progress: (String, Float) -> Unit) {
+                           shadeFn: ((FloatArray) -> ShadeSample?)?, strength: Float,
+                           p: PrintParams, baseLevel: Float, warnings: MutableList<String>, progress: (String, Float) -> Unit,
+                           mmPerCell: Float) {
         val cell = 2f * radius / (n - 1)
         val toW: (Float) -> Float = { c -> -radius + cell * c }
         progress("Scalpello: normali vere dal modello…", 0.67f)
@@ -389,8 +390,10 @@ object Printable {
             val lv = shadeFn(world)
             if (lv == null) warnings.add("Dettaglio dalla foto saltato: foto non allineata al modello.")
             else {
-                val rep = Sculpt.shadeDetail(m, nor, adj, fixed, lv.first, lv.second, strength)
-                warnings.add(if (rep.used) "Dettaglio dalla foto: rilievo fine ripreso dalle ombre su ${rep.vertices} punti."
+                val rep = Sculpt.shadeDetail(m, nor, adj, fixed, lv.lum, lv.vis, strength, chroma = lv.chroma)
+                warnings.add(if (rep.used) "Dettaglio dalla foto: rilievo fine ripreso dalle ombre su ${rep.vertices} punti" +
+                    String.format(java.util.Locale.ITALIAN, " (rilievo medio %.2f mm", rep.relief * mmPerCell) +
+                    (if (rep.edges > 0) ", ${rep.edges} punti su cambi di colore esclusi)." else ").")
                              else "Dettaglio dalla foto saltato: ${rep.note}.")
             }
         }
