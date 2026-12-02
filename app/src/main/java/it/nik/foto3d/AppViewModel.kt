@@ -33,6 +33,7 @@ import it.nik.foto3d.engine.HeadFit
 import it.nik.foto3d.engine.Landmarks
 import it.nik.foto3d.engine.Likeness
 import it.nik.foto3d.engine.ShapeGuide
+import it.nik.foto3d.engine.DeviceMonitor
 import it.nik.foto3d.engine.MemLog
 import it.nik.foto3d.engine.SgTierPolicy
 import it.nik.foto3d.engine.Thresholds
@@ -93,6 +94,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val ctx get() = getApplication<Application>()
     private val prefs = app.getSharedPreferences("foto3d", 0)
     val store = JobStore(app)
+    /** Memoria, calore e ultima chiusura del telefono (dichiarato presto: lo usano i blocchi init). */
+    private val device = DeviceMonitor(app)
     val engine = TripoEngine.get(app)
 
     var screen by mutableStateOf<Screen>(Screen.Home)
@@ -487,34 +490,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
 
-    /**
-     * Perché Android ha chiuso l'app l'ultima volta (Android 11+): memoria esaurita, errore nel motore, ecc.
-     * Con la memoria usata in quel momento, che dice se il modello era troppo grande per il telefono.
-     */
-    private fun lastExitReason(): String? {
-        if (android.os.Build.VERSION.SDK_INT < 30) return null
-        return runCatching {
-            val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-            val e = am.getHistoricalProcessExitReasons(ctx.packageName, 0, 1).firstOrNull() ?: return null
-            val what = when (e.reason) {
-                android.app.ApplicationExitInfo.REASON_LOW_MEMORY -> "memoria esaurita: Android ha chiuso l'app per liberarla"
-                android.app.ApplicationExitInfo.REASON_CRASH -> "errore dell'app (dettaglio in Opzioni)"
-                android.app.ApplicationExitInfo.REASON_CRASH_NATIVE -> "errore nel motore IA (codice nativo)"
-                android.app.ApplicationExitInfo.REASON_ANR -> "l'app non rispondeva"
-                android.app.ApplicationExitInfo.REASON_SIGNALED -> "chiusa dal sistema (segnale ${e.status}, di solito per memoria)"
-                android.app.ApplicationExitInfo.REASON_EXCESSIVE_RESOURCE_USAGE -> "troppe risorse usate (batteria/CPU)"
-                android.app.ApplicationExitInfo.REASON_USER_REQUESTED -> "chiusa dall'utente o da un aggiornamento"
-                android.app.ApplicationExitInfo.REASON_USER_STOPPED -> "arresto forzato dalle impostazioni"
-                android.app.ApplicationExitInfo.REASON_PACKAGE_UPDATED -> "app aggiornata durante il calcolo"
-                android.app.ApplicationExitInfo.REASON_DEPENDENCY_DIED -> "è caduto un servizio da cui dipendeva"
-                else -> "altro (codice ${e.reason})"
-            }
-            val mem = if (e.pss > 0) " · memoria usata ${e.pss / 1024} MB" else ""
-            val desc = e.description?.takeIf { it.isNotBlank() }?.let { " · «$it»" } ?: ""
-            val time = java.text.SimpleDateFormat("HH:mm", Locale.ITALY).format(Date(e.timestamp))
-            "$what$mem$desc (alle $time)"
-        }.getOrNull()
-    }
+    // stato del telefono (memoria, calore, ultima chiusura): in engine/DeviceMonitor.kt
+    private fun lastExitReason(): String? = device.lastExitReason()
+    private fun lastExitCode(): Int? = device.lastExitCode()
+    private fun lowMemory(): Boolean = device.lowMemory()
+    private fun tooHot(): Boolean = device.tooHot()
+    private fun availMb(): Long = device.availMb()
+    private fun totalMb(): Long = device.totalMb()
 
     /**
      * Aspetta che il telefono abbia memoria libera per caricare un modello di needMb MB (con un po' di margine).
@@ -539,13 +521,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Android segnala memoria quasi finita (sotto la sua soglia di sicurezza). */
-    private fun lowMemory(): Boolean {
-        val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-        val mi = android.app.ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
-        return mi.lowMemory
-    }
-
     /**
      * Pausa (sul thread di calcolo) finché la memoria del telefono resta agli sgoccioli o il telefono è troppo
      * caldo; al massimo 15 minuti. Col caldo Android rallenta la CPU per conto suo e, se insiste, chiude le app:
@@ -561,24 +536,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             show("in pausa: $why, riprende da solo (${fmtTime(((System.currentTimeMillis() - t0) / 1000).toInt())})")
             Thread.sleep(2000)
         }
-    }
-
-    /** Il telefono segnala surriscaldamento serio (Android 10+): oltre questo livello taglia la CPU o chiude le app. */
-    private fun tooHot(): Boolean {
-        if (android.os.Build.VERSION.SDK_INT < 29) return false
-        val pm = ctx.getSystemService(android.content.Context.POWER_SERVICE) as android.os.PowerManager
-        return pm.currentThermalStatus >= android.os.PowerManager.THERMAL_STATUS_SEVERE
-    }
-
-    /**
-     * Memoria che il telefono può ancora dare SENZA chiudere app, in MB: la stima di Android meno la sua soglia di
-     * sicurezza. Sotto la soglia il sistema (HyperOS in particolare) comincia a chiudere i processi grandi, e il più
-     * grande è il nostro: contare anche quella parte faceva partire il 16 bit con «5500 MB liberi» e farsi chiudere a 4,8 GB.
-     */
-    private fun availMb(): Long {
-        val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-        val mi = android.app.ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
-        return ((mi.availMem - mi.threshold) / 1_000_000).coerceAtLeast(0)
     }
 
     /** Android non deve «addormentare» l'app durante un calcolo lungo a schermo spento (Xiaomi in particolare). */
@@ -628,13 +585,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Segno «sto caricando/calcolando con questo livello»: se al riavvio c'è ancora, Android ha chiuso l'app lì. */
     private val sgLoadingMark get() = File(sg.dir, "caricamento_fp32.txt")
 
-    /** RAM fisica del telefono in MB (12 GB → ~11 400: Android ne riserva una parte). */
-    private fun totalMb(): Long {
-        val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-        val mi = android.app.ActivityManager.MemoryInfo(); am.getMemoryInfo(mi)
-        return mi.totalMem / 1_000_000
-    }
-
     /**
      * Profilo di memoria: sceglie come far girare il trasformatore con la memoria che c'è ADESSO.
      *  - piena precisione normale se ci stanno pesi + copia pre-impacchettata + attivazioni;
@@ -659,15 +609,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (sgQ16Crashed) add(SgTier.Q16); if (sgQ8Crashed) add(SgTier.Q8)
         }
         return SgTierPolicy.Env(has, crashed, availMb(), totalMb()) { sg.weightsMb(it) }
-    }
-
-    /** Codice dell'ultima chiusura dell'app (Android 11+), null se non si sa. */
-    private fun lastExitCode(): Int? {
-        if (android.os.Build.VERSION.SDK_INT < 30) return null
-        return runCatching {
-            val am = ctx.getSystemService(android.content.Context.ACTIVITY_SERVICE) as android.app.ActivityManager
-            am.getHistoricalProcessExitReasons(ctx.packageName, 0, 1).firstOrNull()?.reason
-        }.getOrNull()
     }
 
     init {
