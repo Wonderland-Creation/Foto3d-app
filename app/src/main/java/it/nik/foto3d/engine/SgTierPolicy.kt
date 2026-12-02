@@ -59,13 +59,13 @@ object SgTierPolicy {
             "q8" -> when {
                 e.ok(Tier.Q8) -> Tier.Q8
                 Tier.Q4 in e.has -> Tier.Q4
-                Tier.Q8 in e.has -> Tier.Q8
-                else -> Tier.FP32_LEAN
+                Tier.Q8 in e.has -> Tier.Q8   // aveva chiuso ma non c'è niente di più leggero: mai risalire al 16
+                else -> reduced(e)            // per esempio solo il 16 bit scaricato: meglio di una piena precisione
             }
             else -> when {
                 Tier.Q4 in e.has -> Tier.Q4
                 Tier.Q8 in e.has -> Tier.Q8
-                else -> Tier.FP32_LEAN
+                else -> reduced(e)
             }
         }
     }

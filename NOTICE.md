@@ -1,0 +1,47 @@
+# Componenti di terzi in Foto3D
+
+Il codice di Foto3D è «tutti i diritti riservati» (vedi `LICENSE`). I modelli e le librerie qui sotto restano
+sotto le loro licenze, che prevalgono per quelle parti. Nessun modello di IA è dentro l'APK: l'app li scarica la
+prima volta dalle Releases di questo repository, dove li ricrea il workflow «Crea app Foto3D».
+
+Verificato il 2 dicembre 2026 sulle schede dei modelli. Tutte le licenze qui sotto **permettono di
+ridistribuire i pesi e l'uso commerciale**; le OpenRAIL aggiungono limiti d'uso (niente usi vietati nella
+licenza) e l'obbligo di passare la licenza a chi riceve il modello.
+
+## Modelli di IA (Releases)
+
+| Componente | Release | Fonte | Licenza | Ridistribuzione | Uso commerciale |
+|---|---|---|---|---|---|
+| TripoSR | `modello-v1` | [stabilityai/TripoSR](https://huggingface.co/stabilityai/TripoSR) | MIT | sì, con la nota MIT | sì |
+| TripoSG (trasformatore 32/16/8/4 bit, VAE) | `triposg-v1` | [VAST-AI/TripoSG](https://huggingface.co/VAST-AI/TripoSG) | MIT | sì, con la nota MIT | sì |
+| DINOv2 (lettore d'immagine di TripoSG, impronte della libreria) | `triposg-v1` | Meta, tramite TripoSG | Apache 2.0 | sì, con licenza e NOTICE | sì |
+| SDXS-512-DreamShaper (generatore di immagini) | `immagini-v1` | [IDKiro/sdxs-512-dreamshaper](https://huggingface.co/IDKiro/sdxs-512-dreamshaper) | CreativeML OpenRAIL++-M | sì, passando la licenza e i suoi limiti d'uso | sì, nei limiti d'uso |
+| LCM DreamShaper v7 (generatore «qualità») | `immagini-v1` | [SimianLuo/LCM_Dreamshaper_v7](https://huggingface.co/SimianLuo/LCM_Dreamshaper_v7) | MIT | sì, con la nota MIT | sì |
+| VAE sd-vae-ft-mse | `immagini-v1` | [stabilityai/sd-vae-ft-mse](https://huggingface.co/stabilityai/sd-vae-ft-mse) | MIT | sì, con la nota MIT | sì |
+| Depth Anything V2 **Small** (solo la Small: Base e Large sono CC-BY-NC e NON vanno usate) | `aiuti-v1` | [onnx-community/depth-anything-v2-small](https://huggingface.co/onnx-community/depth-anything-v2-small) | Apache 2.0 | sì | sì |
+| MediaPipe Face/Hand Landmarker | `aiuti-v1` | Google | Apache 2.0 | sì | sì |
+| Testa deformabile e parti del corpo | `testa-v2`, `libreria-v6` | [MakeHuman](https://github.com/makehumancommunity/makehuman) (solo i dati, non il codice AGPL) | CC0 | sì | sì |
+| Libreria pronta (modelli 3D) | `libreria-v6`, `libreria-v5` | Objaverse 1.0 / LVIS (Sketchfab), Google Scanned Objects | solo CC0, CC-BY 4.0, CC-BY-SA 4.0 — autore e licenza di ogni modello in `ATTRIBUZIONI.txt` nella release | sì, con attribuzione (e stessa licenza per i CC-BY-SA) | sì |
+
+Condizione da rispettare: il generatore di immagini (OpenRAIL++-M) non va usato per gli scopi vietati
+dall'allegato A della licenza; il testo della licenza va reso disponibile a chi scarica il modello.
+
+## Librerie nell'APK
+
+| Libreria | Licenza |
+|---|---|
+| ONNX Runtime (Android) | MIT |
+| Jetpack Compose, AndroidX, Kotlin coroutines | Apache 2.0 |
+| MediaPipe Tasks Vision | Apache 2.0 |
+| Google ML Kit (scontorno, pose, etichette, lingua, traduzione), Play services, ARCore | termini di Google (gratuiti, non open source) |
+| three.js (visore e Banco 2D) | MIT |
+
+## Contenuti dalla rete (facoltativi)
+
+La ricerca su Sketchfab e Thingiverse è una funzione a scelta: l'app non incorpora né ridistribuisce quei
+modelli, li scarica solo su richiesta e restano sotto la licenza del loro autore.
+
+## Regola per i modelli nuovi
+
+Prima di aggiungere un modello a una release: licenza dalla scheda ufficiale, riga in questa tabella, e niente
+pesi «non commercial» (CC-BY-NC, licenze di ricerca) o che vietano la ridistribuzione.

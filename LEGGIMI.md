@@ -83,25 +83,25 @@ Foto → scontorno ML Kit → ritaglio quadrato su sfondo grigio (come TripoSR) 
 
 **Impronte vecchie.** I modelli della tua libreria descritti col formato 1 (8 viste) funzionano ancora; in **Libreria** compare «Aggiorna le impronte di N modelli» per rifarle nel formato 2. Lo stesso pulsante appare quando aggiorni TripoSG e le impronte di contenuto vanno rifatte.
 
-Nell'app: **Libreria → Scarica la libreria pronta**. Scarica solo l'indice (col formato 2 circa 350 MB: sagome fini, profondità e impronte di 24 viste). Da quel momento «Cerca simili nella libreria» guarda anche lì, e «Usa come base» scarica soltanto quel modello.
+Nell'app: **Libreria → Scarica la libreria pronta**. Scarica solo l'indice: circa 75 MB con la *libreria-v6* (compressa), circa 350 MB con la vecchia *libreria-v5*. Si scarica dall'app, non è dentro l'APK. Da quel momento «Cerca simili nella libreria» guarda anche lì, e «Usa come base» scarica soltanto quel modello.
 
 **Dalla rete.** Nella pagina «Nuovo», sotto i risultati della libreria, trovi **Cerca in rete**. L'app riconosce l'oggetto da sola (offline) oppure usa le parole che scrivi tu, in inglese. Poi cerca su Sketchfab e su Thingiverse e ordina i risultati in base alla somiglianza con la foto. Per scaricare servono le chiavi gratuite del tuo account, da inserire in **Libreria → Ricerca in rete**:
 - Sketchfab: sketchfab.com → Impostazioni → *Password & API* → **API Token**.
 - Thingiverse (facoltativa): thingiverse.com/developers → *Create an App* → **App Token**.
 
-Per rifare la libreria pronta, elimina la release *libreria-v6* e ricarica il progetto. *libreria-v5* resta come riserva per le app non aggiornate; le precedenti sono state eliminate.
+Per rifare la libreria pronta, elimina la release *libreria-v6* e ricarica il progetto. **La libreria corrente è la v6.** La *libreria-v5* è solo per compatibilità: i telefoni che l'hanno installata prima della v6 (o con un APK vecchio) scaricano da lì i singoli modelli con «Usa come base», quindi non va cancellata finché qualcuno la usa. L'app nuova prova sempre prima la v6. Le precedenti sono state eliminate.
 
 ## Guida della forma
 Dopo il motore (TripoSG o TripoSR), la forma si corregge con la foto principale. Le superfici si spostano **solo lungo la direzione di vista**, quindi la sagoma vista dalla foto resta identica:
-- **Davanti dalla profondità della foto** (Depth Anything V2 Small). La stima è relativa: si adatta alla forma del motore (due passate, scartando i pixel che sbagliano di più) e si usa solo se l'accordo supera il 30%. La forza si regola in Opzioni (30–90%). Ai bordi della sagoma la correzione sfuma.
+- **Davanti dalla profondità della foto** (Depth Anything V2 Small). La stima è relativa: si adatta alla forma del motore (due passate, scartando i pixel che sbagliano di più) e si usa solo se l'accordo arriva a `Thresholds.DEPTH_MIN_AGREEMENT`; il peso cresce con l'accordo ed è pieno da `Thresholds.DEPTH_FULL_TRUST`. La forza si regola in Opzioni (30–90%). Ai bordi della sagoma la correzione sfuma.
 - **Viso**: 478 punti di MediaPipe, ritaglio della foto ad alta risoluzione con la sua profondità. Il rilievo prende la scala dai punti 3D, così naso e occhi non escono né schiacciati né gonfiati. Peso 90%.
 - **Mani**: 21 punti per mano, stesso dettaglio fine (peso 75%). Dove la foto mostra lo spazio fra le dita, il volume lì si toglie («palmo palmato»), con un limite di sicurezza: se toglierebbe più del 30%, l'allineamento è sbagliato e non tocca niente.
 - **Retro dalla libreria**: il modello più simile (tuo o della libreria pronta, solo se la somiglianza è almeno «discreta»), allineato al grado, dà la forma del retro, che è dove il motore inventa. Peso 60% se affidabile, 35% se discreta. Se il modello è simmetrico e la foto lo vede di fronte o di schiena, la correzione si fa simmetrica destra/sinistra.
 - La rifinitura della superficie interroga il motore nel punto «di partenza» corrispondente, quindi non annulla le correzioni.
 
-- **Altre foto**: ogni foto allineata (di lato, di schiena) corregge con la sua profondità il lato che vede, dopo la foto principale. Con una foto di schiena il retro dalla libreria pesa meno (×0,3): la foto vera vale di più.
-- **Mani ricostruite dai 21 punti**: falangi come cilindri arrotondati con proporzioni anatomiche, palmo pieno, avambraccio. Vicino alla mano il volume del motore si sostituisce (raccordato), così le dita sono separate e del numero giusto. Solo se la mano, vista dalla foto, cade dentro la sagoma per almeno l'85%.
-- **Testa completa dai punti del viso** (serve la libreria pronta v5 o v6): la testa deformabile si adatta ai punti 3D del viso (posizione, rotazione, scala e 37 forme: larghezza, altezza, mento, naso, orecchie, donna/uomo, età). Dietro il piano del viso riempie nuca e lati dove il motore li ha fatti piatti o bucati; davanti non tocca niente (lo dà la foto) e non toglie mai volume, così capelli e cappelli restano. Si usa solo se i punti tornano con una testa (errore sotto il 6%) e se la testa cade nella sagoma per almeno l'85%. Prova sintetica: con la nuca tagliata, ne ricostruisce circa il 73% con forza 0,85 e il davanti resta identico.
+- **Altre foto**: ogni foto allineata (di lato, di schiena; sagoma d'accordo almeno `Thresholds.EXTRA_VIEW_MIN_IOU`) corregge con la sua profondità il lato che vede, dopo la foto principale. Con una foto di schiena il retro dalla libreria pesa meno (×0,3): la foto vera vale di più.
+- **Mani ricostruite dai 21 punti**: falangi come cilindri arrotondati con proporzioni anatomiche, palmo pieno, avambraccio. Vicino alla mano il volume del motore si sostituisce (raccordato), così le dita sono separate e del numero giusto. Solo se la mano, vista dalla foto, cade dentro la sagoma almeno per `Thresholds.HAND_MIN_INSIDE`.
+- **Testa completa dai punti del viso** (serve la libreria pronta v5 o v6): la testa deformabile si adatta ai punti 3D del viso (posizione, rotazione, scala e 37 forme: larghezza, altezza, mento, naso, orecchie, donna/uomo, età). Dietro il piano del viso riempie nuca e lati dove il motore li ha fatti piatti o bucati; davanti non tocca niente (lo dà la foto) e non toglie mai volume, così capelli e cappelli restano. Si usa solo se i punti tornano con una testa (errore sotto `Thresholds.HEAD_FIT_MAX_ERROR`) e se la testa cade nella sagoma almeno per `Thresholds.HEAD_MIN_INSIDE`, ritagliata sulla sagoma. Le note del modello dicono la fascia: *da controllare* (fino a `Thresholds.HEAD_GOOD_INSIDE`), *discreta confidenza* (fino a `Thresholds.HEAD_FULL_INSIDE`), *dettaglio alto* (da lì in su). Prova sintetica (sul server, non sul telefono): con la nuca tagliata, ne ricostruisce circa il 73% con forza `Thresholds.HEAD_STRENGTH` e il davanti resta identico.
 
 I modelli servono una volta: **Opzioni → Guida della forma → Scarica gli aiuti** (release *aiuti-v1*, circa 110 MB, licenze Apache 2.0). Ogni passo è descritto nelle note del modello.
 
@@ -145,16 +145,16 @@ se la forma coincide con la piena precisione almeno al 99% (IoU). Non è float16
 converte i pesi float16 in float32 al caricamento e la memoria tornerebbe ~5,8 GB; DequantizeLinear invece resta a
 16 bit in memoria (stesso trucco dell'8 bit), e un intero a 16 bit per canale è più preciso del float16 sul peso.
 I dati superano i 2 GB di un file di release: sono in pezzi `transformer_q16.partN.data` che l'app riunisce.
-Con 12 GB di RAM sta tutto in memoria: niente modalità snella e niente letture dei pesi dal file a ogni passo.
+Gira sempre in modalità snella: in modalità normale il picco al caricamento arrivava a ~1,7× i pesi e HyperOS chiudeva l'app.
 
 ## Ricreare l'app da zero su GitHub
 Così l'app è del tutto indipendente: scarica il modello da internet una volta sola e poi lavora offline.
 1. Su github.com crea un account e un repository nuovo **pubblico** (es. `foto3d-app`), con la spunta
    «Add a README». Deve essere pubblico perché l'app possa scaricare il modello senza password.
    Pubblico non vuol dire libero: con il file `LICENSE` (tutti i diritti riservati) il codice resta tuo.
-2. **Add file → Upload files**: carica `Foto3D-Android.zip` così com'è → «Commit changes».
-3. **Add file → Create new file**: nome `.github/workflows/apk.yml`, incolla il contenuto di
-   `apk-foto3d.yml` → «Commit changes».
+2. Carica i file del progetto **così come sono nel repository** (cartelle `app`, `tools`, `gradle`, `.github`
+   e i file alla radice), non uno zip: con i file veri si vede cosa cambia in ogni commit e i test girano.
+3. Il workflow è già in `.github/workflows/apk.yml`.
 4. Scheda **Actions** → «Crea app Foto3D». La prima volta prepara anche il modello: circa 20–30 minuti.
 5. Quando è verde, apri la pagina **Releases** del repository (colonna a destra), scarica **Foto3D.apk** dal
    telefono e installalo, consentendo le app sconosciute.
@@ -168,7 +168,7 @@ Il Mac non serve. Se vuoi usarlo come motore in più (TRELLIS.2, qualità alta) 
 1. Sul Mac, con internet: `cd ~/foto3d && bash prepara_telefono.sh`. Prepara il modello 3D (TripoSR) e il
    generatore di immagini (SDXS) per il telefono, circa 3 GB, e controlla che diano gli stessi risultati
    degli originali.
-2. Crea l'APK con **Android Studio** sul Mac (Open → cartella `Foto3D-Android` → Build → Build APK(s)) e installalo.
+2. Crea l'APK con **Android Studio** sul Mac (Open → cartella del repository → Build → Build APK(s)) e installalo.
 3. Avvia `start.sh`. Nell'app: Opzioni → indirizzo del Mac → Verifica, poi **«Scarica modello dal Mac»** e
    **«Scarica il generatore dal Mac»**.
 Da quel momento il telefono genera 3D e immagini da solo: senza internet, senza Mac, senza GitHub.
@@ -191,7 +191,32 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
 - **Anelli concentrici sulla superficie** (guida della forma): il davanti e il dietro del volume si leggevano a gradini
   di mezza cella; spostando la superficie verso una profondità liscia, i gradini restavano impressi come curve di
   livello. Ora si cerca il punto esatto lungo il raggio di vista (`ShapeGuide.refine`).
-- **Profondità che peggiora il modello**: si usa solo se segue la forma del motore (accordo ≥ 55%) e con un peso che
+- **Profondità che peggiora il modello**: si usa solo se segue la forma del motore (accordo almeno `Thresholds.DEPTH_MIN_AGREEMENT`) e con un peso che
   cresce con l'accordo; freno sulle pendenze (niente crepe fra mento e collo); retro dalla libreria più prudente.
 - **16 bit che faceva chiudere l'app**: modalità snella, memoria contata al netto della soglia di Android, dopo un
   minuto di attesa si passa all'8 bit; se il 16 bit chiude comunque l'app, da lì si usa l'8 bit (Opzioni → Riprova).
+
+## Memoria del trasformatore TripoSG: la catena di ripiego
+La scelta del livello è in `engine/SgTierPolicy.kt` (Kotlin puro, provata in `app/src/test`):
+- ordine fisso dal più fedele: 32 bit → 32 bit snello → 16 bit → 8 bit → 4 bit. Si scende e basta: i test
+  controllano, per ogni combinazione di file scaricati e di memoria, che dopo una chiusura il livello non risalga
+  e che la catena si fermi in pochi passi;
+- prima di caricare, il telefono deve avere libera la memoria stimata (al netto della soglia di Android); il 16 bit
+  aspetta al massimo un minuto, poi passa al livello sotto;
+- un file segno (`caricamento_fp32.txt`, con livello e lavoro) resta su disco finché il trasformatore lavora: se
+  al riavvio c'è ancora, Android ha chiuso l'app lì e quel livello si segna. Vale per tutti i livelli (anche l'8 bit
+  → si passa al 4). Una chiusura voluta (arresto forzato, aggiornamento dell'app) non conta;
+- dopo ogni passo il latente va su disco: dopo una chiusura il lavoro riprende dal passo salvato, anche con un
+  livello diverso;
+- `diagnosi/memoria.txt` del modello registra memoria libera, memoria del processo e **picco** prima del
+  caricamento, ogni 5 passi e alla chiusura: resta anche se l'app viene chiusa, ed entra nel «Copia rapporto».
+
+Nota tecnica: i pesi ONNX stanno in memoria nativa. Quando finisce non arriva un `OutOfMemoryError` di Java: o
+ONNX Runtime dà errore, o Android chiude il processo. Per questo conta il controllo prima di caricare, non il catch.
+
+## Misure: cosa vogliono dire
+Le percentuali in questo file (forma uguale al 96,8%, giusto primo l'89%, 97% dei triangoli, 73% della nuca)
+sono **prove sintetiche sul server**: confronti fra versioni del motore o casi costruiti apposta. Servono a
+decidere se una modifica peggiora qualcosa, non dicono quanto è fedele il 3D di una foto vera su un telefono.
+Il numero da citare fuori è un altro: una serie fissa di ~20 foto vere, generate sul telefono, con tempo, picco
+di memoria (da `memoria.txt`), livello usato e voto 1–5 su somiglianza, forma e stampabilità.

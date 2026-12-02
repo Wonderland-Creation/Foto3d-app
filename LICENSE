@@ -19,6 +19,7 @@ testo per quelle parti: TripoSR (MIT), TripoSG (MIT), DINOv2 (Apache 2.0), SDXS-
 (CreativeML OpenRAIL++-M), Depth Anything V2 Small (Apache 2.0), MediaPipe (Apache 2.0), ONNX Runtime (MIT),
 three.js (MIT), Google ML Kit (termini Google), modelli della libreria pronta (CC0, CC-BY 4.0, CC-BY-SA:
 autori e licenze in ATTRIBUZIONI.txt nella release della libreria), parti generate con MakeHuman (CC0).
+Elenco completo con fonte, licenza e condizioni di ridistribuzione: NOTICE.md.
 
 ---
 
