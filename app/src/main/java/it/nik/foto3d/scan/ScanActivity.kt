@@ -3,10 +3,12 @@
 package it.nik.foto3d.scan
 
 import android.Manifest
+import android.content.ContentValues
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.opengl.GLSurfaceView
 import android.os.Bundle
+import android.provider.MediaStore
 import android.view.MotionEvent
 import android.view.WindowManager
 import android.widget.Toast
@@ -173,6 +175,8 @@ class ScanActivity : ComponentActivity() {
             val r = runCatching {
                 ScanExport.run(refined?.fusion ?: coarse, kfs, outDir) { m, p -> runOnUiThread { ui.msg = m; ui.work = p } }
             }
+            // copia automatica nella cartella pubblica: il lavoro resta anche se l'app si chiude o viene disinstallata
+            val saved = if (r.isSuccess) saveToDownloads() else emptyList()
             runOnUiThread {
                 r.onFailure { ui.phase = "error"; ui.msg = "Errore nella ricostruzione: ${it.message}" }
                 r.onSuccess { res ->
@@ -181,10 +185,33 @@ class ScanActivity : ComponentActivity() {
                         val s = res.sizeMm!!
                         "Modello pronto: %.0f × %.0f × %.0f mm · %,d triangoli · %d foto chiave".format(s[0], s[1], s[2], res.triangles, res.frames) + refNote
                     } else "Nessuna superficie (profondità non disponibile): salvate ${res.frames} foto con le pose per la fotogrammetria."
-                    ui.msg = "Salvato in ${outDir.name}"
+                    ui.msg = if (saved.isNotEmpty()) "Salvato in Download/Foto3D/Scansioni/${outDir.name}: ${saved.joinToString()}"
+                        else "Salvataggio in Download non riuscito: usa «Invia» per tenere i file"
                 }
             }
         }
+    }
+
+    /** Copia i modelli (e le pose per la fotogrammetria) in Download/Foto3D/Scansioni/<data>/ con MediaStore. */
+    private fun saveToDownloads(): List<String> {
+        val dir = "Download/Foto3D/Scansioni/${outDir.name}"
+        val done = ArrayList<String>()
+        val files = listOf("scan.glb", "scan.stl", "scan.obj", "scan.3mf", "scan.ply", "poses.json")
+            .map { File(outDir, it) }.filter { it.exists() && it.length() > 0 }
+        for (f in files) runCatching {
+            val cv = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, f.name)
+                // octet-stream: Android non cambia l'estensione; i visori riconoscono il formato dal nome
+                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.Downloads.RELATIVE_PATH, dir)
+                put(MediaStore.Downloads.IS_PENDING, 1)
+            }
+            val uri = contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return@runCatching
+            contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o, 1 shl 16) } }
+            contentResolver.update(uri, ContentValues().apply { put(MediaStore.Downloads.IS_PENDING, 0) }, null, null)
+            done.add(f.extension.uppercase())
+        }
+        return done
     }
 
     private fun openInViewer() {
@@ -196,6 +223,15 @@ class ScanActivity : ComponentActivity() {
             addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
         })
         finish()
+    }
+
+    /** Apre il file con un'app esterna (il visore che usi tu); se nessuna lo accetta, ripiega su «Invia». */
+    private fun openWith(name: String, type: String) {
+        val f = File(outDir, name).takeIf { it.exists() } ?: return
+        val uri = FileProvider.getUriForFile(this, "$packageName.files", f)
+        val view = Intent(Intent.ACTION_VIEW).apply { setDataAndType(uri, type); addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION) }
+        try { startActivity(Intent.createChooser(view, "Apri $name con…")) }
+        catch (e: Exception) { share(name, type) }
     }
 
     private fun share(name: String, type: String) {
@@ -261,8 +297,15 @@ class ScanActivity : ComponentActivity() {
                     Text(ui.result, color = Color.White)
                     if (File(outDir, "scan.ply").exists()) {
                         Button({ openInViewer() }, Modifier.fillMaxWidth()) { Text("Apri nel visore (misure, sezione)") }
-                        OutlinedButton({ share("scan.stl", "application/sla") }, Modifier.fillMaxWidth()) { Text("Invia STL (mm)", color = Color.White) }
-                        OutlinedButton({ share("scan.ply", "application/octet-stream") }, Modifier.fillMaxWidth()) { Text("Invia PLY con colori", color = Color.White) }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton({ openWith("scan.glb", "model/gltf-binary") }, Modifier.weight(1f)) { Text("Apri GLB con…", color = Color.White) }
+                            OutlinedButton({ share("scan.glb", "model/gltf-binary") }, Modifier.weight(1f)) { Text("Invia GLB", color = Color.White) }
+                        }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton({ share("scan.stl", "model/stl") }, Modifier.weight(1f)) { Text("STL", color = Color.White) }
+                            OutlinedButton({ share("scan.obj", "model/obj") }, Modifier.weight(1f)) { Text("OBJ", color = Color.White) }
+                            OutlinedButton({ share("scan.3mf", "model/3mf") }, Modifier.weight(1f)) { Text("3MF", color = Color.White) }
+                        }
                     }
                     OutlinedButton({ finish() }, Modifier.fillMaxWidth()) { Text("Chiudi", color = Color.White) }
                 }
