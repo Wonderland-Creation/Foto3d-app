@@ -1,0 +1,43 @@
+name: Segnala un problema
+description: Qualcosa non funziona o il modello 3D esce sbagliato
+title: "[Problema] "
+labels: [problema]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Grazie! Più dettagli dai, prima si capisce. **Non allegare foto di persone senza il loro consenso.**
+  - type: textarea
+    id: cosa
+    attributes:
+      label: Cosa è successo
+      description: Cosa ti aspettavi e cosa hai visto invece.
+    validations: { required: true }
+  - type: dropdown
+    id: dove
+    attributes:
+      label: In quale parte dell'app
+      options: [Nuovo (foto → 3D), Scanner 3D, Generatore di immagini, Visore 3D, Banco 2D, Libreria, Altro]
+    validations: { required: true }
+  - type: dropdown
+    id: motore
+    attributes:
+      label: Motore 3D
+      options: [Non c'entra, TripoSR, TripoSG 4 bit, TripoSG 8 bit, TripoSG 16 bit, TripoSG 32 bit, TRELLIS.2 (PC)]
+  - type: input
+    id: telefono
+    attributes:
+      label: Telefono e versione di Android
+      placeholder: es. Xiaomi 17T Pro, Android 16, 12 GB di RAM
+    validations: { required: true }
+  - type: input
+    id: versione
+    attributes:
+      label: Versione dell'app
+      description: Opzioni → in fondo alla pagina (è scritta anche nel rapporto di prova).
+  - type: textarea
+    id: rapporto
+    attributes:
+      label: Rapporto di prova
+      description: Nel modello, «Copia rapporto» e incollalo qui (o allega il file JSON). Per lo scontorno, allega anche «Condividi diagnosi scontorno (zip)».
+      render: json
