@@ -148,6 +148,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
     <button class="tab on" data-p="info" role="tab">Info</button>
     <button class="tab" data-p="look" role="tab">Aspetto</button>
     <button class="tab" data-p="tools" role="tab">Strumenti</button>
+    <button class="tab" data-p="sculpt" role="tab">Scolpisci</button>
     <button class="tab" data-p="fix" role="tab" id="tab-fix" hidden>Ritocco</button>
   </div>
 
@@ -201,6 +202,35 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
       <button class="chip" id="t-clear" hidden>Cancella misura</button>
     </div>
     <p class="hint" id="measure-hint">Attiva «Misura», poi tocca due punti sul modello: la distanza compare in alto a destra, in mm.</p>
+  </div>
+  <div class="pane" id="p-sculpt" hidden>
+    <div class="row" id="sc-tools" role="radiogroup" aria-label="Strumento">
+      <button class="chip on" data-tool="leviga">Leviga</button>
+      <button class="chip" data-tool="spiana">Spiana</button>
+      <button class="chip" data-tool="definisci">Definisci</button>
+      <button class="chip" data-tool="pizzica">Pizzica</button>
+      <button class="chip" data-tool="gonfia">Gonfia</button>
+      <button class="chip" data-tool="scava">Scava</button>
+    </div>
+    <p class="hint" id="sc-tool-hint"></p>
+    <div>
+      <label for="sc-rad" class="hint">Raggio: <b id="sc-radv">–</b> mm</label>
+      <input id="sc-rad" type="range" min="1" max="100" value="25">
+    </div>
+    <div>
+      <label for="sc-str" class="hint">Forza: <b id="sc-strv">40</b>%</label>
+      <input id="sc-str" type="range" min="1" max="100" value="40">
+    </div>
+    <div class="row">
+      <button class="chip" id="sc-on">✎ Scolpisci</button>
+      <button class="chip" id="sc-sym">Simmetria destra/sinistra</button>
+    </div>
+    <div class="row">
+      <button class="btn" id="sc-undo" disabled>↶ Annulla</button>
+      <button class="btn" id="sc-save" disabled>Salva STL</button>
+      <button class="btn" id="sc-reset" disabled>Torna all'originale</button>
+    </div>
+    <p class="hint" id="sc-msg">Attiva «Scolpisci» e passa il dito sul modello. Per girare la vista spegni «Scolpisci» (la vista resta ferma mentre scolpisci).</p>
   </div>
   <div class="pane" id="p-fix" hidden>
     <p class="hint">Dipingi col dito la zona da sistemare (es. una zampa «pelosa», grumi, spine), poi scegli il ritocco.
@@ -650,6 +680,11 @@ function parseOff(t) {
 /* ====================================================================== modello in scena */
 
 async function setModel(obj, info = {}) {
+  if (typeof sculpt !== 'undefined') {   // modello nuovo: lo scalpello riparte da capo
+    if (sculpt.on) setSculptOn(false);
+    sculpt.geo = null; sculpt.mesh = null; sculpt.undo = []; sculpt.stroke = null;
+    if (typeof scButtons === 'function') scButtons();
+  }
   if (model) { pivot.remove(model); disposeTree(model) }
   model = obj;
   bvhReady = false;
@@ -899,7 +934,8 @@ renderer.domElement.addEventListener('pointerup', async e => {
 /* ====================================================================== comandi */
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
-  ['info', 'look', 'tools', 'fix'].forEach(p => { $('#p-' + p).hidden = p !== t.dataset.p });
+  ['info', 'look', 'tools', 'sculpt', 'fix'].forEach(p => { $('#p-' + p).hidden = p !== t.dataset.p });
+  if (t.dataset.p !== 'sculpt' && sculpt.on) setSculptOn(false);
 });
 $('#colors').innerHTML = COLORS.map(([c, n]) => `<button class="swatch${c === state.color ? ' on' : ''}" style="background:${c}" data-c="${c}" title="${n}" aria-label="${n}"></button>`).join('');
 $('#colors').onclick = e => {
@@ -1082,6 +1118,416 @@ async function openShared() {
 if (new URLSearchParams(location.search).get('condiviso')) openShared().then(ok => { if (!ok) setModel(sample(), {}) });
 else if (JOB) loadJob().catch(e => { busy(''); setModel(sample(), {}); toast(`<span class="warn">${escapeHtml(e.message)}</span>`) });
 else setModel(sample(), {note: 'Esempio: apri un tuo file con «Apri file».'});
+
+/* ====================================================================== scalpello: scultura dal vivo sul telefono
+   Un tocco = un «colpo» di pennello sui vertici entro il raggio (peso morbido verso il bordo). Tutto in JavaScript
+   sulla geometria della vista, senza rete: si vede subito. La mesh si salda (vertici condivisi), così i colpi non
+   aprono crepe. Annulla per colpo, simmetria destra/sinistra sull'asse X del file, salvataggio in STL (e PLY se ha colori). */
+const TOOL_HINTS = {
+  leviga: 'Leviga: ammorbidisce grumi, buccia d\'arancia e spine. Più passate = più liscio.',
+  spiana: 'Spiana: porta la zona su un piano (basi, facce piatte, fondi).',
+  definisci: 'Definisci: accentua i rilievi che ci sono già (lineamenti, pieghe, incisioni). Usalo leggero.',
+  pizzica: 'Pizzica: stringe la superficie verso la linea che tracci: spigoli e pieghe più netti.',
+  gonfia: 'Gonfia: aggiunge materiale lungo la superficie (guance, muscoli, bordi troppo sottili).',
+  scava: 'Scava: toglie materiale (occhi, narici, solchi).',
+};
+var sculpt = {on: false, tool: 'leviga', sym: false, mesh: null, geo: null, pos: null, nrm: null, idx: null, col: null,
+  vfS: null, vf: null, nbS: null, nb: null, orig: null, undo: [], stroke: null, last: null, dabs: 0,
+  cell: 0, cellKeys: null, cellStart: null, cellVerts: null, mark: null, token: 1, symX: 0, unit: 1};
+const scCursor = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14),
+  new THREE.MeshBasicMaterial({color: 0xe07b1c, transparent: true, opacity: 0.22, depthWrite: false}));
+scCursor.visible = false; scCursor.renderOrder = 5; scene.add(scCursor);
+const scMsg = t => { $('#sc-msg').innerHTML = t };
+const scDiag = () => state.box ? state.box.getSize(new THREE.Vector3()).length() : 100;
+const scRadiusMM = () => scDiag() * (+$('#sc-rad').value / 400);
+function scLabels() {
+  $('#sc-radv').textContent = fmt(scRadiusMM(), 1);
+  $('#sc-strv').textContent = $('#sc-str').value;
+  $('#sc-tool-hint').textContent = TOOL_HINTS[sculpt.tool];
+}
+
+/** Saldatura: i vertici nella stessa posizione diventano uno (gli STL hanno 3 vertici per triangolo). */
+function scWeld(g) {
+  const p = g.attributes.position.array, c = g.attributes.color ? g.attributes.color.array : null;
+  const n = g.attributes.position.count;
+  const src = g.index ? g.index.array : null;
+  const box = new THREE.Box3().setFromBufferAttribute(g.attributes.position);
+  const q = 1e6 / (box.getSize(new THREE.Vector3()).length() || 1);
+  const map = new Map(), remap = new Int32Array(n);
+  const P = [], C = [];
+  for (let i = 0; i < n; i++) {
+    const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2];
+    const k = Math.round(x * q) + ',' + Math.round(y * q) + ',' + Math.round(z * q);
+    let v = map.get(k);
+    if (v === undefined) {
+      v = P.length / 3; map.set(k, v); P.push(x, y, z);
+      if (c) C.push(c[i * 3], c[i * 3 + 1], c[i * 3 + 2]);
+    }
+    remap[i] = v;
+  }
+  const nt = src ? src.length / 3 : n / 3;
+  const idx = new Uint32Array(nt * 3); let w = 0;
+  for (let t = 0; t < nt; t++) {
+    const a = remap[src ? src[t * 3] : t * 3], b = remap[src ? src[t * 3 + 1] : t * 3 + 1], d = remap[src ? src[t * 3 + 2] : t * 3 + 2];
+    if (a === b || b === d || a === d) continue;   // triangoli degeneri via
+    idx[w++] = a; idx[w++] = b; idx[w++] = d;
+  }
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(new Float32Array(P), 3));
+  if (c) out.setAttribute('color', new THREE.BufferAttribute(new Float32Array(C), 3));
+  out.setIndex(new THREE.BufferAttribute(idx.slice(0, w), 1));
+  return out;
+}
+
+async function scPrepare() {
+  if (sculpt.geo && sculpt.mesh === model && model.geometry === sculpt.geo) return true;
+  if (!model || !model.isMesh) { scMsg('<span class="warn">Lo scalpello lavora su un modello in un pezzo solo (STL, 3MF, PLY, OBJ semplici).</span>'); return false }
+  if (state.light) await setLight(false);
+  if (state.tris > 2.5e6) scMsg('<span class="warn">Modello molto pesante: lo scalpello può essere lento. Meglio prima «Migliora una mesh» con 200 mila triangoli.</span>');
+  busy('Preparo lo scalpello…', 'saldo i vertici', 0.2);
+  await new Promise(r => setTimeout(r, 30));
+  const g = scWeld(model.geometry);
+  if (state.full && state.full !== g) state.full.dispose();
+  model.geometry = g; state.full = g; state.lightGeo = null;
+  busy('Preparo lo scalpello…', 'struttura per i tocchi', 0.5);
+  await new Promise(r => setTimeout(r, 30));
+  bvhReady = false; await ensureBVH();   // la BVH può riordinare i triangoli: l'adiacenza si fa dopo
+  g.computeVertexNormals();
+  const nv = g.attributes.position.count, idx = g.index.array, nt = idx.length / 3;
+  const vfS = new Int32Array(nv + 1);
+  for (let i = 0; i < idx.length; i++) vfS[idx[i] + 1]++;
+  for (let i = 0; i < nv; i++) vfS[i + 1] += vfS[i];
+  const vf = new Int32Array(idx.length), fill = vfS.slice(0, nv);
+  for (let t = 0; t < nt; t++) for (let k = 0; k < 3; k++) { const v = idx[t * 3 + k]; vf[fill[v]++] = t }
+  // vicini di ogni vertice
+  const mark = new Int32Array(nv).fill(-1);
+  const nbS = new Int32Array(nv + 1); let tmp = new Int32Array(idx.length * 2); let m = 0;
+  for (let v = 0; v < nv; v++) {
+    nbS[v] = m;
+    for (let q = vfS[v]; q < vfS[v + 1]; q++) {
+      const t = vf[q];
+      for (let k = 0; k < 3; k++) {
+        const w = idx[t * 3 + k];
+        if (w !== v && mark[w] !== v) { mark[w] = v; if (m === tmp.length) { const b = new Int32Array(m * 2); b.set(tmp); tmp = b } tmp[m++] = w }
+      }
+    }
+  }
+  nbS[nv] = m;
+  Object.assign(sculpt, {mesh: model, geo: g, pos: g.attributes.position.array, nrm: g.attributes.normal.array, idx,
+    col: g.attributes.color || null, vfS, vf, nbS, nb: tmp.slice(0, m), orig: g.attributes.position.array.slice(),
+    undo: [], mark: new Int32Array(nv), token: 1, unit: unitScale(), cell: 0});
+  const bb = new THREE.Box3().setFromBufferAttribute(g.attributes.position);
+  sculpt.symX = (bb.min.x + bb.max.x) / 2;
+  scButtons();
+  busy('');
+  return true;
+}
+
+/** Griglia dei vertici con lato = raggio: per trovare in fretta quelli toccati. */
+function scBuildGrid() {
+  const r = scRadiusMM() / sculpt.unit, p = sculpt.pos, nv = p.length / 3;
+  const cell = r, keys = new Map(), cellOf = new Int32Array(nv);
+  const key = (x, y, z) => (Math.floor(x / cell) + 4096) * 67108864 + (Math.floor(y / cell) + 4096) * 8192 + (Math.floor(z / cell) + 4096);
+  let nc = 0;
+  for (let v = 0; v < nv; v++) {
+    const k = key(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]);
+    let c = keys.get(k); if (c === undefined) { c = nc++; keys.set(k, c) }
+    cellOf[v] = c;
+  }
+  const start = new Int32Array(nc + 1);
+  for (let v = 0; v < nv; v++) start[cellOf[v] + 1]++;
+  for (let c = 0; c < nc; c++) start[c + 1] += start[c];
+  const verts = new Int32Array(nv), f = start.slice(0, nc);
+  for (let v = 0; v < nv; v++) verts[f[cellOf[v]]++] = v;
+  Object.assign(sculpt, {cell, cellKeys: keys, cellStart: start, cellVerts: verts, cellKey: key});
+}
+
+/** Vertici entro r da (x, y, z), con il peso morbido. */
+function scGather(x, y, z, r, outV, outW) {
+  const {cell, cellKeys, cellStart, cellVerts, pos: p} = sculpt;
+  const n = Math.ceil(r / cell), r2 = r * r;
+  const ix = Math.floor(x / cell), iy = Math.floor(y / cell), iz = Math.floor(z / cell);
+  let m = 0;
+  for (let a = -n; a <= n; a++) for (let b = -n; b <= n; b++) for (let c = -n; c <= n; c++) {
+    const k = (ix + a + 4096) * 67108864 + (iy + b + 4096) * 8192 + (iz + c + 4096);
+    const ci = cellKeys.get(k); if (ci === undefined) continue;
+    for (let q = cellStart[ci]; q < cellStart[ci + 1]; q++) {
+      const v = cellVerts[q];
+      const dx = p[v * 3] - x, dy = p[v * 3 + 1] - y, dz = p[v * 3 + 2] - z;
+      const d2 = dx * dx + dy * dy + dz * dz;
+      if (d2 >= r2) continue;
+      const s = 1 - d2 / r2;
+      outV.push(v); outW.push(s * s);   // (1 - d²/r²)²: pieno al centro, zero al bordo, senza scalino
+    }
+  }
+  return m;
+}
+
+function scRemember(vs) {
+  const st = sculpt.stroke, p = sculpt.pos, mk = sculpt.mark, tk = st.token;
+  for (const v of vs) if (mk[v] !== tk) { mk[v] = tk; st.v.push(v); st.p.push(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]) }
+}
+
+/** Normali ricalcolate solo dove la superficie si è mossa. */
+function scNormals(vs) {
+  const {pos: p, nrm: n, idx, vfS, vf} = sculpt;
+  for (const v of vs) {
+    let sx = 0, sy = 0, sz = 0;
+    for (let q = vfS[v]; q < vfS[v + 1]; q++) {
+      const t = vf[q], a = idx[t * 3] * 3, b = idx[t * 3 + 1] * 3, c = idx[t * 3 + 2] * 3;
+      const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+      const wx = p[c] - p[a], wy = p[c + 1] - p[a + 1], wz = p[c + 2] - p[a + 2];
+      sx += uy * wz - uz * wy; sy += uz * wx - ux * wz; sz += ux * wy - uy * wx;
+    }
+    const l = Math.hypot(sx, sy, sz) || 1;
+    n[v * 3] = sx / l; n[v * 3 + 1] = sy / l; n[v * 3 + 2] = sz / l;
+  }
+}
+
+/** Un colpo nel punto (x, y, z) della geometria, con la normale della superficie (nx, ny, nz). */
+function scDab(x, y, z, nx, ny, nz) {
+  const r = scRadiusMM() / sculpt.unit, k = +$('#sc-str').value / 100;
+  const V = [], W = [];
+  scGather(x, y, z, r, V, W);
+  if (!V.length) return;
+  scRemember(V);
+  const {pos: p, nrm: n, nbS, nb} = sculpt;
+  const D = new Float32Array(V.length * 3);
+  const tool = sculpt.tool;
+  if (tool === 'spiana') {
+    // piano medio della zona: centro e normale pesati
+    let cx = 0, cy = 0, cz = 0, ax = 0, ay = 0, az = 0, sw = 0;
+    for (let i = 0; i < V.length; i++) {
+      const v = V[i], w = W[i];
+      cx += p[v * 3] * w; cy += p[v * 3 + 1] * w; cz += p[v * 3 + 2] * w;
+      ax += n[v * 3] * w; ay += n[v * 3 + 1] * w; az += n[v * 3 + 2] * w; sw += w;
+    }
+    cx /= sw; cy /= sw; cz /= sw;
+    const al = Math.hypot(ax, ay, az) || 1; ax /= al; ay /= al; az /= al;
+    for (let i = 0; i < V.length; i++) {
+      const v = V[i], d = (p[v * 3] - cx) * ax + (p[v * 3 + 1] - cy) * ay + (p[v * 3 + 2] - cz) * az;
+      const f = -k * W[i] * 0.5 * d;
+      D[i * 3] = ax * f; D[i * 3 + 1] = ay * f; D[i * 3 + 2] = az * f;
+    }
+  } else if (tool === 'gonfia' || tool === 'scava') {
+    const s = (tool === 'gonfia' ? 1 : -1) * k * r * 0.06;
+    for (let i = 0; i < V.length; i++) {
+      const v = V[i], f = s * W[i];
+      D[i * 3] = n[v * 3] * f; D[i * 3 + 1] = n[v * 3 + 1] * f; D[i * 3 + 2] = n[v * 3 + 2] * f;
+    }
+  } else if (tool === 'pizzica') {
+    for (let i = 0; i < V.length; i++) {
+      const v = V[i];
+      let dx = x - p[v * 3], dy = y - p[v * 3 + 1], dz = z - p[v * 3 + 2];
+      const dn = dx * nx + dy * ny + dz * nz;   // solo la parte lungo la superficie
+      dx -= nx * dn; dy -= ny * dn; dz -= nz * dn;
+      const f = k * W[i] * 0.25;
+      D[i * 3] = dx * f; D[i * 3 + 1] = dy * f; D[i * 3 + 2] = dz * f;
+    }
+  } else {
+    // leviga e definisci: differenza dalla media dei vicini
+    for (let i = 0; i < V.length; i++) {
+      const v = V[i], s = nbS[v], e = nbS[v + 1];
+      if (e === s) continue;
+      let mx = 0, my = 0, mz = 0;
+      for (let q = s; q < e; q++) { const u = nb[q]; mx += p[u * 3]; my += p[u * 3 + 1]; mz += p[u * 3 + 2] }
+      const c = 1 / (e - s);
+      const lx = mx * c - p[v * 3], ly = my * c - p[v * 3 + 1], lz = mz * c - p[v * 3 + 2];
+      if (tool === 'leviga') {
+        const f = k * W[i] * 0.8;
+        D[i * 3] = lx * f; D[i * 3 + 1] = ly * f; D[i * 3 + 2] = lz * f;
+      } else {
+        // definisci: allontana dalla media SOLO lungo la normale (accentua il rilievo senza far scorrere i punti)
+        const d = -(lx * n[v * 3] + ly * n[v * 3 + 1] + lz * n[v * 3 + 2]);
+        const f = k * W[i] * 0.35 * d;
+        D[i * 3] = n[v * 3] * f; D[i * 3 + 1] = n[v * 3 + 1] * f; D[i * 3 + 2] = n[v * 3 + 2] * f;
+      }
+    }
+  }
+  let lo = Infinity, hi = -1;
+  for (let i = 0; i < V.length; i++) {
+    const v = V[i]; p[v * 3] += D[i * 3]; p[v * 3 + 1] += D[i * 3 + 1]; p[v * 3 + 2] += D[i * 3 + 2]
+    if (v < lo) lo = v; if (v > hi) hi = v;
+  }
+  scNormals(V);
+  // alla scheda video si manda solo la fetta di vertici toccata, non tutto il modello
+  const g = sculpt.geo, gp = g.attributes.position, gn = g.attributes.normal;
+  if (gp.addUpdateRange) { gp.addUpdateRange(lo * 3, (hi - lo + 1) * 3); gn.addUpdateRange(lo * 3, (hi - lo + 1) * 3) }
+  gp.needsUpdate = true; gn.needsUpdate = true;
+  sculpt.dabs++;
+}
+
+function scHit(e) {
+  const rc = renderer.domElement.getBoundingClientRect();
+  const ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX - rc.left) / rc.width * 2 - 1, -(e.clientY - rc.top) / rc.height * 2 + 1), camera);
+  ray.firstHitOnly = true;
+  const hit = ray.intersectObject(model, false)[0];
+  if (!hit || !hit.face) return null;
+  const l = model.worldToLocal(hit.point.clone());
+  return {world: hit.point, x: l.x, y: l.y, z: l.z, nx: hit.face.normal.x, ny: hit.face.normal.y, nz: hit.face.normal.z};
+}
+
+function scStrokeAt(e) {
+  const h = scHit(e); if (!h) return;
+  scCursor.position.copy(h.world); scCursor.scale.setScalar(scRadiusMM()); scCursor.visible = true;
+  const r = scRadiusMM() / sculpt.unit, step = r * 0.3;
+  const last = sculpt.last;
+  // tra un tocco e l'altro: colpi regolari lungo il tratto (anche se il dito corre)
+  const pts = [];
+  if (last) {
+    const d = Math.hypot(h.x - last.x, h.y - last.y, h.z - last.z);
+    if (d < step) return;
+    const n = Math.min(Math.floor(d / step), 12);
+    for (let i = 1; i <= n; i++) {
+      const t = i / n;
+      pts.push({x: last.x + (h.x - last.x) * t, y: last.y + (h.y - last.y) * t, z: last.z + (h.z - last.z) * t, nx: h.nx, ny: h.ny, nz: h.nz});
+    }
+  } else pts.push(h);
+  for (const q of pts) {
+    scDab(q.x, q.y, q.z, q.nx, q.ny, q.nz);
+    if (sculpt.sym) scDab(2 * sculpt.symX - q.x, q.y, q.z, -q.nx, q.ny, q.nz);
+  }
+  sculpt.last = h;
+  if (sculpt.dabs % 6 === 0 && model.geometry.boundsTree) model.geometry.boundsTree.refit();
+}
+
+function scEndStroke() {
+  const st = sculpt.stroke; sculpt.stroke = null; sculpt.last = null; scCursor.visible = false;
+  if (!st || !st.v.length) return;
+  sculpt.undo.push({v: Int32Array.from(st.v), p: Float32Array.from(st.p)});
+  if (sculpt.undo.length > 40) sculpt.undo.shift();
+  if (model.geometry.boundsTree) model.geometry.boundsTree.refit();
+  scBuildGrid();
+  scButtons();
+}
+
+function scButtons() {
+  $('#sc-undo').disabled = !sculpt.undo.length;
+  $('#sc-save').disabled = !sculpt.geo;
+  $('#sc-reset').disabled = !sculpt.geo;
+}
+
+function scAfterBulk() {
+  const g = sculpt.geo;
+  g.computeVertexNormals(); sculpt.nrm = g.attributes.normal.array;
+  g.attributes.position.needsUpdate = true;
+  if (g.boundsTree) g.boundsTree.refit();
+  scBuildGrid(); scButtons();
+}
+
+async function setSculptOn(on) {
+  if (on && !(await scPrepare())) on = false;
+  sculpt.on = on;
+  $('#sc-on').classList.toggle('on', on);
+  $('#sc-on').textContent = on ? '✎ Scolpisci (attivo · vista ferma)' : '✎ Scolpisci';
+  controls.enabled = !on;
+  if (on) {
+    state.measure = false; $('#t-measure').classList.remove('on');
+    if (state.paint) $('#f-paint').click();
+    scBuildGrid();
+  } else scCursor.visible = false;
+}
+
+renderer.domElement.addEventListener('pointerdown', e => {
+  if (!sculpt.on || !e.isPrimary) return;
+  renderer.domElement.setPointerCapture(e.pointerId);
+  sculpt.stroke = {v: [], p: [], token: ++sculpt.token};
+  sculpt.last = null;
+  scStrokeAt(e);
+});
+renderer.domElement.addEventListener('pointermove', e => { if (sculpt.on && sculpt.stroke && e.isPrimary) scStrokeAt(e) });
+addEventListener('pointerup', () => { if (sculpt.stroke) scEndStroke() });
+addEventListener('pointercancel', () => { if (sculpt.stroke) scEndStroke() });
+
+document.querySelectorAll('#sc-tools [data-tool]').forEach(b => b.onclick = () => {
+  sculpt.tool = b.dataset.tool;
+  document.querySelectorAll('#sc-tools [data-tool]').forEach(x => x.classList.toggle('on', x === b));
+  scLabels();
+});
+$('#sc-rad').oninput = () => { scLabels(); if (sculpt.on) scBuildGrid() };
+$('#sc-str').oninput = scLabels;
+$('#sc-on').onclick = () => setSculptOn(!sculpt.on);
+$('#sc-sym').onclick = () => { sculpt.sym = !sculpt.sym; $('#sc-sym').classList.toggle('on', sculpt.sym) };
+$('#sc-undo').onclick = () => {
+  const u = sculpt.undo.pop(); if (!u) return;
+  const p = sculpt.pos;
+  for (let i = 0; i < u.v.length; i++) { const v = u.v[i]; p[v * 3] = u.p[i * 3]; p[v * 3 + 1] = u.p[i * 3 + 1]; p[v * 3 + 2] = u.p[i * 3 + 2] }
+  scAfterBulk();
+};
+let resetArmed = 0;
+$('#sc-reset').onclick = () => {
+  if (!sculpt.geo) return;
+  if (Date.now() - resetArmed > 4000) {   // doppio tocco per confermare: si perdono tutti i colpi
+    resetArmed = Date.now(); $('#sc-reset').textContent = 'Tocca di nuovo per confermare'; 
+    setTimeout(() => { $('#sc-reset').textContent = 'Torna all\'originale' }, 4000);
+    return;
+  }
+  resetArmed = 0; $('#sc-reset').textContent = 'Torna all\'originale';
+  sculpt.pos.set(sculpt.orig); sculpt.undo = [];
+  scAfterBulk();
+  scMsg('Tornato al modello di partenza.');
+};
+
+/** STL binario (mm, orientamento del file) e, se il modello ha colori, anche PLY a colori. */
+function scStl() {
+  const {pos: p, idx} = sculpt, s = sculpt.unit, nt = idx.length / 3;
+  const buf = new ArrayBuffer(84 + nt * 50), dv = new DataView(buf);
+  dv.setUint32(80, nt, true);
+  for (let t = 0; t < nt; t++) {
+    const o = 84 + t * 50, a = idx[t * 3] * 3, b = idx[t * 3 + 1] * 3, c = idx[t * 3 + 2] * 3;
+    const ux = p[b] - p[a], uy = p[b + 1] - p[a + 1], uz = p[b + 2] - p[a + 2];
+    const wx = p[c] - p[a], wy = p[c + 1] - p[a + 1], wz = p[c + 2] - p[a + 2];
+    let nx = uy * wz - uz * wy, ny = uz * wx - ux * wz, nz = ux * wy - uy * wx; const l = Math.hypot(nx, ny, nz) || 1;
+    dv.setFloat32(o, nx / l, true); dv.setFloat32(o + 4, ny / l, true); dv.setFloat32(o + 8, nz / l, true);
+    let q = o + 12;
+    for (const v of [a, b, c]) for (let k = 0; k < 3; k++) { dv.setFloat32(q, p[v + k] * s, true); q += 4 }
+  }
+  return new Blob([buf], {type: 'model/stl'});
+}
+function scPly() {
+  const {pos: p, idx, col} = sculpt, s = sculpt.unit, nv = p.length / 3, nt = idx.length / 3, c = col.array;
+  const head = `ply\nformat binary_little_endian 1.0\nelement vertex ${nv}\nproperty float x\nproperty float y\nproperty float z\n` +
+    `property uchar red\nproperty uchar green\nproperty uchar blue\nelement face ${nt}\nproperty list uchar int vertex_indices\nend_header\n`;
+  const body = new ArrayBuffer(nv * 15 + nt * 13), dv = new DataView(body);
+  let o = 0;
+  for (let v = 0; v < nv; v++) {
+    for (let k = 0; k < 3; k++) { dv.setFloat32(o, p[v * 3 + k] * s, true); o += 4 }
+    for (let k = 0; k < 3; k++) dv.setUint8(o++, Math.max(0, Math.min(255, Math.round(c[v * 3 + k] * 255))));
+  }
+  for (let t = 0; t < nt; t++) { dv.setUint8(o++, 3); for (let k = 0; k < 3; k++) { dv.setInt32(o, idx[t * 3 + k], true); o += 4 } }
+  return new Blob([head, body], {type: 'application/octet-stream'});
+}
+
+async function sendFile(blob, name, mime) {
+  const A = window.Foto3D;
+  if (A && A.fileInizio) {
+    A.fileInizio();
+    const STEP = 512 * 1024;
+    for (let i = 0; i < blob.size; i += STEP) {
+      A.filePezzo(await blobToB64(blob.slice(i, i + STEP)));
+      busy('Salvo…', name, Math.min(i / blob.size, 0.99));
+    }
+    return A.fileFine(name, mime);
+  }
+  const a = document.createElement('a');
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  return `Scaricato ${name}`;
+}
+
+$('#sc-save').onclick = async () => {
+  if (!sculpt.geo) return;
+  const base = ((state.name || 'modello').replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N} ._-]+/gu, '-').slice(0, 50) || 'modello') + ' scolpito';
+  try {
+    busy('Salvo…', '', 0.05);
+    const msgs = [await sendFile(scStl(), base + '.stl', 'model/stl')];
+    if (sculpt.col) msgs.push(await sendFile(scPly(), base + '.ply', 'application/octet-stream'));
+    busy('');
+    scMsg(msgs.join('<br>'));
+  } catch (err) { busy(''); scMsg(`<span class="warn">Salvataggio non riuscito: ${escapeHtml(err.message || String(err))}</span>`) }
+};
+scLabels();
 
 /* ====================================================================== video 360° (giro completo attorno al modello)
    La telecamera gira attorno al centro della vista alla stessa distanza e alla stessa altezza di adesso; la vista
