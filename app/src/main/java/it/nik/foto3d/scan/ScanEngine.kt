@@ -61,6 +61,8 @@ class ScanEngine(private val ui: ScanUi, val outDir: File) : GLSurfaceView.Rende
     private val main = Handler(Looper.getMainLooper())
 
     @Volatile var boxSize = 0.5f
+    /** voxel per lato scelto prima di partire (più = più dettaglio, più memoria) */
+    @Volatile var res = N
     @Volatile var scanning = false
         private set
     @Volatile private var stopped = false
@@ -68,6 +70,34 @@ class ScanEngine(private val ui: ScanUi, val outDir: File) : GLSurfaceView.Rende
     private var boxLines: Pair<FloatArray, FloatArray>? = null
     @Volatile var depthSupported = false
     private var rawDepth = true
+
+    /** Fasi: AIM = mirino libero col cubo che segue; ADJUST = cubo fissato, si può spostare; SCAN; PAUSED. */
+    enum class Stage { AIM, ADJUST, SCAN, PAUSED }
+    @Volatile var stage = Stage.AIM
+        private set
+    /** Dove andrebbe il cubo: base (min), lato, centro, quota del piano (se c'è). */
+    private class Placement(val hx: Float, var hy: Float, val hz: Float, var size: Float, val planeY: Float?, val onPlane: Boolean) {
+        fun min(n: Int): FloatArray {
+            val vox = size / n
+            val minY = if (planeY != null) planeY - 2 * vox + (hy - hyBase) else hy - size / 2
+            return floatArrayOf(hx - size / 2, minY, hz - size / 2)
+        }
+        val hyBase = hy
+        fun center(n: Int): FloatArray {
+            val m = min(n)
+            return floatArrayOf(hx, if (planeY != null) m[1] + size * 0.3f else hy, hz)
+        }
+    }
+    private var placement: Placement? = null
+    private var preview: Placement? = null
+    private val prevR = ColorRenderer()
+    private val markR = ColorRenderer()
+    /** comandi dall'interfaccia, eseguiti sul thread di OpenGL (niente corse con ARCore e con la fusione) */
+    private val cmds = ConcurrentLinkedQueue<() -> Unit>()
+    private val snaps = ArrayDeque<Fusion.Snapshot>()
+    private var lastSnapshotT = 0L
+    private var trackedSince = 0L
+    private var aimMsg = ""
 
     private val proj = FloatArray(16); private val view = FloatArray(16); private val mvp = FloatArray(16)
     private val poseM = FloatArray(16)
@@ -79,10 +109,100 @@ class ScanEngine(private val ui: ScanUi, val outDir: File) : GLSurfaceView.Rende
 
     fun tap(x: Float, y: Float) { taps.add(floatArrayOf(x, y)) }
 
+    // ------------------------------------------------------------------ comandi dall'interfaccia
+    /** Fissa il cubo dove punta il mirino. */
+    fun confirm() = cmds.add { preview?.let { lock(it) } ?: main.post { ui.toast("Il mirino non trova una superficie: avvicinati o muoviti un po'") } }
+    /** Torna al mirino libero (prima di partire o durante la scansione: in quel caso si ricomincia). */
+    fun reaim() = cmds.add { resetScan(); placement = null; boxLines = null; setStage(Stage.AIM) }
+    /** Sposta il cubo in alto/basso (metri). */
+    fun nudge(dy: Float) = cmds.add { placement?.let { if (stage == Stage.ADJUST) { it.hy += dy; showBox(it) } } }
+    fun resize(size: Float) = cmds.add { boxSize = size; placement?.let { if (stage == Stage.ADJUST) { it.size = size; showBox(it) } } }
+    fun start() = cmds.add { placement?.let { if (stage == Stage.ADJUST) begin(it) } }
+    fun pause() = cmds.add { if (stage == Stage.SCAN) { scanning = false; setStage(Stage.PAUSED) } }
+    fun resume() = cmds.add { if (stage == Stage.PAUSED) { lastPos = null; trackedSince = System.currentTimeMillis(); scanning = true; setStage(Stage.SCAN) } }
+    /** Torna indietro di qualche secondo: volume, foto chiave e cupola come erano. Resta in pausa. */
+    fun undo() = cmds.add { stepBack() }
+    /** Ricomincia la scansione con lo stesso cubo. */
+    fun restart() = cmds.add { placement?.let { resetScan(); showBox(it); setStage(Stage.ADJUST) } }
+
+    private fun setStage(st: Stage) {
+        stage = st
+        val snapsLeft = synchronized(snaps) { snaps.size }
+        main.post { ui.stageChanged(st, snapsLeft) }
+    }
+
+    private fun showBox(pl: Placement) {
+        boxLines = ColorRenderer.boxLines(pl.min(res), pl.size, 0.3f, 0.75f, 1f)
+    }
+
+    private fun lock(pl: Placement) {
+        pl.size = boxSize
+        placement = pl
+        showBox(pl)
+        setStage(Stage.ADJUST)
+    }
+
+    private fun begin(pl: Placement) {
+        val n = res
+        val min = pl.min(n)
+        center = pl.center(n)
+        fusion = Fusion(n, pl.size / n, min).also { it.planeY = pl.planeY }
+        synchronized(snaps) { snaps.clear() }; lastSnapshotT = System.currentTimeMillis()
+        trackedSince = System.currentTimeMillis()
+        scanning = true
+        setStage(Stage.SCAN)
+        main.post { ui.started(pl.planeY != null, depthSupported) }
+    }
+
+    /** Butta via quanto acquisito (fusione, foto chiave, cupola). */
+    private fun resetScan() {
+        scanning = false
+        fusion = null; center = null
+        synchronized(keyframes) { keyframes.clear() }
+        kfDirs.clear(); java.util.Arrays.fill(coverage.count, 0)
+        synchronized(snaps) { snaps.clear() }; recentSharp.clear()
+        pts.set(FloatArray(0), FloatArray(0))
+        newPts.set(null)
+        ioExec.execute { File(outDir, "frames").listFiles()?.forEach { it.delete() } }
+    }
+
+    private fun stepBack() {
+        val fu = fusion ?: return
+        if (stage != Stage.SCAN && stage != Stage.PAUSED) return
+        scanning = false
+        // l'istantanea più recente di almeno 1,5 s fa (quella appena fatta non tornerebbe indietro di niente)
+        val now = System.currentTimeMillis()
+        val s = synchronized(snaps) {
+            while (snaps.size > 1 && now - snaps.last().t < 1500) snaps.removeLast()
+            snaps.removeLastOrNull()
+        }
+        if (s == null) { main.post { ui.toast("Non c'è niente prima: usa «Ricomincia»") }; setStage(Stage.PAUSED); return }
+        val c = center
+        fusionExec.execute {
+            fu.restore(s)
+            newPts.set(fu.surfacePoints())
+        }
+        val drop = synchronized(keyframes) {
+            val d = keyframes.drop(s.keyframes)
+            while (keyframes.size > s.keyframes) keyframes.removeAt(keyframes.size - 1)
+            d
+        }
+        while (kfDirs.size > s.keyframes) kfDirs.removeAt(kfDirs.size - 1)
+        java.util.Arrays.fill(coverage.count, 0)
+        if (c != null) synchronized(keyframes) {
+            for (k in keyframes) coverage.bin(c[0], c[1], c[2], k.pose[12], k.pose[13], k.pose[14])?.let { coverage.add(it) }
+        }
+        ioExec.execute { drop.forEach { File(File(outDir, "frames"), it.file).delete() } }
+        lastSnapshotT = now
+        val back = ((now - s.t) / 1000).toInt()
+        main.post { ui.toast("Tornato indietro di $back s: riprendi da dove ti trovavi allora") }
+        setStage(Stage.PAUSED)
+    }
+
     // ------------------------------------------------------------------ OpenGL
     override fun onSurfaceCreated(gl: GL10?, config: EGLConfig?) {
         GLES20.glClearColor(0f, 0f, 0f, 1f)
-        bg.create(); pts.create(); boxR.create()
+        bg.create(); pts.create(); boxR.create(); prevR.create(); markR.create()
         texSet = false
     }
 
@@ -112,12 +232,35 @@ class ScanEngine(private val ui: ScanUi, val outDir: File) : GLSurfaceView.Rende
         Matrix.multiplyMM(mvp, 0, proj, 0, view, 0)
         val tracking = cam.trackingState == TrackingState.TRACKING
         frameIdx++
+        val nowT = System.currentTimeMillis()
+        if (!tracking) trackedSince = 0L else if (trackedSince == 0L) trackedSince = nowT
 
-        while (true) { val t = taps.poll() ?: break; if (tracking && !scanning) place(s, frame, t[0], t[1]) }
+        while (true) { val c = cmds.poll() ?: break; runCatching { c() } }
+        // tocco sullo schermo nel mirino: fissa il cubo lì
+        while (true) { val t = taps.poll() ?: break; if (tracking && stage == Stage.AIM) candidate(s, frame, t[0], t[1])?.let { lock(it) } }
 
-        if (tracking && scanning) {
+        // mirino: il cubo segue il centro dello schermo, così si vede cosa verrà acquisito prima di fissarlo
+        if (stage == Stage.AIM) {
+            if (tracking && frameIdx % 3 == 0) {
+                preview = candidate(s, frame, vw / 2f, vh / 2f)
+                val pv = preview
+                aimMsg = if (pv == null) "Il mirino non tocca niente: avvicinati o inquadra il piano d'appoggio"
+                else {
+                    val p = cam.pose
+                    val dx = pv.hx - p.tx(); val dy = pv.hy - p.ty(); val dz = pv.hz - p.tz()
+                    val dist = sqrt(dx * dx + dy * dy + dz * dz)
+                    (if (pv.onPlane) "Mirino sul piano d'appoggio" else "Mirino sull'oggetto") +
+                        " · %.0f cm · premi «Fissa qui» o tocca il punto".format(dist * 100)
+                }
+            } else if (!tracking) preview = null
+        }
+
+        // dopo una perdita della posizione ARCore può «saltare»: si aspetta un attimo prima di fondere di nuovo
+        val steady = tracking && trackedSince != 0L && nowT - trackedSince > 700
+        if (steady && scanning) {
             if (depthSupported) submitDepth(frame)
             maybeKeyframe(frame)
+            maybeSnapshot(nowT)
         } else {
             // senza tracking niente fusione né foto: si direbbe che l'oggetto è dove non è
             lastPos = null
@@ -125,7 +268,14 @@ class ScanEngine(private val ui: ScanUi, val outDir: File) : GLSurfaceView.Rende
 
         newPts.getAndSet(null)?.let { (p, c) -> pts.set(p, c) }
         GLES20.glEnable(GLES20.GL_DEPTH_TEST)
-        boxLines?.let { (p, c) -> boxR.set(p, c); boxR.draw(mvp, GLES20.GL_LINES, 3f, 0.8f) }
+        if (stage == Stage.AIM) preview?.let { pv ->
+            pv.size = boxSize
+            val (lp, lc) = if (pv.onPlane) ColorRenderer.boxLines(pv.min(res), pv.size, 0.2f, 0.9f, 1f)
+                else ColorRenderer.boxLines(pv.min(res), pv.size, 1f, 0.7f, 0.2f)
+            prevR.set(lp, lc); prevR.draw(mvp, GLES20.GL_LINES, 2f, 0.55f)
+            markR.set(floatArrayOf(pv.hx, pv.hy, pv.hz), floatArrayOf(1f, 1f, 1f)); markR.draw(mvp, GLES20.GL_POINTS, 18f, 0.95f)
+        }
+        boxLines?.let { (p, c) -> boxR.set(p, c); boxR.draw(mvp, GLES20.GL_LINES, if (stage == Stage.ADJUST) 5f else 3f, 0.85f) }
         pts.draw(mvp, GLES20.GL_POINTS, 6f, 0.9f)
 
         val now = System.currentTimeMillis()
@@ -141,8 +291,14 @@ class ScanEngine(private val ui: ScanUi, val outDir: File) : GLSurfaceView.Rende
                     TrackingFailureReason.CAMERA_UNAVAILABLE -> "Camera occupata da un'altra app"
                     else -> ""
                 }
-            } else if (!scanning) {
-                msg = "Inquadra l'oggetto e tocca il piano su cui è appoggiato (o l'oggetto)"; warn = ""
+            } else if (stage == Stage.AIM) {
+                msg = aimMsg.ifEmpty { "Punta il mirino sull'oggetto" }; warn = ""
+            } else if (stage == Stage.ADJUST) {
+                msg = "Cubo fissato: controlla che l'oggetto ci stia tutto dentro, poi «Inizia»"; warn = ""
+            } else if (stage == Stage.PAUSED) {
+                msg = "In pausa: rimettiti in una posizione già acquisita, poi «Riprendi»"; warn = ""
+            } else if (center == null) {
+                msg = ""; warn = ""
             } else {
                 val c = center!!
                 val p = cam.pose
@@ -157,33 +313,39 @@ class ScanEngine(private val ui: ScanUi, val outDir: File) : GLSurfaceView.Rende
     }
 
     // ------------------------------------------------------------------ posizionamento del cubo
-    private fun place(s: Session, frame: Frame, x: Float, y: Float) {
-        val hits = frame.hitTest(x, y)
+    /** Dove finirebbe il cubo puntando il punto (x, y) dello schermo; null se lì non c'è una superficie. */
+    private fun candidate(s: Session, frame: Frame, x: Float, y: Float): Placement? {
+        val hits = try { frame.hitTest(x, y) } catch (e: Exception) { return null }
         val hit = hits.firstOrNull { h ->
             val t = h.trackable
             (t is Plane && t.type == Plane.Type.HORIZONTAL_UPWARD_FACING && t.isPoseInPolygon(h.hitPose)) || t is DepthPoint || t is Point
-        } ?: run { main.post { ui.toast("Non trovo una superficie lì: muoviti un po' e riprova") }; return }
+        } ?: return null
         val hp = hit.hitPose
         val sz = boxSize
-        val n = N
-        val vox = sz / n
         var planeY: Float? = null
         if (hit.trackable is Plane) planeY = hp.ty()
         else {
-            // piano d'appoggio sotto il punto toccato (se ARCore l'ha trovato)
+            // piano d'appoggio sotto il punto puntato (se ARCore l'ha trovato)
             s.getAllTrackables(Plane::class.java)
                 .filter { it.trackingState == TrackingState.TRACKING && it.type == Plane.Type.HORIZONTAL_UPWARD_FACING &&
                     it.centerPose.ty() < hp.ty() + 0.02f && it.centerPose.ty() > hp.ty() - sz }
                 .maxByOrNull { it.centerPose.ty() }?.let { planeY = it.centerPose.ty() }
         }
-        val py = planeY
-        val minY = if (py != null) py - 2 * vox else hp.ty() - sz / 2
-        val min = floatArrayOf(hp.tx() - sz / 2, minY, hp.tz() - sz / 2)
-        center = floatArrayOf(hp.tx(), if (py != null) py + sz * 0.2f else hp.ty(), hp.tz())
-        fusion = Fusion(n, vox, min).also { it.planeY = py }
-        boxLines = ColorRenderer.boxLines(min, sz, 0.3f, 0.75f, 1f)
-        scanning = true
-        main.post { ui.started(py != null, depthSupported) }
+        return Placement(hp.tx(), hp.ty(), hp.tz(), sz, planeY, hit.trackable is Plane)
+    }
+
+    /** Istantanea del volume ogni 3 s (fino a 4, a 192 voxel 2: ~35 MB l'una) per «Indietro». */
+    private fun maybeSnapshot(now: Long) {
+        val fu = fusion ?: return
+        if (now - lastSnapshotT < 3000) return
+        lastSnapshotT = now
+        val nk = keyframes.size
+        val keep = if (fu.n >= 192) 2 else 4
+        fusionExec.execute {
+            if (fu !== fusion) return@execute   // scansione azzerata nel frattempo
+            val sn = fu.snapshot(nk)
+            synchronized(snaps) { snaps.addLast(sn); while (snaps.size > keep) snaps.removeFirst() }
+        }
     }
 
     // ------------------------------------------------------------------ profondità → fusione
@@ -221,7 +383,7 @@ class ScanEngine(private val ui: ScanUi, val outDir: File) : GLSurfaceView.Rende
                     try {
                         fu.integrate(depth, cf, dw, dh, fl[0] * sx, fl[1] * sy, pp[0] * sx, pp[1] * sy, pose)
                         val now = System.currentTimeMillis()
-                        if (now - lastSnapT > 350) { lastSnapT = now; newPts.set(fu.surfacePoints()) }
+                        if (fu === fusion && now - lastSnapT > 350) { lastSnapT = now; newPts.set(fu.surfacePoints()) }
                     } catch (_: Throwable) {
                     } finally { fusing.set(false) }
                 }

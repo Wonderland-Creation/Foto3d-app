@@ -43,6 +43,7 @@ import it.nik.foto3d.engine.Parts
 import it.nik.foto3d.engine.PhotoColor
 import it.nik.foto3d.engine.Preprocess
 import it.nik.foto3d.engine.PromptTranslator
+import it.nik.foto3d.engine.PromptParser
 import it.nik.foto3d.mesh.Light
 import it.nik.foto3d.mesh.Textured
 import it.nik.foto3d.engine.Segmenter
@@ -53,6 +54,10 @@ import it.nik.foto3d.engine.TripoSgEngine.Tier as SgTier
 import it.nik.foto3d.engine.WebModels
 import it.nik.foto3d.mesh.Mesh
 import it.nik.foto3d.mesh.MeshIO
+import it.nik.foto3d.mesh.MeshImprove
+import it.nik.foto3d.mesh.MeshRead
+import it.nik.foto3d.engine.Gltf
+import it.nik.foto3d.scan.ScanExport
 import it.nik.foto3d.mesh.PrintParams
 import it.nik.foto3d.mesh.Printable
 import it.nik.foto3d.mesh.Up
@@ -83,6 +88,8 @@ sealed interface Screen {
     data object Library : Screen
     /** Banco 2D: disegno tecnico, estrusione in 3D, G-code */
     data object Drawing : Screen
+    /** Miglioratore di mesh: pulizia, superficie rifatta chiusa, spigoli vivi */
+    data object MeshFix : Screen
 }
 
 /** Cosa mostrare nel visore 3D: un file dell'app (lavoro) o un file arrivato da un'altra app. */
@@ -131,6 +138,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     fun updateLcmSteps(n: Int) { lcmSteps = n; prefs.edit().putInt("lcmSteps", n).apply() }
     val lcmStepOptions: List<Int> get() = if (imagesLcmReady) images.lcmSteps.ifEmpty { listOf(4) } else listOf(4)
+    /** Cose da evitare nell'immagine (italiano o inglese), oltre a quelle dette con «senza» nel testo. */
+    var genNegative by mutableStateOf(prefs.getString("negativo", "") ?: "")
+    /** Quanto il generatore si allontana da ciò che è escluso: 0 = spento, 1 = medio. */
+    var negStrength by mutableStateOf(prefs.getFloat("forzaNeg", 1f))
+        private set
+    fun updateNegStrength(v: Float) { negStrength = v; prefs.edit().putFloat("forzaNeg", v).apply() }
     /** Testo effettivamente mandato al generatore (dopo la traduzione), per mostrarlo sotto il campo. */
     var genEnglish by mutableStateOf("")
     /** Ultime varianti generate insieme (si sceglie la migliore). */
@@ -240,7 +253,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun generateImage(seed: Long = System.currentTimeMillis()) {
         val text = genPrompt.trim()
         if (text.isEmpty() || genBusy != null) return
-        prefs.edit().putString("prompt", text).putString("stile", genStyle).apply()
+        prefs.edit().putString("prompt", text).putString("stile", genStyle).putString("negativo", genNegative.trim()).apply()
+        val negUser = genNegative.trim()
+        val style = genStyle
+        val negK = negStrength
         genBusy = 0f; genStep = "Preparo…"; genStart = System.currentTimeMillis()
         val count = variants.coerceIn(1, 4)
         val hq = useHq && images.hqReady
@@ -252,19 +268,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // il generatore capisce l'inglese: si traduce sul telefono (la prima volta scarica ~30 MB)
                 withContext(Dispatchers.Main) { genStep = "Traduco il testo…" }
                 val tr = withContext(Dispatchers.IO) { PromptTranslator.toEnglish(text) }
+                val negTr = if (negUser.isNotEmpty()) withContext(Dispatchers.IO) { PromptTranslator.toEnglish(negUser).text } else ""
+                // «senza X» non lo capisce nessun codificatore di testo: X va tolto dal testo e messo fra le cose da evitare
+                val sp = PromptParser.split(tr.text)
+                val excluded = (sp.negatives + listOfNotNull(negTr.takeIf { it.isNotBlank() })).joinToString(", ")
+                val negative = if (excluded.isNotBlank() && negK > 0f) excluded + ", " + PromptParser.defaultNegative(style) else ""
                 withContext(Dispatchers.Main) {
+                    val shown = PromptParser.plain(sp.positive)
                     genEnglish = when (tr.how) {
-                        "inglese" -> ""
+                        "inglese" -> if (sp.negatives.isEmpty()) "" else "Testo usato: $shown"
                         // senza traduzione vera le parole italiane restano tali e il generatore le ignora: va detto
                         "dizionario" -> "Traduzione non disponibile (serve internet una volta per scaricarla): ho usato il dizionario di base, " +
-                            "le parole non tradotte vengono ignorate. Testo usato: ${tr.text}"
-                        else -> "In inglese: ${tr.text}"
-                    }
+                            "le parole non tradotte vengono ignorate. Testo usato: $shown"
+                        else -> "In inglese: $shown"
+                    } + (if (excluded.isNotBlank()) (if (negK > 0f) "\nDa evitare: $excluded" else "\nDa evitare: $excluded (spento: forza a zero)") else "")
                 }
-                val prompt = when (genStyle) {
-                    "3d" -> ImageEngine.for3d(tr.text)
-                    "libero" -> tr.text
-                    else -> ImageEngine.forPhoto(tr.text)
+                val prompt = when (style) {
+                    "3d" -> ImageEngine.for3d(sp.positive)
+                    "libero" -> sp.positive
+                    else -> ImageEngine.forPhoto(sp.positive)
                 }
                 val made = ArrayList<File>()
                 for (k in 0 until count) {
@@ -276,8 +298,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (quality) awaitMemory(File(images.dir, "unet_lcm.onnx").length() / 1_000_000, "") { msg ->
                         viewModelScope.launch(Dispatchers.Main) { genStep = msg }
                     }
-                    val bmp = if (quality) images.generateLcm(prompt, seed + k * 7919L, steps, hq, onProgress)
-                        else images.generate(prompt, seed + k * 7919L, hq, onProgress)
+                    val bmp = if (quality) images.generateLcm(prompt, seed + k * 7919L, steps, hq, negative, negK, onProgress)
+                        else images.generate(prompt, seed + k * 7919L, hq, negative, 0.7f * negK, onProgress)
                     val f = File(galleryDir, "img_${System.currentTimeMillis()}.png")
                     f.outputStream().use { bmp.compress(Bitmap.CompressFormat.PNG, 100, it) }
                     File(f.path.removeSuffix(".png") + ".txt").writeText(text)
@@ -3003,10 +3025,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Main) { update(job) }
         work(id, Dispatchers.Default) {
             try {
-                val en = PromptTranslator.toEnglish(text).text
+                val sp = PromptParser.split(PromptTranslator.toEnglish(text).text)
+                val neg = if (sp.negatives.isEmpty()) "" else sp.negatives.joinToString(", ") + ", " + PromptParser.defaultNegative("3d")
                 val bmp = if (useQuality && images.lcmReady)
-                    images.generateLcm(ImageEngine.forObject(en), System.currentTimeMillis(), lcmSteps, useHq && images.hqReady) { p, _ -> prog(id, p) }
-                else images.generate(ImageEngine.forObject(en), System.currentTimeMillis()) { p, _ -> prog(id, p) }
+                    images.generateLcm(ImageEngine.forObject(sp.positive), System.currentTimeMillis(), lcmSteps, useHq && images.hqReady, neg, negStrength) { p, _ -> prog(id, p) }
+                else images.generate(ImageEngine.forObject(sp.positive), System.currentTimeMillis(), false, neg, 0.7f * negStrength) { p, _ -> prog(id, p) }
                 File(store.dir(id), "input_0.jpg").outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 95, it) }
                 // oggetto piccolo da aggiungere: griglia media, basta e fa prima
                 withContext(Dispatchers.Main) { runPhone(id, minOf(resolution, 160), allowParts = false) }
@@ -3119,6 +3142,134 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Main) { exportBusy = false; intent?.let(open) }
             } catch (e: Throwable) {
                 withContext(Dispatchers.Main) { exportBusy = false; toast = "Esportazione non riuscita: ${e.message}" }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ miglioratore di mesh (offline, tipo «remesh» di Meshy)
+    var fixSrc by mutableStateOf<Uri?>(null)
+        private set
+    var fixName by mutableStateOf("")
+        private set
+    var fixRes by mutableStateOf(prefs.getInt("fixRes", 192))
+        private set
+    fun updateFixRes(v: Int) { fixRes = v; prefs.edit().putInt("fixRes", v).apply() }
+    var fixSmooth by mutableStateOf(prefs.getInt("fixSmooth", 0))
+        private set
+    fun updateFixSmooth(v: Int) { fixSmooth = v; prefs.edit().putInt("fixSmooth", v).apply() }
+    var fixRemesh by mutableStateOf(prefs.getBoolean("fixRemesh", true))
+        private set
+    fun updateFixRemesh(v: Boolean) { fixRemesh = v; prefs.edit().putBoolean("fixRemesh", v).apply() }
+    var fixIslands by mutableStateOf(prefs.getBoolean("fixIslands", true))
+        private set
+    fun updateFixIslands(v: Boolean) { fixIslands = v; prefs.edit().putBoolean("fixIslands", v).apply() }
+    var fixBusy by mutableStateOf<Float?>(null)
+    var fixStep by mutableStateOf("")
+    var fixNotes by mutableStateOf<List<String>>(emptyList())
+    /** Cartella con i risultati dell'ultima passata (STL, 3MF, GLB, OBJ). */
+    var fixOut by mutableStateOf<File?>(null)
+        private set
+
+    fun fixPick(uri: Uri) {
+        fixSrc = uri; fixOut = null; fixNotes = emptyList(); fixStep = ""
+        fixName = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "modello"
+    }
+
+    /** Legge il file scelto (STL, OBJ, PLY, GLB/glTF in zip, 3MF). */
+    private fun fixRead(uri: Uri, name: String): Mesh {
+        val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw java.io.IOException("Non riesco ad aprire il file")
+        val low = name.lowercase()
+        return when {
+            low.endsWith(".glb") || low.endsWith(".gltf") || low.endsWith(".zip") ||
+                (bytes.size > 4 && bytes[0] == 'g'.code.toByte() && bytes[1] == 'l'.code.toByte() && bytes[2] == 'T'.code.toByte()) ->
+                Gltf.read(bytes, { b ->
+                    val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, o)
+                    var sm = 1; while (maxOf(o.outWidth, o.outHeight) / sm > 1024) sm *= 2
+                    android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sm })
+                        ?.let { bmp -> IntArray(bmp.width * bmp.height).also { px -> bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height) }
+                            .let { px -> Triple(bmp.width, bmp.height, px) } }
+                })
+            low.endsWith(".3mf") -> Library.import(name, bytes.inputStream())
+            else -> MeshRead.read(bytes, name)
+        }
+    }
+
+    fun fixRun() {
+        val uri = fixSrc ?: return
+        if (fixBusy != null) return
+        val name = fixName
+        val opts = MeshImprove.Options(
+            res = fixRes, minIslandPct = if (fixIslands) 1f else 0f, remesh = fixRemesh, smooth = fixSmooth, sharpen = true)
+        fixBusy = 0f; fixStep = "Leggo il file…"; fixNotes = emptyList(); fixOut = null
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val t0 = System.currentTimeMillis()
+                val input = withContext(Dispatchers.IO) { fixRead(uri, name) }
+                // memoria: griglia (campo + voti) e un margine per le mesh grandi
+                val needMb = opts.res.toLong() * opts.res * opts.res * 6 / 1_000_000 + input.tCount.toLong() * 60 / 1_000_000
+                awaitMemory(needMb, "") { msg -> viewModelScope.launch(Dispatchers.Main) { fixStep = msg } }
+                val res = MeshImprove.run(input, opts) { st, p ->
+                    viewModelScope.launch(Dispatchers.Main) { fixStep = st; fixBusy = p * 0.95f }
+                }
+                withContext(Dispatchers.Main) { fixStep = "Salvo i file…" }
+                val base = name.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N} _-]"), "_").take(40).ifBlank { "modello" } + "_migliorata"
+                val dir = File(ctx.filesDir, "migliorate/" + System.currentTimeMillis()).apply { mkdirs() }
+                val m = res.mesh
+                MeshIO.writeStl(m, File(dir, "$base.stl"))
+                runCatching { MeshIO.write3mf(m, File(dir, "$base.3mf"), base) }
+                runCatching { ScanExport.writeGlb(m, File(dir, "$base.glb")) }
+                runCatching { ScanExport.writeObj(m, File(dir, "$base.obj")) }
+                val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
+                withContext(Dispatchers.Main) {
+                    fixOut = dir; fixBusy = null
+                    fixNotes = res.notes
+                    fixStep = "Fatto in ${fmtTime(secs)}"
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    fixBusy = null
+                    fixStep = if (e is OutOfMemoryError) "Memoria insufficiente: scegli un dettaglio più basso" else "Errore: ${e.message}"
+                }
+            }
+        }
+    }
+
+    fun fixFile(ext: String): File? = fixOut?.listFiles()?.firstOrNull { it.extension.equals(ext, true) }
+
+    fun fixShare(ext: String): Intent? {
+        val f = fixFile(ext) ?: return null
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = when (ext) { "3mf" -> "model/3mf"; "glb" -> "model/gltf-binary"; "obj" -> "model/obj"; else -> "model/stl" }
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(send, "Invia ${ext.uppercase()} a…")
+    }
+
+    fun fixSave() {
+        val dir = fixOut ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = ArrayList<String>()
+            for (f in dir.listFiles().orEmpty().sortedBy { it.extension }) {
+                val cv = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, f.name)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "Download/Foto3D/Migliorate")
+                }
+                runCatching {
+                    val u = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return@runCatching
+                    ctx.contentResolver.openOutputStream(u)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+                    saved.add(f.extension.uppercase())
+                }
+            }
+            withContext(Dispatchers.Main) {
+                toast = if (saved.isEmpty()) "Salvataggio non riuscito" else "Salvati in Download/Foto3D/Migliorate: ${saved.joinToString()}"
             }
         }
     }

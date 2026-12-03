@@ -66,8 +66,31 @@ class ImageEngine private constructor(ctx: Context) {
         return null
     }
 
-    /** Genera un'immagine. progress: 0..1 con il nome della fase. */
-    @Synchronized fun generate(prompt: String, seed: Long, hq: Boolean = false, progress: (Float, String) -> Unit): Bitmap {
+    /**
+     * Testo → stati del codificatore, con i pesi alla Automatic1111: ogni token moltiplicato per il suo peso,
+     * poi tutto riportato alla media di prima (così il peso cambia l'importanza relativa, non la «forza» totale).
+     */
+    private fun encodeText(s: OrtSession, t: ClipTokenizer, text: String, ctxLen: Int): FloatArray {
+        val (ids, ws) = t.encodeWeighted(PromptParser.weights(text))
+        val hidden = OnnxTensor.createTensor(env, LongBuffer.wrap(ids.map { it.toLong() }.toLongArray()), longArrayOf(1, ctxLen.toLong())).use { tt ->
+            s.run(mapOf("input_ids" to tt)).use { r -> (r[0] as OnnxTensor).floatBuffer.let { fb -> FloatArray(fb.remaining()).also { fb.get(it) } } }
+        }
+        if (ws.all { it == 1f }) return hidden
+        val dim = hidden.size / ctxLen
+        val mean0 = hidden.average()
+        for (k in 0 until ctxLen) { val w = ws[k]; if (w != 1f) for (d in 0 until dim) hidden[k * dim + d] *= w }
+        val mean1 = hidden.average()
+        if (mean1 != 0.0 && mean0.isFinite() && mean1.isFinite()) {
+            val f = (mean0 / mean1).toFloat()
+            for (i in hidden.indices) hidden[i] *= f
+        }
+        return hidden
+    }
+
+    /** Genera un'immagine. progress: 0..1 con il nome della fase.
+     *  negative = cose da evitare (vuoto = niente guida negativa); negScale = quanto allontanarsene. */
+    @Synchronized fun generate(prompt: String, seed: Long, hq: Boolean = false, negative: String = "", negScale: Float = 0.7f,
+                               progress: (Float, String) -> Unit): Bitmap {
         val m = meta ?: throw IllegalStateException("Modello per le immagini non installato")
         val lat = m.optInt("latent", 64)
         val ctxLen = m.optInt("context_len", 77)
@@ -75,11 +98,11 @@ class ImageEngine private constructor(ctx: Context) {
 
         // 1. testo → embedding (il text encoder si carica, si usa e si libera: la memoria serve all'UNet)
         progress(0.05f, "Leggo il testo…")
-        val ids = tok(m).encode(prompt).map { it.toLong() }.toLongArray()
+        val useNeg = negative.isNotBlank() && negScale > 0f
+        var hiddenNeg: FloatArray? = null
         val hidden = env.createSession(File(dir, "text_encoder.onnx").path, options()).use { s ->
-            OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1, ctxLen.toLong())).use { t ->
-                s.run(mapOf("input_ids" to t)).use { r -> (r[0] as OnnxTensor).floatBuffer.let { fb -> FloatArray(fb.remaining()).also { fb.get(it) } } }
-            }
+            if (useNeg) hiddenNeg = encodeText(s, tok(m), negative, ctxLen)
+            encodeText(s, tok(m), prompt, ctxLen)
         }
 
         // 2. rumore iniziale (ripetibile con lo stesso seme)
@@ -93,15 +116,24 @@ class ImageEngine private constructor(ctx: Context) {
         val inScale = m.optDouble("input_scale", 1.0).toFloat()
         val xin = FloatArray(n) { x[it] * inScale }
         val eps = env.createSession(File(dir, "unet.onnx").path, options()).use { s ->
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(xin), longArrayOf(1, 4, lat.toLong(), lat.toLong())).use { xs ->
-                OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(m.getDouble("timestep").toFloat())), longArrayOf(1)).use { ts ->
-                    OnnxTensor.createTensor(env, FloatBuffer.wrap(hidden), longArrayOf(1, ctxLen.toLong(), ctxDim.toLong())).use { cs ->
-                        s.run(mapOf("sample" to xs, "timestep" to ts, "context" to cs)).use { r ->
-                            (r[0] as OnnxTensor).floatBuffer.let { fb -> FloatArray(fb.remaining()).also { fb.get(it) } }
+            fun unet1(ctx: FloatArray): FloatArray =
+                OnnxTensor.createTensor(env, FloatBuffer.wrap(xin), longArrayOf(1, 4, lat.toLong(), lat.toLong())).use { xs ->
+                    OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(m.getDouble("timestep").toFloat())), longArrayOf(1)).use { ts ->
+                        OnnxTensor.createTensor(env, FloatBuffer.wrap(ctx), longArrayOf(1, ctxLen.toLong(), ctxDim.toLong())).use { cs ->
+                            s.run(mapOf("sample" to xs, "timestep" to ts, "context" to cs)).use { r ->
+                                (r[0] as OnnxTensor).floatBuffer.let { fb -> FloatArray(fb.remaining()).also { fb.get(it) } }
+                            }
                         }
                     }
                 }
-            }
+            val pos = unet1(hidden)
+            val hn = hiddenNeg
+            if (hn != null) {
+                // guida negativa: ci si allontana da ciò che il testo negativo farebbe disegnare
+                progress(0.5f, "Tolgo ciò che hai escluso…")
+                val neg = unet1(hn)
+                FloatArray(pos.size) { pos[it] + negScale * (pos[it] - neg[it]) }
+            } else pos
         }
         val a = m.getDouble("x_coef").toFloat()
         val b = m.getDouble("eps_coef").toFloat()
@@ -150,7 +182,8 @@ class ImageEngine private constructor(ctx: Context) {
      * Generatore qualità (LCM): stessi passi del campionatore originale, coefficienti da lcm.json.
      * Per ogni passo: eps = UNet(x, t, testo, guida); den = a·x + b·eps; x = c·den + d·rumore (all'ultimo x = den).
      */
-    @Synchronized fun generateLcm(prompt: String, seed: Long, steps: Int, hq: Boolean, progress: (Float, String) -> Unit): Bitmap {
+    @Synchronized fun generateLcm(prompt: String, seed: Long, steps: Int, hq: Boolean, negative: String = "", negScale: Float = 1f,
+                                  progress: (Float, String) -> Unit): Bitmap {
         val m = lcmMeta ?: throw IllegalStateException("Generatore qualità non installato")
         val lat = m.optInt("latent", 64)
         val ctxLen = m.optInt("context_len", 77)
@@ -166,11 +199,11 @@ class ImageEngine private constructor(ctx: Context) {
         progress(0.03f, "Leggo il testo…")
         val t = lcmTokenizer ?: ClipTokenizer(File(dir, "vocab_lcm.json"), File(dir, "merges_lcm.txt"),
             m.getInt("bos"), m.getInt("eos"), m.getInt("pad"), ctxLen).also { lcmTokenizer = it }
-        val ids = t.encode(prompt).map { it.toLong() }.toLongArray()
+        val useNeg = negative.isNotBlank() && negScale > 0f
+        var hiddenNeg: FloatArray? = null
         val hidden = env.createSession(File(dir, "text_encoder_lcm.onnx").path, options()).use { s ->
-            OnnxTensor.createTensor(env, LongBuffer.wrap(ids), longArrayOf(1, ctxLen.toLong())).use { tt ->
-                s.run(mapOf("input_ids" to tt)).use { r -> (r[0] as OnnxTensor).floatBuffer.let { fb -> FloatArray(fb.remaining()).also { fb.get(it) } } }
-            }
+            if (useNeg) hiddenNeg = encodeText(s, t, negative, ctxLen)
+            encodeText(s, t, prompt, ctxLen)
         }
 
         val n = 4 * lat * lat
@@ -179,17 +212,27 @@ class ImageEngine private constructor(ctx: Context) {
         var x = FloatArray(n) { (rnd.nextGaussian() * sigma).toFloat() }
         progress(0.08f, "Carico il disegnatore…")
         env.createSession(File(dir, "unet_lcm.onnx").path, options()).use { s ->
+            val hn = hiddenNeg
+            val csNeg = hn?.let { OnnxTensor.createTensor(env, FloatBuffer.wrap(it), longArrayOf(1, ctxLen.toLong(), ctxDim.toLong())) }
+            try {
             OnnxTensor.createTensor(env, FloatBuffer.wrap(hidden), longArrayOf(1, ctxLen.toLong(), ctxDim.toLong())).use { cs ->
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(w), longArrayOf(1, w.size.toLong())).use { ws ->
                     for (i in 0 until nSteps) {
                         progress(0.1f + 0.7f * i / nSteps, "Disegno: passo ${i + 1} di $nSteps…")
-                        val eps = OnnxTensor.createTensor(env, FloatBuffer.wrap(x), longArrayOf(1, 4, lat.toLong(), lat.toLong())).use { xs ->
-                            OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(ts[i])), longArrayOf(1)).use { tsT ->
-                                s.run(mapOf("sample" to xs, "timestep" to tsT, "context" to cs, "wcond" to ws)).use { r ->
-                                    (r[0] as OnnxTensor).floatBuffer.let { fb -> FloatArray(fb.remaining()).also { fb.get(it) } }
+                        fun unet(ctx: OnnxTensor): FloatArray =
+                            OnnxTensor.createTensor(env, FloatBuffer.wrap(x), longArrayOf(1, 4, lat.toLong(), lat.toLong())).use { xs ->
+                                OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(ts[i])), longArrayOf(1)).use { tsT ->
+                                    s.run(mapOf("sample" to xs, "timestep" to tsT, "context" to ctx, "wcond" to ws)).use { r ->
+                                        (r[0] as OnnxTensor).floatBuffer.let { fb -> FloatArray(fb.remaining()).also { fb.get(it) } }
+                                    }
                                 }
                             }
-                        }
+                        val epsPos = unet(cs)
+                        // guida negativa sopra quella già «distillata» nel modello: si allontana da ciò che è escluso
+                        val eps = if (csNeg != null) {
+                            val en = unet(csNeg)
+                            FloatArray(n) { epsPos[it] + negScale * (epsPos[it] - en[it]) }
+                        } else epsPos
                         val a = ca[i]; val b = cb[i]
                         val den = FloatArray(n) { a * x[it] + b * eps[it] }
                         x = if (i < nSteps - 1) {
@@ -199,6 +242,7 @@ class ImageEngine private constructor(ctx: Context) {
                     }
                 }
             }
+            } finally { csNeg?.close() }
         }
 
         progress(0.82f, if (hq && hqReady) "Sviluppo in alta qualità…" else "Sviluppo l'immagine…")
@@ -246,7 +290,10 @@ class ImageEngine private constructor(ctx: Context) {
             "viola" to "purple", "arancione" to "orange", "marrone" to "brown", "dorato" to "golden", "dorata" to "golden",
             "d'oro" to "golden", "d'argento" to "silver", "di legno" to "wooden", "di pelle" to "leather", "piccolo" to "small",
             "piccola" to "small", "grande" to "big", "con" to "with", "uno" to "a", "una" to "a", "un" to "a", "di" to "of",
-            "il" to "the", "lo" to "the", "la" to "the", "e" to "and",
+            "il" to "the", "lo" to "the", "la" to "the", "e" to "and", "senza" to "without", "nave" to "ship", "barca" to "boat",
+            "vele" to "sails", "vela" to "sail", "albero" to "tree", "alberi" to "trees", "foglie" to "leaves", "capelli" to "hair",
+            "barba" to "beard", "baffi" to "mustache", "persone" to "people", "nuvole" to "clouds", "sfondo" to "background",
+            "ruote" to "wheels", "tetto" to "roof", "finestre" to "windows", "scritte" to "text", "coda" to "tail",
         )
 
         /** Il testo dice già uno stile (cartone, dipinto, render…)? Allora non si impone la foto. */
@@ -347,6 +394,25 @@ class ClipTokenizer(vocabFile: File, mergesFile: File, private val bos: Int, pri
         }
         cache[token] = word
         return word
+    }
+
+    /** Come [encode], con un peso per pezzo di testo: ritorna i token e il peso di ognuno (inizio/fine = 1). */
+    fun encodeWeighted(parts: List<PromptParser.Part>): Pair<IntArray, FloatArray> {
+        val ids = ArrayList<Int>(); val ws = ArrayList<Float>()
+        ids.add(bos); ws.add(1f)
+        loop@ for (part in parts) {
+            val clean = part.text.replace(Regex("\\s+"), " ").trim().lowercase()
+            for (m in pat.findAll(clean)) {
+                val bytes = m.value.toByteArray(Charsets.UTF_8)
+                val t = buildString { for (b in bytes) append(byteEnc[b.toInt() and 0xFF]) }
+                for (piece in bpe(t)) vocab[piece]?.let { ids.add(it); ws.add(part.weight) }
+                if (ids.size >= maxLen - 1) break@loop
+            }
+        }
+        while (ids.size > maxLen - 1) { ids.removeAt(ids.size - 1); ws.removeAt(ws.size - 1) }
+        ids.add(eos); ws.add(1f)
+        while (ids.size < maxLen) { ids.add(pad); ws.add(1f) }
+        return ids.toIntArray() to ws.toFloatArray()
     }
 
     fun encode(text: String): IntArray {

@@ -140,7 +140,7 @@ object ScanExport {
         return col
     }
 
-    private fun writePly(m: Mesh, f: File) {
+    internal fun writePly(m: Mesh, f: File) {
         val c = m.col
         BufferedOutputStream(FileOutputStream(f), 1 shl 20).use { o ->
             val head = "ply\nformat binary_little_endian 1.0\ncomment Foto3D scanner (mm)\nelement vertex ${m.vCount}\n" +
@@ -167,7 +167,7 @@ object ScanExport {
      * GLB (glTF 2.0 binario) con colori per vertice e normali: metri, Y in alto come vuole lo standard,
      * così si apre giusto nel visore 3D di Android/Windows, Blender, Bambu Studio e nei visori web.
      */
-    private fun writeGlb(m: Mesh, f: File) {
+    internal fun writeGlb(m: Mesh, f: File) {
         val nv = m.vCount; val nt = m.tCount
         val c = m.col
         val nrm = m.normals()
@@ -229,7 +229,7 @@ object ScanExport {
     }
 
     /** OBJ in mm (Z in alto) con colori per vertice («v x y z r g b», letti da MeshLab/Blender, ignorati dagli altri). */
-    private fun writeObj(m: Mesh, f: File) {
+    internal fun writeObj(m: Mesh, f: File) {
         val c = m.col
         f.bufferedWriter(Charsets.US_ASCII, 1 shl 20).use { w ->
             w.write("# Foto3D scanner, unita mm, Z in alto\no Scansione\n")

@@ -116,6 +116,7 @@ fun App(vm: AppViewModel) {
             is Screen.Detail -> Screen.History
             Screen.Library -> Screen.History
             Screen.Drawing -> Screen.Home
+            Screen.MeshFix -> Screen.Home
             else -> Screen.Home
         }
     }
@@ -126,6 +127,7 @@ fun App(vm: AppViewModel) {
                 is Screen.Compose -> ({ vm.screen = Screen.Detail(s.baseId) })
                 Screen.Library -> ({ vm.screen = Screen.History })
                 Screen.Drawing -> ({ vm.screen = Screen.Home })
+                Screen.MeshFix -> ({ vm.screen = Screen.Home })
                 else -> null
             }
             TopAppBar(
@@ -154,7 +156,7 @@ fun App(vm: AppViewModel) {
                     selectedTextColor = MaterialTheme.colorScheme.primary,
                 )
                 listOf(
-                    Triple(s == Screen.Home || s == Screen.Drawing, Ico.Camera, "Nuovo") to Screen.Home,
+                    Triple(s == Screen.Home || s == Screen.Drawing || s == Screen.MeshFix, Ico.Camera, "Nuovo") to Screen.Home,
                     Triple(s == Screen.History || s is Screen.Detail || s is Screen.Compose || s == Screen.Library, Ico.Stack, "Storico") to Screen.History,
                     Triple(s == Screen.Images, Ico.Sparkle, "Immagini") to Screen.Images,
                     Triple(s == Screen.Viewer, Ico.Cube, "Visore") to Screen.Viewer,
@@ -179,6 +181,7 @@ fun App(vm: AppViewModel) {
                 is Screen.Compose -> ComposeScreen(vm, s.baseId)
                 Screen.Library -> LibraryScreen(vm)
                 Screen.Drawing -> DrawingScreen(vm)
+                Screen.MeshFix -> MeshFixScreen(vm)
             }
         }
     }
@@ -194,6 +197,7 @@ private fun subtitle(s: Screen) = when (s) {
     is Screen.Compose -> "Aggiungi oggetti al modello"
     Screen.Library -> "Modelli veri da cui attingere"
     Screen.Drawing -> "Banco 2D · disegno in millimetri"
+    Screen.MeshFix -> "Pulisci, chiudi e rifai una mesh"
 }
 
 @Composable
@@ -371,6 +375,9 @@ private fun HomeScreen(vm: AppViewModel) {
             val sctx = androidx.compose.ui.platform.LocalContext.current
             OutlinedButton({ sctx.startActivity(android.content.Intent(sctx, it.nik.foto3d.scan.ScanActivity::class.java)) },
                 Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Scanner 3D · gira attorno all'oggetto") }
+            OutlinedButton({ vm.screen = Screen.MeshFix }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text("Migliora una mesh · STL, OBJ, PLY, GLB, 3MF")
+            }
         }
         Spacer(Modifier.height(24.dp))
     }
