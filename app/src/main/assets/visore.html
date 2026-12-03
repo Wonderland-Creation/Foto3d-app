@@ -535,8 +535,43 @@ function workerJob(msg, transfer = []) {
   });
 }
 
+/* Formato dal contenuto quando l'estensione manca o è sbagliata (WhatsApp, Telegram e mail rinominano in .bin, .dat…). */
+const KNOWN_EXT = ['3mf', 'stl', 'obj', 'ply', 'glb', 'gltf', 'fbx', 'dae', '3ds', 'amf', 'wrl', 'vrml', 'usdz', 'off'];
+async function sniffExt(file) {
+  const head = new Uint8Array(await file.slice(0, 4096).arrayBuffer());
+  const asc = (a, b) => String.fromCharCode(...head.subarray(a, Math.min(b, head.length)));
+  const txt = new TextDecoder('utf-8', {fatal: false}).decode(head).replace(/^\uFEFF/, '');
+  if (asc(0, 4) === 'glTF') return 'glb';
+  if (/^ply\s/.test(asc(0, 4))) return 'ply';
+  if (asc(0, 18) === 'Kaydara FBX Binary') return 'fbx';
+  if (head[0] === 0x50 && head[1] === 0x4B && head[2] === 3 && head[3] === 4) {
+    // zip: 3MF o USDZ, dal nome della prima voce e da quello che c'è nei primi KB
+    const n = head[26] | (head[27] << 8);
+    return /\.usd[acz]?$/i.test(asc(30, 30 + n)) ? 'usdz' : '3mf';
+  }
+  // STL binario: 80 byte di intestazione + numero triangoli, 50 byte ciascuno
+  if (file.size >= 84) {
+    const n = new DataView(head.buffer).getUint32(80, true);
+    if (84 + n * 50 === file.size) return 'stl';
+  }
+  if (head[0] === 0x4D && head[1] === 0x4D && file.size > 16) return '3ds';
+  const t = txt.trimStart();
+  if (/^solid\b/i.test(t) && /facet\s+normal|endsolid/i.test(txt)) return 'stl';
+  if (/^#VRML/i.test(t)) return 'wrl';
+  if (/^C?N?OFF\b/.test(t)) return 'off';
+  if (/<COLLADA/i.test(txt)) return 'dae';
+  if (/<amf\b/i.test(txt)) return 'amf';
+  if (/^\{/.test(t) && /"asset"\s*:/.test(txt)) return 'gltf';
+  if (/^(v|vn|vt|f|o|g|mtllib|usemtl)\s/m.test(txt) && /^v\s+[-+\d.eE]+\s+[-+\d.eE]+\s+[-+\d.eE]+/m.test(txt)) return 'obj';
+  return '';
+}
+
 async function openFile(file) {
-  const ext = (file.name.split('.').pop() || '').toLowerCase();
+  let ext = (file.name.split('.').pop() || '').toLowerCase();
+  if (!KNOWN_EXT.includes(ext)) {
+    const found = await sniffExt(file).catch(() => '');
+    if (found) ext = found;
+  }
   state.ext = ext; state.name = file.name;
   $('#fname').textContent = file.name + ' · ' + (file.size / 1e6).toFixed(1) + ' MB';
   busy('Apro il file…', '', 0.02);
