@@ -15,6 +15,12 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "17" }
+      - uses: actions/setup-node@v5
+        with: { node-version: "22" }
+      - name: Librerie del Banco 2D (3D, CAD OpenCascade) dentro l'app
+        shell: bash -eo pipefail {0}
+        run: |
+          { bash tools/prepara_lib_banco.sh ; } 2>&1 | tee lib-banco.txt || { echo "::error title=Librerie Banco 2D::$(tail -n 20 lib-banco.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
       - name: Compila l'APK
         shell: bash -eo pipefail {0}
         run: |

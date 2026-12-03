@@ -58,7 +58,7 @@ android {
     buildFeatures { compose = true; buildConfig = true }
     // la versione «release» non blocca la compilazione per avvisi di stile
     lint { checkReleaseBuilds = false; abortOnError = false }
-    androidResources { noCompress += listOf("js") }
+    androidResources { noCompress += listOf("js", "wasm") }
 }
 
 dependencies {

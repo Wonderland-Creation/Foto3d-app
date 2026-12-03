@@ -12,3 +12,6 @@ app/src/main/assets/lib/
 # chiavi di firma: mai nel repository
 *.jks
 *.keystore
+
+# librerie del Banco 2D scaricate in fase di build (tools/prepara_lib_banco.sh)
+app/src/main/assets/lib/

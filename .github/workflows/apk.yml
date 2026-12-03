@@ -530,6 +530,12 @@ jobs:
           fi
           printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/foto3d-release.jks"
           echo "FOTO3D_KEYSTORE=$RUNNER_TEMP/foto3d-release.jks" >> "$GITHUB_ENV"
+      - uses: actions/setup-node@v5
+        with: { node-version: "22" }
+      - name: Librerie del Banco 2D (3D, CAD OpenCascade) dentro l'app
+        shell: bash -eo pipefail {0}
+        run: |
+          { bash tools/prepara_lib_banco.sh ; } 2>&1 | tee lib-banco.txt || { echo "::error title=Librerie Banco 2D::$(tail -n 20 lib-banco.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
       - name: Compila l'APK (versione release, calcoli più veloci)
         env:
           FOTO3D_KEYSTORE_PASSWORD: ${{ secrets.KEYSTORE_PASSWORD }}
