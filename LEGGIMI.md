@@ -118,7 +118,9 @@ Dalla schermata iniziale: **Scanner 3D · gira attorno all'oggetto**.
 3. Gira attorno piano. La superficie cresce sopra l'oggetto: **rosso** = vista poco, **giallo**, **verde** = vista bene.
    La cupola in basso mostra i lati già fotografati (spicchi = giro attorno, anelli = altezza; il pallino bianco sei tu);
    in alto il suggerimento su dove andare e gli avvisi (troppo veloce, sfocato, poca luce).
-4. **Fine**: modello chiuso in millimetri, `scan.ply` (con i colori delle foto) e `scan.stl`, apribili nel visore.
+4. **Fine**: modello chiuso in millimetri in più formati: `scan.glb` (colori, lo apre quasi ogni visore), `scan.stl`,
+   `scan.obj`, `scan.3mf` (Bambu/Orca) e `scan.ply`. Vengono **copiati da soli in `Download/Foto3D/Scansioni/<data>/`**,
+   quindi restano anche chiudendo o disinstallando l'app. «Apri GLB con…» lo manda direttamente al tuo visore.
 5. **Rifinitura fotogrammetrica** (automatica se hai scaricato gli «aiuti per la forma»): per ogni foto chiave
    (fino a 48) Depth Anything stima una profondità fine, che si tara in metri sul volume di ARCore e si accetta
    solo entro 2 voxel dalla superficie nota; le foto si fondono in un volume a **voxel metà** (1 mm nel cubo da

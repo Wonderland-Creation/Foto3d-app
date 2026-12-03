@@ -54,6 +54,10 @@ object ScanExport {
         progress("Salvo i file…", 0.93f)
         val ply = File(out, "scan.ply"); writePly(res, ply)
         val stl = File(out, "scan.stl"); MeshIO.writeStl(res, stl)
+        // formati che aprono quasi tutti i visori: GLB (colori, standard su Android/Windows), OBJ, 3MF (Bambu/Orca)
+        runCatching { writeGlb(res, File(out, "scan.glb")) }
+        runCatching { writeObj(res, File(out, "scan.obj")) }
+        runCatching { MeshIO.write3mf(res, File(out, "scan.3mf"), "Scansione Foto3D") }
         File(out, "scan.json").writeText(JSONObject().put("voxel_mm", vs * 1000).put("box_mm", fusion.size * 1000)
             .put("frames_fused", fusion.frames).put("keyframes", kfs.size).put("triangles", res.tCount)
             .put("size_mm", JSONArray(res.extents().map { it.toDouble() })).toString())
@@ -156,6 +160,86 @@ object ScanExport {
                 fb.clear(); fb.put(3.toByte()); fb.putInt(m.idx[t * 3]); fb.putInt(m.idx[t * 3 + 1]); fb.putInt(m.idx[t * 3 + 2])
                 o.write(fb.array(), 0, 13)
             }
+        }
+    }
+
+    /**
+     * GLB (glTF 2.0 binario) con colori per vertice e normali: metri, Y in alto come vuole lo standard,
+     * così si apre giusto nel visore 3D di Android/Windows, Blender, Bambu Studio e nei visori web.
+     */
+    private fun writeGlb(m: Mesh, f: File) {
+        val nv = m.vCount; val nt = m.tCount
+        val c = m.col
+        val nrm = m.normals()
+        val pos = FloatArray(nv * 3); val nor = FloatArray(nv * 3)
+        val lo = floatArrayOf(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE)
+        val hi = floatArrayOf(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
+        for (i in 0 until nv) {
+            // mm Z in alto → m Y in alto (rotazione propria: il verso dei triangoli resta giusto)
+            val x = m.pos[i * 3] / 1000f; val y = m.pos[i * 3 + 2] / 1000f; val z = -m.pos[i * 3 + 1] / 1000f
+            pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z
+            val a = nrm[i * 3]; val b = nrm[i * 3 + 2]; val d = -nrm[i * 3 + 1]
+            val l = sqrt(a * a + b * b + d * d).takeIf { it > 1e-12f } ?: 1f
+            nor[i * 3] = a / l; nor[i * 3 + 1] = b / l; nor[i * 3 + 2] = d / l
+            for (k in 0..2) { val v = pos[i * 3 + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v }
+        }
+        val posB = nv * 12; val norB = nv * 12; val colB = if (c != null) nv * 4 else 0; val idxB = nt * 12
+        val binLen = posB + norB + colB + idxB  // tutti multipli di 4
+        val bin = ByteBuffer.allocate(binLen).order(ByteOrder.LITTLE_ENDIAN)
+        for (v in pos) bin.putFloat(v)
+        for (v in nor) bin.putFloat(v)
+        if (c != null) for (i in 0 until nv) {
+            for (a in 0..2) bin.put((c[i * 3 + a] * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()); bin.put(255.toByte())
+        }
+        for (v in m.idx) bin.putInt(v)
+        fun r(v: Float) = "%.6f".format(java.util.Locale.ROOT, v)
+        val views = StringBuilder()
+        var off = 0
+        fun view(len: Int, target: Int, stride: Int = 0): String {
+            val s = "{\"buffer\":0,\"byteOffset\":$off,\"byteLength\":$len,\"target\":$target" + (if (stride > 0) ",\"byteStride\":$stride" else "") + "}"
+            off += len; return s
+        }
+        val vList = mutableListOf(view(posB, 34962, 12), view(norB, 34962, 12))
+        if (c != null) vList.add(view(colB, 34962, 4))
+        vList.add(view(idxB, 34963))
+        views.append(vList.joinToString(","))
+        val acc = mutableListOf(
+            "{\"bufferView\":0,\"componentType\":5126,\"count\":$nv,\"type\":\"VEC3\",\"min\":[${r(lo[0])},${r(lo[1])},${r(lo[2])}],\"max\":[${r(hi[0])},${r(hi[1])},${r(hi[2])}]}",
+            "{\"bufferView\":1,\"componentType\":5126,\"count\":$nv,\"type\":\"VEC3\"}")
+        if (c != null) acc.add("{\"bufferView\":2,\"componentType\":5121,\"normalized\":true,\"count\":$nv,\"type\":\"VEC4\"}")
+        val iAcc = acc.size
+        acc.add("{\"bufferView\":${vList.size - 1},\"componentType\":5125,\"count\":${nt * 3},\"type\":\"SCALAR\"}")
+        val attrs = "\"POSITION\":0,\"NORMAL\":1" + (if (c != null) ",\"COLOR_0\":2" else "")
+        val json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Foto3D scanner\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}]," +
+            "\"nodes\":[{\"mesh\":0,\"name\":\"Scansione\"}]," +
+            "\"meshes\":[{\"primitives\":[{\"attributes\":{$attrs},\"indices\":$iAcc,\"material\":0,\"mode\":4}]}]," +
+            "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0,\"roughnessFactor\":0.9},\"doubleSided\":true}]," +
+            "\"accessors\":[${acc.joinToString(",")}],\"bufferViews\":[$views],\"buffers\":[{\"byteLength\":$binLen}]}"
+        var jb = json.toByteArray(Charsets.UTF_8)
+        val pad = (4 - jb.size % 4) % 4
+        jb = jb + ByteArray(pad) { 0x20 }
+        val total = 12 + 8 + jb.size + 8 + binLen
+        BufferedOutputStream(FileOutputStream(f), 1 shl 20).use { o ->
+            val h = ByteBuffer.allocate(20).order(ByteOrder.LITTLE_ENDIAN)
+            h.putInt(0x46546C67); h.putInt(2); h.putInt(total); h.putInt(jb.size); h.putInt(0x4E4F534A)
+            o.write(h.array()); o.write(jb)
+            val h2 = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN); h2.putInt(binLen); h2.putInt(0x004E4942)
+            o.write(h2.array()); o.write(bin.array())
+        }
+    }
+
+    /** OBJ in mm (Z in alto) con colori per vertice («v x y z r g b», letti da MeshLab/Blender, ignorati dagli altri). */
+    private fun writeObj(m: Mesh, f: File) {
+        val c = m.col
+        f.bufferedWriter(Charsets.US_ASCII, 1 shl 20).use { w ->
+            w.write("# Foto3D scanner, unita mm, Z in alto\no Scansione\n")
+            val loc = java.util.Locale.ROOT
+            for (i in 0 until m.vCount) {
+                w.write(String.format(loc, "v %.3f %.3f %.3f", m.pos[i * 3], m.pos[i * 3 + 1], m.pos[i * 3 + 2]))
+                if (c != null) w.write(String.format(loc, " %.3f %.3f %.3f", c[i * 3], c[i * 3 + 1], c[i * 3 + 2]))
+                w.write("\n")
+            }
+            for (t in 0 until m.tCount) w.write("f ${m.idx[t * 3] + 1} ${m.idx[t * 3 + 1] + 1} ${m.idx[t * 3 + 2] + 1}\n")
         }
     }
 
