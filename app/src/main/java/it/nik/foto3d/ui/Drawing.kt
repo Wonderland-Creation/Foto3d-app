@@ -26,9 +26,11 @@ private const val HOST = "https://appassets.androidplatform.net"
 
 /**
  * Banco 2D: disegno tecnico in millimetri (assets/banco2d.html, offline). Dalla pagina:
- * - «Apri nel visore 3D» estrude i profili chiusi e apre il pezzo nel visore dell'app;
- * - SVG, DXF, G-code, STL e progetto .json si condividono (Drive, Telegram, file manager…).
- * Il disegno resta salvato nella pagina (memoria locale della WebView) fra un'apertura e l'altra.
+ * - layer, quote e direzione da tastierino, più disegni salvati (memoria locale della WebView);
+ * - spazio 3D stile Fusion con motore CAD OpenCascade (assets/lib/replicad, preparato in fase di build
+ *   da tools/prepara_lib_banco.sh): cronologia, schizzo su faccia, fori, raccordi, smussi, guscio;
+ * - «Apri nel visore 3D» apre il pezzo nel visore dell'app;
+ * - SVG, DXF, STEP, STL, OBJ, G-code e progetto .json si condividono (Drive, Telegram, file manager…).
  */
 @SuppressLint("SetJavaScriptEnabled", "JavascriptInterface")
 @Composable
@@ -80,8 +82,11 @@ private class DrawingBridge(private val vm: AppViewModel, private val view: WebV
     private fun mime(name: String) = when (name.substringAfterLast('.').lowercase()) {
         "svg" -> "image/svg+xml"
         "stl" -> "model/stl"
+        "obj" -> "model/obj"
+        "step", "stp" -> "model/step"
+        "dxf" -> "image/vnd.dxf"
         "json" -> "application/json"
-        else -> "text/plain"  // .nc (G-code), .dxf.txt
+        else -> "text/plain"  // .nc (G-code)
     }
 
     @JavascriptInterface
