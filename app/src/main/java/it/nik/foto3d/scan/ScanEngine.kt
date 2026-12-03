@@ -182,10 +182,10 @@ class ScanEngine(private val ui: ScanUi, val outDir: File) : GLSurfaceView.Rende
             fu.restore(s)
             newPts.set(fu.surfacePoints())
         }
-        val drop: List<Keyframe>
-        synchronized(keyframes) {
-            drop = keyframes.drop(s.keyframes)
+        val drop = synchronized(keyframes) {
+            val d = keyframes.drop(s.keyframes)
             while (keyframes.size > s.keyframes) keyframes.removeAt(keyframes.size - 1)
+            d
         }
         while (kfDirs.size > s.keyframes) kfDirs.removeAt(kfDirs.size - 1)
         java.util.Arrays.fill(coverage.count, 0)
