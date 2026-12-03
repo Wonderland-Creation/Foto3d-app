@@ -48,7 +48,8 @@ class Fusion(val n: Int, val voxel: Float, val min: FloatArray) {
         integrateCore(dw, dh, fx, fy, cx, cy, pose, { p -> depthM[p] }, { 255 }, 0, carve)
 
     private inline fun integrateCore(dw: Int, dh: Int, fx: Float, fy: Float, cx: Float, cy: Float, pose: FloatArray,
-                                     depthAt: (Int) -> Float, confAt: (Int) -> Int, minConf: Int, carve: Boolean = true) {
+                                     depthAt: (Int) -> Float, confAt: (Int) -> Int, minConf: Int, carve: Boolean = true,
+                                     edgeReject: Boolean = true) {
         val ox = pose[12]; val oy = pose[13]; val oz = pose[14]
         val bx0 = min[0]; val by0 = min[1]; val bz0 = min[2]
         val bx1 = bx0 + size; val by1 = by0 + size; val bz1 = bz0 + size
@@ -61,6 +62,16 @@ class Fusion(val n: Int, val voxel: Float, val min: FloatArray) {
             val c = confAt(p)
             if (c < minConf) continue
             if (d < 0.08f || d > maxD) continue
+            // pixel «volanti» sui bordi dell'oggetto (metà sfondo, metà oggetto): danno la peluria attorno alla sagoma.
+            // Se un vicino ha una profondità molto diversa, il pixel sta su un salto e non si fonde.
+            if (edgeReject && u > 0 && v > 0 && u < dw - 1 && v < dh - 1) {
+                val jump = 0.03f * d + 0.004f
+                val d1 = depthAt(p - 1); val d2 = depthAt(p + 1); val d3 = depthAt(p - dw); val d4 = depthAt(p + dw)
+                if ((d1 > 0f && abs(d1 - d) > jump) || (d2 > 0f && abs(d2 - d) > jump) ||
+                    (d3 > 0f && abs(d3 - d) > jump) || (d4 > 0f && abs(d4 - d) > jump)) continue
+            }
+            // peso: confidenza alta e camera vicina valgono di più (l'errore della profondità cresce col quadrato della distanza)
+            val inc = (if (c >= 200) 2 else 1) + (if (d < 0.45f) 1 else 0)
             // raggio nel sistema della camera (z = -1), poi nel mondo
             val xc = (u + 0.5f - cx) / fx; val yc = -(v + 0.5f - cy) / fy; val zc = -1f
             var rx = pose[0] * xc + pose[4] * yc + pose[8] * zc
@@ -95,7 +106,7 @@ class Fusion(val n: Int, val voxel: Float, val min: FloatArray) {
                 val k = floor((oz + rz * t - bz0) * inv).toInt()
                 if (i in 0 until n && j in 0 until n && k in 0 until n) {
                     val sdf = L - t   // > 0 davanti (fuori), < 0 dietro (dentro)
-                    upd(i + n * (j + n * k), (-sdf / trunc).coerceIn(-1f, 1f), if (c >= 200) 2 else 1)
+                    upd(i + n * (j + n * k), (-sdf / trunc).coerceIn(-1f, 1f), inc)
                 }
                 t += voxel * 0.5f
             }
@@ -154,6 +165,17 @@ class Fusion(val n: Int, val voxel: Float, val min: FloatArray) {
      * Campo finale per la superficie (dentro > 0): bordi del cubo fuori, tutto sotto il piano d'appoggio fuori
      * (se noto), il resto come fuso.
      */
+    /** Copia del volume per poter tornare indietro durante la scansione. */
+    class Snapshot(val f: FloatArray, val w: ByteArray, val frames: Int, val keyframes: Int, val t: Long)
+
+    fun snapshot(keyframes: Int): Snapshot = Snapshot(f.copyOf(), w.copyOf(), frames, keyframes, System.currentTimeMillis())
+
+    fun restore(s: Snapshot) {
+        System.arraycopy(s.f, 0, f, 0, f.size)
+        System.arraycopy(s.w, 0, w, 0, w.size)
+        frames = s.frames
+    }
+
     fun finalField(): FloatArray {
         val g = f.copyOf()
         val py = planeY

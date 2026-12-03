@@ -28,16 +28,17 @@ import kotlin.math.sqrt
 object Refine {
     class Out(val fusion: Fusion, val used: Int, val tried: Int)
 
-    fun run(coarse: Fusion, kfs: List<Keyframe>, framesDir: File, depth: DepthEngine, maxFrames: Int = 48,
+    fun run(coarse: Fusion, kfs: List<Keyframe>, framesDir: File, depth: DepthEngine, maxFrames: Int = 72,
             progress: (String, Float) -> Unit): Out? {
         if (!depth.ready || kfs.isEmpty()) return null
-        val n2 = coarse.n * 2
-        val fine = Fusion(n2, coarse.voxel / 2f, coarse.min.copyOf()).also { it.planeY = coarse.planeY }
+        val n = coarse.n
+        val n2 = fineSize(n)
+        if (n2 <= n) return null
+        val fine = Fusion(n2, coarse.size / n2, coarse.min.copyOf()).also { it.planeY = coarse.planeY }
         // partenza dal volume grossolano (vicino più prossimo), con peso basso: le foto decidono il dettaglio
         progress("Rifinitura: preparo il volume fine…", 0f)
-        val n = coarse.n
         for (k in 0 until n2) for (j in 0 until n2) for (i in 0 until n2) {
-            val qc = (i / 2) + n * ((j / 2) + n * (k / 2))
+            val qc = (i * n / n2) + n * ((j * n / n2) + n * (k * n / n2))
             val q = i + n2 * (j + n2 * k)
             fine.f[q] = coarse.f[qc]
             fine.w[q] = min(3, coarse.w[qc].toInt() and 0xFF).toByte()
@@ -62,6 +63,19 @@ object Refine {
             bmps.forEach { it?.recycle() }
         }
         return if (used >= 3) Out(fine, used, pick.size) else null
+    }
+
+    /**
+     * Lato del volume fine: il doppio del grossolano se la memoria lo permette, altrimenti il più grande che ci sta
+     * (volume + copia per la superficie + margine), multiplo di 16. Con la scansione a 192 il doppio non entra quasi mai.
+     */
+    fun fineSize(n: Int): Int {
+        val rt = Runtime.getRuntime()
+        val free = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
+        val perVoxel = 4 + 1 + 4 + 4   // campo, peso, copia finale, mesh e margine
+        var n2 = n * 2
+        while (n2 > n && n2.toLong() * n2 * n2 * perVoxel > free * 0.7) n2 -= 16
+        return n2
     }
 
     /** Una foto chiave: profondità grossolana dal volume, profondità fine dalla rete, fusione nel volume fine. */

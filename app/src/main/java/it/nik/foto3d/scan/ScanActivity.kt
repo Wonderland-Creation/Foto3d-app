@@ -74,13 +74,23 @@ class ScanUi(private val act: ComponentActivity) {
     var result by mutableStateOf("")
     var hasPlane by mutableStateOf(false)
 
+    var canUndo by mutableStateOf(false)
+
     fun update(m: String, w: String, nk: Int, c: IntArray, s: Float, fr: Int, h: Pair<Int, Int>?) {
-        if (phase != "aim" && phase != "scan") return
+        if (phase != "aim" && phase != "adjust" && phase != "scan" && phase != "paused") return
         msg = m; warn = w; frames = nk; cov = c; share = s; fused = fr; here = h
     }
     fun started(plane: Boolean, depth: Boolean) {
         phase = "scan"; hasPlane = plane
         if (!depth) warn = "Profondità non disponibile su questo telefono: salvo solo foto e pose (per la fotogrammetria)"
+    }
+    fun stageChanged(st: ScanEngine.Stage, snaps: Int) {
+        if (phase == "work" || phase == "done" || phase == "error") return
+        phase = when (st) {
+            ScanEngine.Stage.AIM -> "aim"; ScanEngine.Stage.ADJUST -> "adjust"
+            ScanEngine.Stage.SCAN -> "scan"; ScanEngine.Stage.PAUSED -> "paused"
+        }
+        canUndo = snaps > 0 || st == ScanEngine.Stage.SCAN
     }
     fun toast(t: String) = Toast.makeText(act, t, Toast.LENGTH_SHORT).show()
 }
@@ -156,7 +166,7 @@ class ScanActivity : ComponentActivity() {
     }
 
     private fun finishScan() {
-        if (ui.phase != "scan") return
+        if (ui.phase != "scan" && ui.phase != "paused") return
         ui.phase = "work"; ui.msg = "Chiudo l'acquisizione…"
         thread(name = "scan-export") {
             engine.stop()
@@ -260,35 +270,68 @@ class ScanActivity : ComponentActivity() {
                     if (session != null) onResume()
                 }
             }, modifier = Modifier.fillMaxSize())
+            if (ui.phase == "aim") Reticle(Modifier.align(Alignment.Center))
             Column(Modifier.fillMaxSize().safeDrawingPadding().padding(12.dp)) {
                 Panel {
                     Text(ui.msg, color = Color.White, fontWeight = FontWeight.SemiBold)
                     if (ui.warn.isNotBlank()) Text(ui.warn, color = Color(0xFFFFC857), style = MaterialTheme.typography.bodySmall)
-                    if (ui.phase == "scan") Text(
+                    if (ui.phase == "scan" || ui.phase == "paused") Text(
                         "Foto chiave ${ui.frames} · copertura ${(ui.share * 100).toInt()}% · profondità fuse ${ui.fused}" +
                             if (ui.hasPlane) " · base sul piano" else "",
                         color = Color(0xFFCFD8DC), style = MaterialTheme.typography.bodySmall)
                 }
-                if (ui.phase == "aim") {
+                if (ui.phase == "aim" || ui.phase == "adjust") {
                     Spacer(Modifier.padding(4.dp))
                     Panel {
                         Text("Grandezza dell'oggetto", color = Color.White, style = MaterialTheme.typography.labelLarge)
                         var sel by androidx.compose.runtime.remember { mutableStateOf(engine.boxSize) }
+                        var res by androidx.compose.runtime.remember { mutableStateOf(engine.res) }
                         Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                             listOf(0.25f to "≤ 25 cm", 0.5f to "≤ 50 cm", 1f to "≤ 1 m", 2.5f to "≤ 2,5 m").forEach { (s, l) ->
-                                FilterChip(sel == s, { sel = s; engine.boxSize = s }, label = { Text(l) })
+                                FilterChip(sel == s, { sel = s; engine.resize(s) }, label = { Text(l) })
                             }
                         }
-                        Text("Dettaglio: ${"%.1f".format(sel * 1000 / ScanEngine.N)} mm per voxel. " +
-                            "Più piccolo il cubo, più fine il dettaglio.", color = Color(0xFFCFD8DC), style = MaterialTheme.typography.bodySmall)
+                        Text("Dettaglio", color = Color.White, style = MaterialTheme.typography.labelLarge)
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            listOf(128 to "Normale", 160 to "Alto", 192 to "Massimo").forEach { (n, l) ->
+                                FilterChip(res == n, { res = n; engine.res = n }, label = { Text(l) })
+                            }
+                        }
+                        Text("%.1f mm per voxel (rifinitura dalle foto: fino a %.1f mm). Più piccolo il cubo, più fine il dettaglio."
+                            .format(sel * 1000 / res, sel * 500 / res), color = Color(0xFFCFD8DC), style = MaterialTheme.typography.bodySmall)
                     }
                 }
                 Spacer(Modifier.weight(1f))
-                if (ui.phase == "scan") Row(verticalAlignment = Alignment.Bottom) {
+                if (ui.phase == "aim") Panel {
+                    Text("Il cubo arancione (azzurro se è sul piano) segue il mirino: è lo spazio che verrà acquisito.",
+                        color = Color(0xFFCFD8DC), style = MaterialTheme.typography.bodySmall)
+                    Button({ engine.confirm() }, Modifier.fillMaxWidth()) { Text("Fissa qui") }
+                    OutlinedButton({ finish() }, Modifier.fillMaxWidth()) { Text("Annulla", color = Color.White) }
+                }
+                if (ui.phase == "adjust") Panel {
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton({ engine.nudge(0.01f) }, Modifier.weight(1f)) { Text("▲ su 1 cm", color = Color.White) }
+                        OutlinedButton({ engine.nudge(-0.01f) }, Modifier.weight(1f)) { Text("▼ giù 1 cm", color = Color.White) }
+                    }
+                    Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        OutlinedButton({ engine.reaim() }, Modifier.weight(1f)) { Text("← Rimira", color = Color.White) }
+                        Button({ engine.start() }, Modifier.weight(1f)) { Text("Inizia") }
+                    }
+                }
+                if (ui.phase == "scan" || ui.phase == "paused") Row(verticalAlignment = Alignment.Bottom) {
                     Dome(ui.cov, ui.here)
                     Spacer(Modifier.width(12.dp))
                     Column(Modifier.weight(1f)) {
                         Button({ finishScan() }, Modifier.fillMaxWidth()) { Text("Fine · crea il modello") }
+                        Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (ui.phase == "scan") OutlinedButton({ engine.pause() }, Modifier.weight(1f)) { Text("Pausa", color = Color.White) }
+                            else Button({ engine.resume() }, Modifier.weight(1f)) { Text("Riprendi") }
+                            OutlinedButton({ engine.undo() }, Modifier.weight(1f), enabled = ui.canUndo) { Text("↶ Indietro", color = Color.White) }
+                        }
+                        if (ui.phase == "paused") Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                            OutlinedButton({ engine.restart() }, Modifier.weight(1f)) { Text("Ricomincia", color = Color.White) }
+                            OutlinedButton({ engine.reaim() }, Modifier.weight(1f)) { Text("Sposta cubo", color = Color.White) }
+                        }
                         OutlinedButton({ finish() }, Modifier.fillMaxWidth()) { Text("Annulla", color = Color.White) }
                     }
                 }
@@ -320,6 +363,21 @@ class ScanActivity : ComponentActivity() {
     @androidx.compose.runtime.Composable
     private fun Panel(content: @androidx.compose.runtime.Composable () -> Unit) {
         Column(Modifier.fillMaxWidth().background(Color(0xAA000000), RoundedCornerShape(12.dp)).padding(10.dp)) { content() }
+    }
+
+    /** Mirino al centro dello schermo: il cubo di anteprima segue questo punto. */
+    @androidx.compose.runtime.Composable
+    private fun Reticle(modifier: Modifier) {
+        Canvas(modifier.size(64.dp)) {
+            val c = Offset(size.width / 2, size.height / 2)
+            val r = size.minDimension / 2 - 3f
+            drawCircle(Color(0xCC000000), r, c, style = Stroke(width = 6f))
+            drawCircle(Color.White, r, c, style = Stroke(width = 3f))
+            for ((dx, dy) in listOf(1f to 0f, -1f to 0f, 0f to 1f, 0f to -1f)) {
+                drawLine(Color.White, Offset(c.x + dx * r * 0.35f, c.y + dy * r * 0.35f), Offset(c.x + dx * r * 0.95f, c.y + dy * r * 0.95f), 3f)
+            }
+            drawCircle(Color.White, 4f, c)
+        }
     }
 
     /** Cupola vista dall'alto: anelli = altezza (fuori orizzontale, centro dall'alto), spicchi = giro attorno. */

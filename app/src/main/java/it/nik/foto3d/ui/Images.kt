@@ -68,7 +68,20 @@ fun ImagesScreen(vm: AppViewModel) {
                 placeholder = { Text("una tartaruga con un cappellino") }, minLines = 2,
             )
             Hint("Scrivi in italiano o in inglese: il testo si traduce sul telefono (la prima volta scarica ~30 MB). " +
-                "Frasi brevi: soggetto, aspetto, stile (es. «un cavaliere in armatura, stile cartone animato»).")
+                "Frasi brevi: prima il soggetto, poi aspetto e stile. «senza …» funziona: quello che escludi viene tolto dal testo " +
+                "e il generatore se ne allontana. Per dare più peso a una parola: (vele rosse:1.4) oppure ((vele rosse)).")
+            OutlinedTextField(
+                vm.genNegative, { vm.genNegative = it }, Modifier.fillMaxWidth().padding(top = 6.dp),
+                label = { Text("Da evitare (facoltativo)") },
+                placeholder = { Text("vele, persone, scritte") }, singleLine = true,
+            )
+            Text("Quanto evitare", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0f to "Spento", 0.6f to "Poco", 1f to "Medio", 1.6f to "Molto").forEach { (v, l) ->
+                    FilterChip(vm.negStrength == v, { vm.updateNegStrength(v) }, label = { Text(l) })
+                }
+            }
+            Hint("Più è forte, più l'esclusione tiene; troppo forte bruciacchia i colori. Raddoppia il tempo solo quando c'è qualcosa da evitare.")
             if (vm.genEnglish.isNotBlank()) Hint(vm.genEnglish)
             Text("Stile", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
