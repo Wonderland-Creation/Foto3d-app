@@ -457,10 +457,10 @@ private fun DetailScreen(vm: AppViewModel, id: String) {
                         CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp)
                         Text(j.step, Modifier.padding(start = 12.dp), fontWeight = FontWeight.SemiBold)
                     }
-                    val p = vm.progress[id] ?: 0f
+                    val p = if (j.isPhone) vm.progress[id] ?: 0f else vm.macOverall(id) ?: 0f
                     Spacer(Modifier.height(12.dp))
                     if (p > 0f) LinearProgressIndicator({ p }, Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (j.isPhone) RunInfo(vm, j, p)
+                    if (j.isPhone) RunInfo(vm, j, p) else MacRunInfo(vm, j)
                     vm.previewPoints[id]?.let { pts ->
                         Spacer(Modifier.height(8.dp))
                         PreviewCloud(pts)
@@ -751,7 +751,12 @@ private fun StopButtons(vm: AppViewModel, j: Job) {
     val busy = j.step == "Arresto in corso…"
     val ghost = !vm.isComputing(j.id)
     Spacer(Modifier.height(12.dp))
-    if (ghost) Hint("Questo lavoro risulta in corso ma nessun calcolo sta girando (interrotto a metà): puoi chiuderlo o eliminarlo.")
+    if (ghost && !j.isPhone) {
+        Hint("Nessuno sta seguendo questo lavoro sul Mac (app chiusa a metà). «Riprendi»: se le foto non erano arrivate le rimanda, " +
+            "altrimenti riprende a seguirlo.")
+        Button({ vm.reviveMac(j.id) }, Modifier.fillMaxWidth()) { Text("Riprendi") }
+        Spacer(Modifier.height(8.dp))
+    } else if (ghost) Hint("Questo lavoro risulta in corso ma nessun calcolo sta girando (interrotto a metà): puoi chiuderlo o eliminarlo.")
     Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         OutlinedButton({ ask = false }, Modifier.weight(1f), enabled = !busy) {
             Text(if (busy) "Arresto…" else if (ghost) "Chiudi" else "Ferma")
@@ -1237,6 +1242,49 @@ private fun LibraryEntry(vm: AppViewModel) {
     }
 }
 
+
+/** A che punto è il lavoro sul Mac: fasi (invio, coda, calcolo, download), percentuale, tempo trascorso e quanto manca. */
+@Composable
+private fun MacRunInfo(vm: AppViewModel, j: it.nik.foto3d.data.Job) {
+    var now by remember { mutableStateOf(System.currentTimeMillis()) }
+    LaunchedEffect(j.id) { while (true) { kotlinx.coroutines.delay(1000); now = System.currentTimeMillis() } }
+    val r = vm.macRun[j.id] ?: return
+    val elapsed = ((now - r.startedAt) / 1000).toInt().coerceAtLeast(0)
+    val overall = vm.macOverall(j.id)
+    val left = vm.macRemaining(j.id)
+    val line = buildString {
+        overall?.let { append("${(it * 100).toInt()}% · ") }
+        append("in corso da ${AppViewModel.fmtTime(elapsed)}")
+        when {
+            r.unreachableSince > 0 -> append(" · in attesa del Mac")
+            left != null && left > 0 -> append(" · mancano circa ${AppViewModel.fmtTime(AppViewModel.roundEta(left))}")
+            left == null && r.stage == 2 -> append(" · tempo rimanente: lo stimo dopo il primo lavoro finito con questo motore")
+        }
+    }
+    Spacer(Modifier.height(8.dp))
+    Text(line, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+    if (r.sent > 1) Hint("Foto rimandate da sole ${r.sent - 1} ${if (r.sent == 2) "volta" else "volte"}: il Mac aveva perso il lavoro.")
+    Spacer(Modifier.height(6.dp))
+    val stageSecs = ((now - r.stageStart) / 1000).toInt().coerceAtLeast(0)
+    val names = listOf("Invio foto al Mac", "In coda sul Mac", "Calcolo sul Mac", "Scarico il modello")
+    names.forEachIndexed { i, n ->
+        val cur = i == r.stage
+        val done = i < r.stage
+        val detail = when {
+            !cur -> ""
+            i == 0 -> r.stagePct?.let { " — ${(it * 100).toInt()}%" } ?: ""
+            i == 1 -> if (r.queuePos > 0) " — posizione ${r.queuePos}" else ""
+            i == 2 -> (r.serverStep.takeIf { it.isNotBlank() }?.let { " — $it" } ?: "") +
+                (r.stagePct?.let { " · ${(it * 100).toInt()}%" } ?: "") + " · ${AppViewModel.fmtTime(r.elapsedS ?: stageSecs)}"
+            else -> r.stagePct?.let { " — ${(it * 100).toInt()}%" } ?: ""
+        }
+        if (i == 1 && !cur) return@forEachIndexed  // la coda si mostra solo se il lavoro aspetta davvero
+        Text((if (cur) "▶ " else if (done) "✓ " else "○ ") + n + detail,
+            style = MaterialTheme.typography.bodySmall,
+            fontWeight = if (cur) FontWeight.SemiBold else FontWeight.Normal,
+            color = if (cur) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
 
 /** A che punto è il calcolo sul telefono: tempo trascorso, quota della fase, durata tipica, fasi fatte e in corso. */
 @Composable
