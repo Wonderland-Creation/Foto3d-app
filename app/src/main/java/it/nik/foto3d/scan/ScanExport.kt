@@ -30,22 +30,24 @@ object ScanExport {
         if (fusion == null || fusion.frames == 0) return Result(null, null, 0, null, kfs.size)
         progress("Superficie dal volume…", 0.1f)
         val n = fusion.n
-        val g = SurfaceNets.build(fusion.finalField(), n) { progress("Superficie dal volume…", 0.1f + 0.3f * it) }
+        // campo chiuso scritto nel volume stesso: niente copia (il volume a fine scansione non serve più)
+        val g = SurfaceNets.build(fusion.finalFieldInPlace(), n) { progress("Superficie dal volume…", 0.1f + 0.3f * it) }
         val vs = fusion.voxel; val mn = fusion.min
-        // unità di griglia → metri nel mondo di ARCore (centro del voxel)
-        val pw = FloatArray(g.pos.size)
-        for (i in 0 until g.vCount) for (a in 0..2) pw[i * 3 + a] = mn[a] + (g.pos[i * 3 + a] + 0.5f) * vs
+        // unità di griglia → metri nel mondo di ARCore (centro del voxel), nello stesso array
+        val pw = g.pos
+        for (i in 0 until g.vCount) for (a in 0..2) pw[i * 3 + a] = mn[a] + (pw[i * 3 + a] + 0.5f) * vs
         progress("Tolgo i pezzetti staccati…", 0.45f)
-        val m = keepMain(Mesh(pw, g.idx))
+        val m = keepMain(g)
         if (m.tCount == 0) return Result(null, null, 0, null, kfs.size)
         progress("Colori dalle foto…", 0.55f)
         m.col = colors(m, kfs, out) { progress("Colori dalle foto…", 0.55f + 0.35f * it) }
         // metri, Y in alto (ARCore) → millimetri, Z in alto; centrato in XY, base a 0
-        val mm = FloatArray(m.pos.size)
+        val mm = m.pos   // in loco: una copia in meno di tutti i vertici
         for (i in 0 until m.vCount) {
-            mm[i * 3] = m.pos[i * 3] * 1000f
-            mm[i * 3 + 1] = -m.pos[i * 3 + 2] * 1000f
-            mm[i * 3 + 2] = m.pos[i * 3 + 1] * 1000f
+            val x = mm[i * 3]; val y = mm[i * 3 + 1]; val z = mm[i * 3 + 2]
+            mm[i * 3] = x * 1000f
+            mm[i * 3 + 1] = -z * 1000f
+            mm[i * 3 + 2] = y * 1000f
         }
         val res = Mesh(mm, m.idx, m.col)
         val (lo, hi) = res.bounds()
@@ -77,17 +79,22 @@ object ScanExport {
         for (t in 0 until m.tCount) { val r = find(m.idx[t * 3]); size[r] = (size[r] ?: 0) + 1 }
         val big = size.values.maxOrNull() ?: return m
         val keep = size.filterValues { it >= big * 0.08f }.keys
-        val remap = IntArray(nv) { -1 }
-        val pos = ArrayList<Float>(); val idx = ArrayList<Int>()
-        for (t in 0 until m.tCount) {
-            if (find(m.idx[t * 3]) !in keep) continue
-            for (k in 0..2) {
-                val v = m.idx[t * 3 + k]
-                if (remap[v] < 0) { remap[v] = pos.size / 3; pos.add(m.pos[v * 3]); pos.add(m.pos[v * 3 + 1]); pos.add(m.pos[v * 3 + 2]) }
-                idx.add(remap[v])
-            }
+        if (keep.size == size.size) return m   // niente da togliere: nessuna copia
+        // array primitivi a misura esatta (con ArrayList<Float> ogni numero diventa un oggetto: ~5 volte la memoria)
+        val keepT = BooleanArray(m.tCount) { find(m.idx[it * 3]) in keep }
+        val remap = parent   // la union-find non serve più: si riusa come tabella di rimappatura
+        java.util.Arrays.fill(remap, -1)
+        var nvNew = 0; var ntNew = 0
+        for (t in 0 until m.tCount) if (keepT[t]) {
+            ntNew++
+            for (k in 0..2) { val v = m.idx[t * 3 + k]; if (remap[v] < 0) remap[v] = nvNew++ }
         }
-        return Mesh(pos.toFloatArray(), idx.toIntArray())
+        val pos = FloatArray(nvNew * 3)
+        for (v in 0 until nv) { val r = remap[v]; if (r >= 0) System.arraycopy(m.pos, v * 3, pos, r * 3, 3) }
+        val idx = IntArray(ntNew * 3)
+        var c = 0
+        for (t in 0 until m.tCount) if (keepT[t]) for (k in 0..2) idx[c++] = remap[m.idx[t * 3 + k]]
+        return Mesh(pos, idx)
     }
 
     /**
@@ -100,7 +107,9 @@ object ScanExport {
         val use = if (kfs.size <= 90) kfs else kfs.sortedByDescending { it.sharp }.take(90)
         val bmps = use.map { k ->
             runCatching {
-                BitmapFactory.decodeFile(File(out, "frames/${k.file}").path, BitmapFactory.Options().apply { inSampleSize = 2 })
+                BitmapFactory.decodeFile(File(out, "frames/${k.file}").path, BitmapFactory.Options().apply {
+                    inSampleSize = 2; inPreferredConfig = Bitmap.Config.RGB_565   // metà memoria, colori più che sufficienti
+                })
             }.getOrNull()
         }
         val nrm = m.normals()
@@ -171,27 +180,14 @@ object ScanExport {
         val nv = m.vCount; val nt = m.tCount
         val c = m.col
         val nrm = m.normals()
-        val pos = FloatArray(nv * 3); val nor = FloatArray(nv * 3)
+        // limiti in metri (Y in alto) per l'accessor; i dati si scrivono poi a flusso, senza un buffer grande in memoria
         val lo = floatArrayOf(Float.MAX_VALUE, Float.MAX_VALUE, Float.MAX_VALUE)
         val hi = floatArrayOf(-Float.MAX_VALUE, -Float.MAX_VALUE, -Float.MAX_VALUE)
-        for (i in 0 until nv) {
-            // mm Z in alto → m Y in alto (rotazione propria: il verso dei triangoli resta giusto)
-            val x = m.pos[i * 3] / 1000f; val y = m.pos[i * 3 + 2] / 1000f; val z = -m.pos[i * 3 + 1] / 1000f
-            pos[i * 3] = x; pos[i * 3 + 1] = y; pos[i * 3 + 2] = z
-            val a = nrm[i * 3]; val b = nrm[i * 3 + 2]; val d = -nrm[i * 3 + 1]
-            val l = sqrt(a * a + b * b + d * d).takeIf { it > 1e-12f } ?: 1f
-            nor[i * 3] = a / l; nor[i * 3 + 1] = b / l; nor[i * 3 + 2] = d / l
-            for (k in 0..2) { val v = pos[i * 3 + k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v }
-        }
+        val tmp = FloatArray(3)
+        fun toM(i: Int) { tmp[0] = m.pos[i * 3] / 1000f; tmp[1] = m.pos[i * 3 + 2] / 1000f; tmp[2] = -m.pos[i * 3 + 1] / 1000f }
+        for (i in 0 until nv) { toM(i); for (k in 0..2) { val v = tmp[k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v } }
         val posB = nv * 12; val norB = nv * 12; val colB = if (c != null) nv * 4 else 0; val idxB = nt * 12
         val binLen = posB + norB + colB + idxB  // tutti multipli di 4
-        val bin = ByteBuffer.allocate(binLen).order(ByteOrder.LITTLE_ENDIAN)
-        for (v in pos) bin.putFloat(v)
-        for (v in nor) bin.putFloat(v)
-        if (c != null) for (i in 0 until nv) {
-            for (a in 0..2) bin.put((c[i * 3 + a] * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()); bin.put(255.toByte())
-        }
-        for (v in m.idx) bin.putInt(v)
         fun r(v: Float) = "%.6f".format(java.util.Locale.ROOT, v)
         val views = StringBuilder()
         var off = 0
@@ -224,7 +220,22 @@ object ScanExport {
             h.putInt(0x46546C67); h.putInt(2); h.putInt(total); h.putInt(jb.size); h.putInt(0x4E4F534A)
             o.write(h.array()); o.write(jb)
             val h2 = ByteBuffer.allocate(8).order(ByteOrder.LITTLE_ENDIAN); h2.putInt(binLen); h2.putInt(0x004E4942)
-            o.write(h2.array()); o.write(bin.array())
+            o.write(h2.array())
+            val b = ByteBuffer.allocate(1 shl 16).order(ByteOrder.LITTLE_ENDIAN)
+            fun room(n: Int) { if (b.remaining() < n) { o.write(b.array(), 0, b.position()); b.clear() } }
+            for (i in 0 until nv) { toM(i); room(12); b.putFloat(tmp[0]); b.putFloat(tmp[1]); b.putFloat(tmp[2]) }
+            for (i in 0 until nv) {
+                // mm Z in alto → m Y in alto (rotazione propria: il verso dei triangoli resta giusto)
+                val a = nrm[i * 3]; val bb = nrm[i * 3 + 2]; val d = -nrm[i * 3 + 1]
+                val l = sqrt(a * a + bb * bb + d * d).takeIf { it > 1e-12f } ?: 1f
+                room(12); b.putFloat(a / l); b.putFloat(bb / l); b.putFloat(d / l)
+            }
+            if (c != null) for (i in 0 until nv) {
+                room(4)
+                for (a in 0..2) b.put((c[i * 3 + a] * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()); b.put(255.toByte())
+            }
+            for (v in m.idx) { room(4); b.putInt(v) }
+            o.write(b.array(), 0, b.position())
         }
     }
 

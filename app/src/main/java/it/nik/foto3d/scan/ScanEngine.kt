@@ -497,6 +497,8 @@ class ScanEngine(private val ui: ScanUi, val outDir: File) : GLSurfaceView.Rende
         stopped = true; scanning = false
         fusionExec.shutdown(); ioExec.shutdown()
         fusionExec.awaitTermination(20, TimeUnit.SECONDS); ioExec.awaitTermination(60, TimeUnit.SECONDS)
+        // a scansione chiusa le istantanee per «Indietro» non servono più: a 192 voxel sono ~70 MB di heap
+        synchronized(snaps) { snaps.clear() }
     }
 
     private fun dot(a: FloatArray, b: FloatArray) = a[0] * b[0] + a[1] * b[1] + a[2] * b[2]

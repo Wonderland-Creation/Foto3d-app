@@ -70,11 +70,16 @@ object Refine {
      * (volume + copia per la superficie + margine), multiplo di 16. Con la scansione a 192 il doppio non entra quasi mai.
      */
     fun fineSize(n: Int): Int {
+        System.gc()
         val rt = Runtime.getRuntime()
         val free = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
-        val perVoxel = 4 + 1 + 4 + 4   // campo, peso, copia finale, mesh e margine
+        // picco all'export: campo 4 + peso 1 + celle di SurfaceNets 4 + mesh/colori ~3 (il campo finale ora è in loco).
+        // Si tiene fuori anche ciò che serve alla rifinitura (foto, mappe di profondità: ~40 MB) e un margine del 35%
+        // per la frammentazione: con 512 MB di heap un'allocazione grande può fallire anche con memoria «libera».
+        val perVoxel = 4 + 1 + 4 + 3
+        val budget = (free - 40L * 1024 * 1024) * 0.65
         var n2 = n * 2
-        while (n2 > n && n2.toLong() * n2 * n2 * perVoxel > free * 0.7) n2 -= 16
+        while (n2 > n && n2.toLong() * n2 * n2 * perVoxel > budget) n2 -= 16
         return n2
     }
 

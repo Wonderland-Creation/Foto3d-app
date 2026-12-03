@@ -177,18 +177,31 @@ class ScanActivity : ComponentActivity() {
             val dep = it.nik.foto3d.engine.DepthEngine.get(this)
             var refNote = if (coarse != null && coarse.frames > 0 && !dep.ready)
                 " · rifinitura fine non fatta: scarica gli «aiuti per la forma» in Opzioni" else ""
-            val refined = if (coarse != null && coarse.frames > 0 && dep.ready) runCatching {
+            var refined = if (coarse != null && coarse.frames > 0 && dep.ready) runCatching {
                 Refine.run(coarse, kfs, java.io.File(outDir, "frames"), dep) { m, p -> runOnUiThread { ui.msg = m; ui.work = p } }
             }.getOrNull() else null
             if (refined != null) refNote = " · rifinita da ${refined.used} foto (voxel %.1f mm)".format(refined.fusion.voxel * 1000f)
             else if (coarse != null && coarse.frames > 0 && dep.ready) refNote = " · rifinitura fine non riuscita: tenuto il volume di ARCore"
-            val r = runCatching {
-                ScanExport.run(refined?.fusion ?: coarse, kfs, outDir) { m, p -> runOnUiThread { ui.msg = m; ui.work = p } }
+            val prog: (String, Float) -> Unit = { m, p -> runOnUiThread { ui.msg = m; ui.work = p } }
+            System.gc()
+            var r = runCatching { ScanExport.run(refined?.fusion ?: coarse, kfs, outDir, prog) }
+            // memoria piena col volume fine: si butta e si riparte dal volume di ARCore (più grossolano, ma il lavoro si salva)
+            if (refined != null && r.exceptionOrNull() is OutOfMemoryError && coarse != null) {
+                refined = null
+                System.gc(); Thread.sleep(300); System.gc()
+                runOnUiThread { ui.msg = "Memoria piena col volume fine: esporto quello di ARCore…" }
+                r = runCatching { ScanExport.run(coarse, kfs, outDir, prog) }
+                if (r.isSuccess) refNote = " · rifinitura fine scartata: memoria del telefono insufficiente"
             }
             // copia automatica nella cartella pubblica: il lavoro resta anche se l'app si chiude o viene disinstallata
             val saved = if (r.isSuccess) saveToDownloads() else emptyList()
             runOnUiThread {
-                r.onFailure { ui.phase = "error"; ui.msg = "Errore nella ricostruzione: ${it.message}" }
+                r.onFailure {
+                    ui.phase = "error"
+                    ui.msg = if (it is OutOfMemoryError) "Memoria del telefono insufficiente per ricostruire questa scansione. " +
+                        "Le foto con le pose sono salvate: chiudi le altre app e riprova, oppure usa un cubo più piccolo o una risoluzione più bassa."
+                        else "Errore nella ricostruzione: ${it.message}"
+                }
                 r.onSuccess { res ->
                     ui.phase = "done"; ui.work = 1f
                     ui.result = if (res.ply != null) {

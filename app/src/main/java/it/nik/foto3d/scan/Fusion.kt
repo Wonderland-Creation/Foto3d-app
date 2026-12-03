@@ -176,8 +176,15 @@ class Fusion(val n: Int, val voxel: Float, val min: FloatArray) {
         frames = s.frames
     }
 
-    fun finalField(): FloatArray {
-        val g = f.copyOf()
+    fun finalField(): FloatArray = closeField(f.copyOf())
+
+    /**
+     * Come [finalField] ma scrive nel campo stesso, senza copia (4 byte a voxel in meno: a 320³ sono 130 MB).
+     * Dopo la chiamata il volume non è più integrabile: solo per l'export finale.
+     */
+    fun finalFieldInPlace(): FloatArray = closeField(f)
+
+    private fun closeField(g: FloatArray): FloatArray {
         val py = planeY
         val jCut = if (py != null) floor((py + 0.0015f - min[1]) / voxel).toInt() else -1
         for (k in 0 until n) for (j in 0 until n) for (i in 0 until n) {
