@@ -14,7 +14,10 @@ mkdir -p "$OUT/three/build" "$OUT/clipper" "$OUT/replicad"
 cp node_modules/three/build/three.module.js "$OUT/three/build/"
 cp node_modules/clipper-lib/clipper.js "$OUT/clipper/"
 # replicad in un solo file (dentro anche opentype.js e flatbush), niente richieste esterne
-npx esbuild node_modules/replicad/dist/replicad.js --bundle --format=esm --platform=browser --minify --outfile="$OUT/replicad/replicad.js" --log-level=warning
+# opentype.js chiede «fs» solo quando gira in Node: nel telefono non serve, si sostituisce con un modulo vuoto
+echo 'module.exports = {};' > vuoto.cjs
+npx esbuild node_modules/replicad/dist/replicad.js --bundle --format=esm --platform=browser --minify \
+  --alias:fs=./vuoto.cjs --alias:path=./vuoto.cjs --outfile="$OUT/replicad/replicad.js" --log-level=warning
 cp node_modules/replicad-opencascadejs/src/replicad_single.js node_modules/replicad-opencascadejs/src/replicad_single.wasm "$OUT/replicad/"
 # licenze delle librerie incluse
 for p in three clipper-lib replicad replicad-opencascadejs; do

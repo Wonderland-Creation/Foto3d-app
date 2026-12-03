@@ -530,8 +530,8 @@ jobs:
           fi
           printf '%s' "$KEYSTORE_BASE64" | tr -d ' \r\n' | base64 -d > "$RUNNER_TEMP/foto3d-release.jks"
           echo "FOTO3D_KEYSTORE=$RUNNER_TEMP/foto3d-release.jks" >> "$GITHUB_ENV"
-      - uses: actions/setup-node@v4
-        with: { node-version: "20" }
+      - uses: actions/setup-node@v5
+        with: { node-version: "22" }
       - name: Librerie del Banco 2D (3D, CAD OpenCascade) dentro l'app
         shell: bash -eo pipefail {0}
         run: |
