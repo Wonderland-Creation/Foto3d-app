@@ -19,13 +19,33 @@ partono mai. La traduzione italiano→inglese scarica il suo modello una volta, 
 - **Scanner 3D** con ARCore: giri attorno all'oggetto e vedi in tempo reale cosa è già stato acquisito.
 - **Generatore di immagini** offline, con traduzione dall'italiano, e **Banco 2D** per il disegno tecnico in mm
   da trasformare in pezzi 3D.
-- **Visore 3D** che apre STL, 3MF, OBJ, PLY, GLB/GLTF, FBX, DAE, 3DS, AMF, WRL, USDZ, OFF.
+- **Visore 3D** che apre STL, 3MF, OBJ, PLY, GLB/GLTF, FBX, DAE, 3DS, AMF, WRL, USDZ, OFF, e registra un
+  **video 360°** del modello (Aspetto → «Video 360°», salvato in Film/Foto3D).
 - Finitura a colori (dalle foto) o **bianca per la stampa**.
 
 ## Scarica
 L'APK più recente è nella pagina **[Releases](https://github.com/Wonderland-Creation/Foto3d-app/releases/tag/modello-v1)**
 (file `Foto3D.apk`). Serve Android 10 o superiore (arm64). I modelli si scaricano dall'app la prima volta,
 poi funziona offline.
+
+## Requisiti
+- **Android 10 o superiore, arm64.**
+- **RAM**: con 12 GB è consigliato TripoSG «Alta · 8 bit»; «16 bit» e «32 bit» servono molta memoria libera.
+- **Spazio per i modelli** (si scaricano una volta, dall'app): TripoSR ~1,6 GB · TripoSG 8 bit ~1,55 GB
+  (16 bit ~2,9 GB, 32 bit ~5,8 GB) · generatore di immagini ~1,4 GB · aiuti ~110 MB · indice della libreria ~75 MB.
+
+## Limiti noti
+- Da **una sola foto** il retro è stimato: la guida della forma e la libreria lo correggono, ma con più foto
+  (o con lo Scanner 3D) la fedeltà è molto più alta.
+- **Volti**: la somiglianza dipende molto dalla foto (zoom 2×, almeno 1 m, luce diffusa). Il selfie da vicino
+  deforma naso e guance.
+- **Oggetti sottili, trasparenti o lucidi** (fili, vetro, metallo cromato): lo scontorno e la profondità sbagliano
+  più spesso.
+- **TripoSG a piena precisione** può chiudersi per memoria anche con 12 GB: l'app ripiega da sola su 8 bit.
+
+## Segnalare un problema
+Apri una **[segnalazione](https://github.com/Wonderland-Creation/Foto3d-app/issues/new/choose)** e incolla il
+**rapporto di prova** del modello: contiene motore, tempi, soglie e note, e senza quello è difficile capire.
 
 ## Licenza
 Copyright © 2026 Wonderland-Creation. **Tutti i diritti riservati.** Puoi installare e usare l'app; copiare,

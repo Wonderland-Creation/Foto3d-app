@@ -185,6 +185,10 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
       <button class="chip" id="t-light">Leggero</button>
       <span class="hint" id="light-note">Per i file enormi: mostra una versione più leggera, più fluida sul telefono.</span>
     </div>
+    <div class="row">
+      <button class="chip" id="t-video">🎥 Video 360°</button>
+      <span class="hint" id="video-note">Un giro completo attorno al modello (6 s), con colore e luci attuali: da condividere o mettere nel README.</span>
+    </div>
   </div>
 
   <div class="pane" id="p-tools" hidden>
@@ -1079,8 +1083,98 @@ if (new URLSearchParams(location.search).get('condiviso')) openShared().then(ok 
 else if (JOB) loadJob().catch(e => { busy(''); setModel(sample(), {}); toast(`<span class="warn">${escapeHtml(e.message)}</span>`) });
 else setModel(sample(), {note: 'Esempio: apri un tuo file con «Apri file».'});
 
-function loop() {
-  controls.update();
+/* ====================================================================== video 360° (giro completo attorno al modello)
+   La telecamera gira attorno al centro della vista alla stessa distanza e alla stessa altezza di adesso; la vista
+   torna esattamente com'era alla fine. Si registra la tela WebGL con MediaRecorder (MP4 se il WebView lo sa fare,
+   altrimenti WebM). Nell'app il file passa ad Android a pezzi (come in «Componi») e finisce in Film/Foto3D. */
+const TURN_SECONDS = 6, TURN_FPS = 30;
+let turn = null;   // {t0, from: Vector3 (offset dal centro), target: Vector3}
+
+function videoMime() {
+  if (typeof MediaRecorder === 'undefined' || !renderer.domElement.captureStream) return '';
+  for (const m of ['video/mp4;codecs=avc1', 'video/mp4', 'video/webm;codecs=vp9', 'video/webm;codecs=vp8', 'video/webm'])
+    if (MediaRecorder.isTypeSupported(m)) return m;
+  return '';
+}
+if (!videoMime()) { $('#t-video').disabled = true; $('#video-note').textContent = 'Questo visore non sa registrare video.' }
+
+function turnFrame(now) {
+  const k = Math.min((now - turn.t0) / (TURN_SECONDS * 1000), 1);
+  const off = turn.from.clone().applyAxisAngle(new THREE.Vector3(0, 1, 0), k * Math.PI * 2);
+  camera.position.copy(turn.target).add(off);
+  camera.lookAt(turn.target);
+  return k >= 1;
+}
+
+const blobToB64 = b => new Promise((ok, ko) => {
+  const r = new FileReader();
+  r.onload = () => ok(String(r.result).split(',')[1] || '');
+  r.onerror = () => ko(r.error);
+  r.readAsDataURL(b);
+});
+
+async function saveVideo(blob, mime) {
+  const ext = mime.includes('mp4') ? 'mp4' : 'webm';
+  const base = (state.name || 'modello').replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N} ._-]+/gu, '-').slice(0, 60) || 'modello';
+  const name = `${base} 360.${ext}`;
+  const A = window.Foto3D;
+  if (A && A.videoInizio) {   // app Android: a pezzi da 512 kB, il ponte JavaScript non regge stringhe enormi
+    A.videoInizio();
+    const STEP = 512 * 1024;
+    for (let i = 0; i < blob.size; i += STEP) {
+      A.videoPezzo(await blobToB64(blob.slice(i, i + STEP)));
+      busy('Salvo il video…', '', Math.min(i / blob.size, 0.99));
+    }
+    return A.videoFine(name, mime.split(';')[0]);
+  }
+  const a = document.createElement('a');   // browser normale: scarica
+  a.href = URL.createObjectURL(blob); a.download = name; a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 10000);
+  return `Scaricato ${name}`;
+}
+
+$('#t-video').onclick = async () => {
+  const mime = videoMime();
+  if (!mime || turn || !model) return;
+  const btn = $('#t-video'); btn.disabled = true; btn.classList.add('on');
+  const saved = {pos: camera.position.clone(), auto: controls.autoRotate, enabled: controls.enabled};
+  let rec = null, stream = null;
+  try {
+    controls.autoRotate = false; controls.enabled = false;
+    controls.update();   // assorbe l'inerzia residua prima di partire
+    stream = renderer.domElement.captureStream(TURN_FPS);
+    const chunks = [];
+    rec = new MediaRecorder(stream, {mimeType: mime, videoBitsPerSecond: 6_000_000});
+    rec.ondataavailable = e => { if (e.data && e.data.size) chunks.push(e.data) };
+    const stopped = new Promise(ok => { rec.onstop = ok });
+    turn = {t0: 0, target: controls.target.clone(), from: camera.position.clone().sub(controls.target)};
+    $('#video-note').textContent = 'Registro… non toccare lo schermo.';
+    rec.start(500);
+    turn.t0 = performance.now();
+    await new Promise(ok => { turn.done = ok });
+    rec.stop(); await stopped;
+    const blob = new Blob(chunks, {type: mime.split(';')[0]});
+    if (!blob.size) throw new Error('il video è vuoto');
+    busy('Salvo il video…', '', 0);
+    const msg = await saveVideo(blob, mime);
+    busy('');
+    $('#video-note').textContent = msg || 'Salvataggio non riuscito.';
+  } catch (e) {
+    busy('');
+    if (rec && rec.state !== 'inactive') try { rec.stop() } catch (_) {}
+    $('#video-note').innerHTML = `<span class="warn">Video non riuscito: ${escapeHtml(e.message || String(e))}</span>`;
+  } finally {
+    turn = null;
+    if (stream) stream.getTracks().forEach(t => t.stop());
+    camera.position.copy(saved.pos); camera.lookAt(controls.target);
+    controls.autoRotate = saved.auto; controls.enabled = saved.enabled;
+    btn.disabled = false; btn.classList.remove('on');
+  }
+};
+
+function loop(now) {
+  if (turn && turn.t0) { if (turnFrame(now ?? performance.now()) && turn.done) { const d = turn.done; turn.done = null; d() } }
+  else controls.update();
   renderer.render(scene, camera);
   requestAnimationFrame(loop);
 }
