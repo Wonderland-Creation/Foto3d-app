@@ -178,6 +178,21 @@ Da quel momento il telefono genera 3D e immagini da solo: senza internet, senza 
 Poi **Opzioni → Indirizzo del Mac** (quello mostrato da `start.sh`, es. `192.168.1.23:8000`) → **Verifica**.
 Con il motore Mac puoi chiudere l'app: il lavoro continua sul Mac e il risultato si scarica quando riapri.
 
+**A che punto è e quanto manca.** Nella scheda «In corso» un lavoro sul Mac mostra le fasi (invio foto con la
+percentuale vera dei byte inviati, coda, calcolo, download del modello), la percentuale complessiva, il tempo
+trascorso e quanto manca; le stesse cose sono nella notifica, che tiene vivo l'invio anche a schermo spento.
+Il tempo rimanente viene dal Mac se lo manda, altrimenti dall'ultimo lavoro finito con lo stesso motore.
+
+**Perché non si fermi.** L'invio riprova da solo 5 volte (attese di 5, 15, 30 e 60 s). Se il Mac non risponde il
+telefono aspetta fino a 2 ore invece di arrendersi. Se il Mac non conosce più il lavoro (risposta 404, server
+riavviato) o lo dichiara interrotto, le foto si rimandano da sole (al massimo 3 volte). Un lavoro rimasto a metà
+quando l'app è stata chiusa riparte da solo alla riapertura, o con «Riprendi».
+
+Campi facoltativi che il server del Mac può aggiungere a `GET /api/jobs/{id}` (l'app li usa se ci sono):
+`progress` (0–1) o `pct` (0–100) del calcolo, `eta_s` (secondi che mancano), `heartbeat_age_s` (secondi
+dall'ultimo segno di vita del calcolo: oltre 180 il lavoro si considera perso) oppure `stale: true`, e
+`status` = `lost`/`interrupted` per un lavoro che dopo un riavvio non ha più nessun calcolo dietro.
+
 ## Somiglianza (busto e mini figura)
 Due motori nuovi nella pagina «Nuovo», senza IA pesante (circa un minuto, poca memoria):
 - **Somiglianza: busto** — la testa deformabile (MakeHuman, 37 forme) si adatta ai 478 punti del viso di MediaPipe, in

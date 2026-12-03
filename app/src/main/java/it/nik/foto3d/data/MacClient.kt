@@ -4,7 +4,12 @@ import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
+import okhttp3.RequestBody
 import okhttp3.RequestBody.Companion.asRequestBody
+import okio.Buffer
+import okio.BufferedSink
+import okio.ForwardingSink
+import okio.buffer
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
@@ -21,9 +26,13 @@ class MacClient(private val baseUrl: String) {
 
     data class Engine(val id: String, val label: String, val note: String)
 
+    /** Il Mac risponde ma non conosce più il lavoro (server riavviato e lavoro perso): va rimandato. */
+    class Gone(msg: String) : IOException(msg)
+
     private fun get(url: String, client: OkHttpClient = quick): String {
         client.newCall(Request.Builder().url(url).build()).execute().use { r ->
             val body = r.body?.string().orEmpty()
+            if (r.code == 404 && "/api/jobs/" in url) throw Gone(detail(body) ?: "Lavoro sconosciuto al Mac")
             if (!r.isSuccessful) throw IOException(detail(body) ?: "Errore ${r.code}")
             return body
         }
@@ -43,12 +52,31 @@ class MacClient(private val baseUrl: String) {
         "flat_base" to p.flatBase.toString(), "base_cut_mm" to p.cutMm.toString(), "rotate" to p.rotate,
     )
 
-    fun submit(photos: List<File>, main: Int, engine: String, name: String, p: Params): String {
+    /** Corpo della richiesta che conta i byte inviati: avanzamento vero dell'invio delle foto. */
+    private class Counting(private val inner: RequestBody, private val onProgress: (Float) -> Unit) : RequestBody() {
+        override fun contentType() = inner.contentType()
+        override fun contentLength() = inner.contentLength()
+        override fun writeTo(sink: BufferedSink) {
+            val total = contentLength()
+            var done = 0L; var last = 0L
+            val counting = object : ForwardingSink(sink) {
+                override fun write(source: Buffer, byteCount: Long) {
+                    super.write(source, byteCount)
+                    done += byteCount
+                    if (total > 0 && (done - last > 64 * 1024 || done == total)) { last = done; onProgress(done.toFloat() / total) }
+                }
+            }.buffer()
+            inner.writeTo(counting)
+            counting.flush()
+        }
+    }
+
+    fun submit(photos: List<File>, main: Int, engine: String, name: String, p: Params, progress: (Float) -> Unit = {}): String {
         val b = MultipartBody.Builder().setType(MultipartBody.FORM)
         photos.forEach { b.addFormDataPart("files", it.name, it.asRequestBody("image/jpeg".toMediaType())) }
         b.addFormDataPart("main", main.toString()).addFormDataPart("engine", engine).addFormDataPart("name", name)
         form(p).forEach { (k, v) -> b.addFormDataPart(k, v) }
-        slow.newCall(Request.Builder().url("$base/api/jobs").post(b.build()).build()).execute().use { r ->
+        slow.newCall(Request.Builder().url("$base/api/jobs").post(Counting(b.build(), progress)).build()).execute().use { r ->
             val body = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw IOException(detail(body) ?: "Errore ${r.code}")
             return JSONObject(body).getString("id")

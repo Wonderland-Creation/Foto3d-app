@@ -13,6 +13,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.CancellationException
 import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.core.content.FileProvider
@@ -447,6 +448,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val polling: MutableSet<String> = java.util.Collections.synchronizedSet(HashSet())
     /** Calcolo vivo di ogni lavoro (per poterlo fermare). */
     private val workers = java.util.concurrent.ConcurrentHashMap<String, kotlinx.coroutines.Job>()
+    /** Cambia a ogni avvio/fine di un calcolo: così la schermata si accorge subito se un lavoro è vivo o rimasto a metà. */
+    private var workTick by mutableStateOf(0)
     /** Lavori di cui è stato chiesto l'arresto: finché il calcolo non è uscito, i suoi aggiornamenti si ignorano. */
     private val stopping: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
     /** Lavori da eliminare appena il calcolo è uscito («Ferma ed elimina»). */
@@ -457,6 +460,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var macEngines by mutableStateOf<List<MacClient.Engine>?>(null)
     var macMessage by mutableStateOf("Non verificato")
+    /** A che punto sono i lavori sul Mac (fase, avanzamento, quanto manca). Dichiarato prima di init: lo usa il polling. */
+    val macRun = mutableStateMapOf<String, MacRun>()
+    /** Rinvii automatici già fatti per lavoro (Mac riavviato o lavoro perso). */
+    private val macResends = java.util.concurrent.ConcurrentHashMap<String, Int>()
 
     // impostazioni motore telefono
     var resolution by mutableStateOf(prefs.getInt("res", 160))
@@ -485,7 +492,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         checkMac()
         viewModelScope.launch { delay(4000); fetchHeadV2() }  // dopo l'avvio, senza rallentarlo
-        jobs.values.filter { it.isRunning && !it.isPhone }.forEach { pollMac(it.id) }
+        // lavori sul Mac rimasti a metà: se le foto non erano arrivate si rimandano da sole, altrimenti si riprende a seguirli
+        jobs.values.filter { it.isRunning && !it.isPhone }.forEach { reviveMac(it.id) }
         // «Ferma» dalla notifica: ferma il calcolo del telefono in corso
         ComputeService.onStop = { viewModelScope.launch(Dispatchers.Main) {
             jobs.values.firstOrNull { it.isRunning && it.isPhone && it.id !in stopping }?.let { stopJob(it.id) }
@@ -494,6 +502,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             snapshotFlow {
                 val run = jobs.values.firstOrNull { it.isRunning && it.isPhone }
+                val mac = jobs.values.firstOrNull { it.isRunning && !it.isPhone && isComputing(it.id) }
                 val gb = genBusy
                 when {
                     run != null -> {
@@ -503,6 +512,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             progress[run.id]?.let { (it * 100).toInt() } ?: -1, runStart(run.id), stoppable = run.id !in stopping)
                     }
                     gb != null -> Notice(true, "Immagine: ${genStep.ifBlank { "in corso" }}", (gb * 100).toInt(), genStart)
+                    // lavoro sul Mac: la notifica tiene vivo l'invio delle foto e il controllo anche a schermo spento
+                    mac != null -> {
+                        val pct = macOverall(mac.id)
+                        val left = macRemaining(mac.id)
+                        Notice(true, "${mac.name} — ${mac.step.ifBlank { "sul Mac" }}" +
+                            (pct?.let { " · ${(it * 100).toInt()}%" } ?: "") +
+                            (left?.takeIf { it > 0 }?.let { " · mancano ~${fmtTime(roundEta(it))}" } ?: ""),
+                            pct?.let { (it * 100).toInt() } ?: -1, macRun[mac.id]?.startedAt ?: runStart(mac.id))
+                    }
                     else -> Notice(false, "", 0, 0L)
                 }
             }.distinctUntilChanged().collect { n ->
@@ -1386,14 +1404,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (id in stopping) return
         val w = viewModelScope.launch(dispatcher + Stop.tag(id), block = block)
         workers[id] = w
+        viewModelScope.launch(Dispatchers.Main) { workTick++ }
         w.invokeOnCompletion {
             workers.remove(id, w)
+            viewModelScope.launch(Dispatchers.Main) { workTick++ }
             if (id in stopping && workers[id] == null) viewModelScope.launch(Dispatchers.Main) { finishStop(id) }
         }
     }
 
     /** Il lavoro ha un calcolo vivo in questa sessione dell'app? */
-    fun isComputing(id: String): Boolean = workers[id]?.isActive == true
+    fun isComputing(id: String): Boolean { workTick; return workers[id]?.isActive == true }
+
+    /**
+     * Lavoro sul Mac «in corso» senza nessuno che lo segua (app chiusa durante l'invio, o seguita da una versione vecchia):
+     * se le foto non erano arrivate le rimanda, altrimenti riprende a seguirlo.
+     */
+    fun reviveMac(id: String) {
+        val j = jobs[id] ?: return
+        if (!j.isRunning || j.isPhone || isComputing(id) || id in stopping) return
+        if (j.remoteId == null) runMac(id) else pollMac(id)
+    }
 
     fun isStopping(id: String): Boolean = id in stopping
 
@@ -1421,7 +1451,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     private fun finishStop(id: String) {
         if (!stopping.remove(id) && id !in deleteAfterStop) return
-        Stop.clear(id); progress.remove(id); phases.remove(id); polling.remove(id)
+        Stop.clear(id); progress.remove(id); phases.remove(id); polling.remove(id); macRun.remove(id); macResends.remove(id)
         if (deleteAfterStop.remove(id)) {
             jobs.remove(id); store.delete(id)
             if ((screen as? Screen.Detail)?.id == id) screen = Screen.History
@@ -1465,6 +1495,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         update(j.copy(status = "running", step = "Preparazione…", error = null, stats = null, remoteId = null,
             created = System.currentTimeMillis()), force = true)
         meshVersion++
+        macResends.remove(id); macRun.remove(id)
         if (j.isLike) runLike(id) else if (j.isLib) runLib(id) else if (j.isMech) runMech(id) else if (j.isSg) runSg(id) else if (j.isPhone) runPhone(id) else runMac(id)
     }
 
@@ -2531,55 +2562,228 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ------------------------------------------------------------------ Mac
+    /**
+     * A che punto è un lavoro sul Mac, per la scheda «In corso» e la notifica.
+     * stage: 0 invio foto · 1 in coda · 2 calcolo sul Mac · 3 scarico il modello.
+     */
+    data class MacRun(
+        val stage: Int = 0,
+        val stageStart: Long = System.currentTimeMillis(),
+        val startedAt: Long = System.currentTimeMillis(),
+        val stagePct: Float? = null,     // avanzamento della fase in corso (0..1), se si sa
+        val serverStep: String = "",
+        val elapsedS: Int? = null,       // tempo di calcolo secondo il Mac
+        val queuePos: Int = 0,
+        val etaS: Int? = null,           // quanto manca secondo il Mac, se lo dice
+        val unreachableSince: Long = 0L,
+        val sent: Int = 1,               // quante volte le foto sono state mandate (rinvii automatici)
+    )
+
+    private suspend fun setMac(id: String, f: (MacRun) -> MacRun) =
+        withContext(Dispatchers.Main) { macRun[id] = f(macRun[id] ?: MacRun()) }
+
+    private fun macStage(r: MacRun, stage: Int) =
+        if (r.stage == stage) r else r.copy(stage = stage, stageStart = System.currentTimeMillis(), stagePct = null, etaS = null)
+
+    /** Avanzamento complessivo 0..1 (null = non si sa ancora): invio 0–5%, calcolo 5–93%, download 93–100%. */
+    fun macOverall(id: String): Float? {
+        val r = macRun[id] ?: return null
+        return when (r.stage) {
+            0 -> 0.05f * (r.stagePct ?: 0f)
+            1 -> 0.05f
+            2 -> macComputePct(id, r)?.let { 0.05f + 0.88f * it }
+            else -> 0.93f + 0.07f * (r.stagePct ?: 0f)
+        }
+    }
+
+    /** Avanzamento del calcolo sul Mac: quello che dice il Mac, oppure stimato dalla durata dell'ultimo lavoro uguale. */
+    private fun macComputePct(id: String, r: MacRun): Float? {
+        r.stagePct?.let { return it.coerceIn(0f, 1f) }
+        val typ = jobs[id]?.let { typicalSeconds(it) } ?: return null
+        val el = r.elapsedS ?: ((System.currentTimeMillis() - r.stageStart) / 1000).toInt()
+        return (el.toFloat() / typ).coerceIn(0f, 0.95f)
+    }
+
+    /** Secondi che mancano alla fine (null = non si sa ancora). */
+    fun macRemaining(id: String): Int? {
+        val r = macRun[id] ?: return null
+        val j = jobs[id] ?: return null
+        val typ = typicalSeconds(j)
+        val now = System.currentTimeMillis()
+        val stageEl = ((now - r.stageStart) / 1000).toInt()
+        return when (r.stage) {
+            0 -> r.stagePct?.takeIf { it > 0.05f }?.let { (stageEl * (1 - it) / it).toInt() + (typ ?: 0) } ?: typ
+            1 -> typ
+            2 -> {
+                r.etaS?.let { return it.coerceAtLeast(0) }
+                val el = r.elapsedS ?: stageEl
+                val p = r.stagePct
+                when {
+                    p != null && p > 0.03f -> (el * (1 - p) / p).toInt()
+                    typ != null -> (typ - el).coerceAtLeast(if (el > typ) 30 else 0)
+                    else -> null
+                }
+            }
+            else -> r.stagePct?.takeIf { it > 0.05f }?.let { (stageEl * (1 - it) / it).toInt() } ?: 10
+        }
+    }
+
     private fun runMac(id: String) {
+        if (!polling.add(id)) return
         work(id, Dispatchers.IO) {
             try {
-                val j = jobs[id] ?: return@work
-                val dir = store.dir(id)
-                val photos = (0 until 8).map { File(dir, "input_$it.jpg") }.filter { it.exists() }
-                withContext(Dispatchers.Main) { step(id, "Invio foto al Mac…") }
-                val rid = MacClient(macUrl).submit(photos, 0, j.engine.removePrefix("mac:"), j.name, j.params)
-                withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(remoteId = rid)) } }
-                pollMac(id)
+                submitAndPoll(id)
             } catch (e: Throwable) {
-                withContext(Dispatchers.Main) { fail(id, Exception("Invio al Mac fallito: ${e.message}")) }
+                withContext(Dispatchers.Main) { fail(id, if (e is CancellationException) e else Exception(e.message ?: "Errore col Mac")) }
+            } finally {
+                polling.remove(id)
             }
         }
+    }
+
+    /**
+     * Manda le foto al Mac e segue il lavoro fino al modello scaricato. L'invio riprova da solo (5 volte, con
+     * attese crescenti); se il Mac perde il lavoro (riavviato, calcolo interrotto) le foto si rimandano da sole.
+     */
+    private suspend fun submitAndPoll(id: String) {
+        val j = jobs[id] ?: return
+        val dir = store.dir(id)
+        val photos = (0 until 8).map { File(dir, "input_$it.jpg") }.filter { it.exists() }
+        if (photos.isEmpty()) throw Exception("Foto del lavoro non trovate sul telefono: non si può mandare al Mac.")
+        val sent = (macResends[id] ?: 0) + 1
+        setMac(id) { MacRun(sent = sent, startedAt = macRun[id]?.startedAt ?: j.created) }
+        var rid: String? = null
+        var last: Exception? = null
+        val waits = listOf(5, 15, 30, 60)
+        for (attempt in 1..5) {
+            try {
+                withContext(Dispatchers.Main) {
+                    step(id, "Invio foto al Mac…" + if (attempt > 1) " (tentativo $attempt di 5)" else "")
+                    setMac(id) { macStage(it, 0) }
+                }
+                rid = MacClient(macUrl).submit(photos, 0, j.engine.removePrefix("mac:"), j.name, j.params) { p ->
+                    Stop.check()
+                    viewModelScope.launch(Dispatchers.Main) { progress[id] = p; macRun[id]?.let { macRun[id] = it.copy(stagePct = p) } }
+                }
+                break
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                last = e
+                if (attempt == 5) break
+                val w = waits[attempt - 1]
+                for (left in w downTo 1) {
+                    Stop.check()
+                    withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = "Invio non riuscito (${e.message ?: "errore"}): riprovo fra $left s"), false) } }
+                    delay(1000)
+                }
+            }
+        }
+        val remote = rid ?: throw Exception("Invio al Mac fallito dopo 5 tentativi: ${last?.message}. " +
+            "Controlla che il Mac sia acceso, sulla stessa Wi-Fi e con Foto3D avviato, poi «Rifai».")
+        withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(remoteId = remote, step = "Foto arrivate al Mac")) } }
+        setMac(id) { macStage(it, 1) }
+        pollLoop(id)
+    }
+
+    /** Il Mac ha perso il lavoro: rimanda le foto (al massimo 3 volte), altrimenti errore chiaro. */
+    private suspend fun resendMac(id: String, why: String) {
+        val n = (macResends[id] ?: 0) + 1
+        if (n > 3) throw Exception("Il Mac ha perso il lavoro per la terza volta ($why). Riavvia Foto3D sul Mac e premi «Rifai».")
+        macResends[id] = n
+        withContext(Dispatchers.Main) {
+            jobs[id]?.let { update(it.copy(remoteId = null, step = "Il Mac ha perso il lavoro ($why): lo rimando da capo…")) }
+        }
+        delay(2000)
+        submitAndPoll(id)
     }
 
     private fun pollMac(id: String) {
         if (id in stopping || !polling.add(id)) return
         work(id, Dispatchers.IO) {
-            var failures = 0
             try {
-                while (true) {
-                    val j = jobs[id] ?: break
-                    val rid = j.remoteId ?: break
-                    val s = try { MacClient(macUrl).status(rid).also { failures = 0 } } catch (e: Exception) {
-                        failures++
-                        if (failures > 300) throw Exception("Il Mac non risponde da 10 minuti.")
-                        withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = "Mac non raggiungibile, riprovo…"), false) } }
-                        delay(2000); continue
-                    }
-                    when (s.optString("status")) {
-                        "done" -> { fetchMacResult(id, s); break }
-                        "error" -> throw Exception(s.optString("error", "Errore sul Mac"))
-                        else -> {
-                            val extra = when {
-                                s.optInt("queue_pos") > 0 -> " · in coda, posizione ${s.optInt("queue_pos")}"
-                                s.has("elapsed_s") -> " · ${fmtTime(s.optInt("elapsed_s"))}"
-                                else -> ""
-                            }
-                            withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = s.optString("step") + extra), false) } }
-                        }
-                    }
-                    delay(2000)
-                }
+                pollLoop(id)
             } catch (e: Throwable) {
                 withContext(Dispatchers.Main) { fail(id, e) }
             } finally {
                 polling.remove(id)
             }
+        }
+    }
+
+    /** Stato «a parole» del Mac che vuol dire: il calcolo non c'è più (riavvio, interruzione). */
+    private fun macLost(st: String, s: JSONObject) =
+        st in setOf("lost", "interrupted", "interrotto", "stale", "orphan") || s.optBoolean("stale") ||
+            (s.has("heartbeat_age_s") && s.optInt("heartbeat_age_s") > 180)
+
+    private suspend fun pollLoop(id: String) {
+        jobs[id]?.let { j -> if (macRun[id] == null) setMac(id) { MacRun(stage = 1, startedAt = j.created) } }
+        var wait = 2000L
+        var lastSig = ""
+        var lastPersisted = ""
+        while (true) {
+            Stop.check()
+            val j = jobs[id] ?: return
+            val rid = j.remoteId ?: return resendMac(id, "riferimento mancante")
+            val s = try {
+                MacClient(macUrl).status(rid)
+            } catch (e: MacClient.Gone) {
+                return resendMac(id, "non lo conosce più, forse è stato riavviato")
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                // Mac spento, in stop o Wi-Fi assente: si aspetta (fino a 2 ore) invece di arrendersi
+                val since = macRun[id]?.unreachableSince?.takeIf { it > 0 } ?: System.currentTimeMillis()
+                setMac(id) { it.copy(unreachableSince = since) }
+                val down = ((System.currentTimeMillis() - since) / 1000).toInt()
+                if (down > 2 * 3600) throw Exception("Il Mac non risponde da 2 ore (${e.message}). Quando è di nuovo acceso, «Rifai».")
+                withContext(Dispatchers.Main) {
+                    jobs[id]?.let { update(it.copy(step = "Mac non raggiungibile da ${fmtTime(down)}: riprovo da solo (acceso, stessa Wi-Fi?)"), false) }
+                }
+                delay(if (down < 60) 2000 else 10_000); continue
+            }
+            if ((macRun[id]?.unreachableSince ?: 0L) > 0L) setMac(id) { it.copy(unreachableSince = 0L) }
+            val st = s.optString("status")
+            when {
+                st == "done" -> {
+                    setMac(id) { macStage(it, 3) }
+                    fetchMacResult(id, s); return
+                }
+                st == "error" -> {
+                    val msg = s.optString("error", "Errore sul Mac")
+                    if (Regex("interrott|riavvi|restart|killed|lost|perso", RegexOption.IGNORE_CASE).containsMatchIn(msg))
+                        return resendMac(id, msg)
+                    throw Exception(msg)
+                }
+                macLost(st, s) -> return resendMac(id, "calcolo interrotto sul Mac")
+                else -> {
+                    val q = s.optInt("queue_pos")
+                    val el = if (s.has("elapsed_s")) s.optInt("elapsed_s") else null
+                    // avanzamento dal Mac, se lo manda: «progress» 0..1 oppure «pct» 0..100
+                    val pct = when {
+                        s.has("progress") -> s.optDouble("progress").toFloat().let { if (it > 1f) it / 100f else it }
+                        s.has("pct") -> s.optDouble("pct").toFloat() / 100f
+                        else -> null
+                    }?.takeIf { !it.isNaN() }?.coerceIn(0f, 1f)
+                    val eta = if (s.has("eta_s") && !s.isNull("eta_s")) s.optInt("eta_s") else null
+                    val serverStep = s.optString("step")
+                    setMac(id) {
+                        macStage(it, if (q > 0) 1 else 2).copy(queuePos = q, elapsedS = el, stagePct = pct, etaS = eta, serverStep = serverStep)
+                    }
+                    val shown = when {
+                        q > 0 -> "In coda sul Mac, posizione $q"
+                        serverStep.isNotBlank() -> "Mac: $serverStep"
+                        else -> "Calcolo sul Mac…"
+                    }
+                    withContext(Dispatchers.Main) {
+                        pct?.let { progress[id] = it }
+                        // si salva solo quando cambia la fase: alla riapertura si vede il punto giusto
+                        jobs[id]?.let { update(it.copy(step = shown), persist = shown != lastPersisted) }
+                        lastPersisted = shown
+                    }
+                }
+            }
+            // niente di nuovo: si chiede più di rado (fino a 10 s), così il Mac non viene tempestato
+            val sig = s.toString().replace(Regex("\"(elapsed_s|eta_s|heartbeat_age_s)\":[0-9.]+"), "")
+            wait = if (sig == lastSig) minOf(wait * 3 / 2, 10_000L) else 2000L
+            lastSig = sig
+            delay(wait)
         }
     }
 
@@ -2591,7 +2795,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.Main) { step(id, "Scarico il modello…") }
         val r = s.getJSONObject("result")
         val files = r.optJSONArray("files")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
-        c.download("/api/jobs/$rid/files/modello.stl", File(dir, "modello.stl")) { prog(id, it) }
+        c.download("/api/jobs/$rid/files/modello.stl", File(dir, "modello.stl")) { p ->
+            prog(id, p)
+            viewModelScope.launch(Dispatchers.Main) { macRun[id]?.let { macRun[id] = it.copy(stagePct = p) } }
+        }
         if ("modello.3mf" in files) c.download("/api/jobs/$rid/files/modello.3mf", File(dir, "modello.3mf"))
         else File(dir, "modello.3mf").delete()
         MeshIO.readStl(File(dir, "modello.stl")).save(File(dir, "preview.bin"))
@@ -2603,6 +2810,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             warn, if (s.isNull("generate_s")) j.stats?.genSeconds else s.optInt("generate_s"))
         withContext(Dispatchers.Main) {
             jobs[id]?.let { update(it.copy(status = "done", step = "Pronto", error = null, stats = stats)) }
+            macRun.remove(id); macResends.remove(id)
             meshVersion++
         }
     }
@@ -3309,6 +3517,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private val SHOT_TAGS = arrayOf(
             ISO_TAG, android.media.ExifInterface.TAG_EXPOSURE_TIME,
             android.media.ExifInterface.TAG_F_NUMBER, android.media.ExifInterface.TAG_FLASH)
+        /** Tempo che manca arrotondato (a 10 s sotto i 2 minuti, poi al minuto): non balla a ogni aggiornamento. */
+        fun roundEta(s: Int) = if (s < 120) ((s + 9) / 10) * 10 else ((s + 59) / 60) * 60
         fun fmtTime(s: Int) = if (s < 60) "$s s" else "${s / 60} min ${(s % 60).toString().padStart(2, '0')} s"
     }
 }
