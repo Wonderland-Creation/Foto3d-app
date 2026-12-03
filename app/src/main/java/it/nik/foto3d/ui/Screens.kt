@@ -542,6 +542,7 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
         OutlinedButton({ vm.shareIntent(j.id, "stl")?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) { Text("Invia STL") }
         OutlinedButton({ vm.saveToDownloads(j.id) }, Modifier.fillMaxWidth()) { Text("Salva in Download/Foto3D") }
         OutlinedButton({ vm.openViewer(j.id) }, Modifier.fillMaxWidth()) { Text("Apri nel visore (misure, sezione, colori)") }
+        OutlinedButton({ vm.fixFromJob(j.id) }, Modifier.fillMaxWidth()) { Text("Migliora questa mesh (pulizia, triangoli)") }
         if (vm.hasDiagnostics(j.id)) OutlinedButton({ vm.shareDiagnostics(j.id)?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) {
             Text("Condividi diagnosi scontorno (zip)")
         }

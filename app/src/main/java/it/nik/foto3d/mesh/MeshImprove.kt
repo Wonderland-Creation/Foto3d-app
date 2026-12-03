@@ -32,6 +32,10 @@ object MeshImprove {
         val smooth: Int = 0,
         /** spigoli vivi ricostruiti (solo con smooth = 0) */
         val sharpen: Boolean = true,
+        /** pulizia che tiene gli spigoli (filtro bilaterale): 0 = no, 1 = leggera, 2 = forte. Prende il posto di sharpen */
+        val denoise: Int = 0,
+        /** triangoli finali (semplificazione a quadriche: meno dove è piatto, di più dove c'è dettaglio); 0 = tutti */
+        val targetTris: Int = 0,
     )
 
     class Result(val mesh: Mesh, val notes: List<String>, val trianglesIn: Int, val watertight: Boolean)
@@ -51,6 +55,12 @@ object MeshImprove {
         }
         if (!o.remesh) {
             if (o.smooth > 0) Printable.taubin(m, o.smooth * 2, BooleanArray(m.vCount), 0)
+            if (o.denoise > 0) {
+                progress("Pulisco la superficie (spigoli tenuti)…", 0.5f)
+                Denoise.run(m, if (o.denoise >= 2) Denoise.Options.STRONG else Denoise.Options.LIGHT)
+                notes.add("Pulita la superficie tenendo gli spigoli.")
+            }
+            m = decimate(m, o, notes, progress)
             progress("Fatto", 1f)
             return Result(m, notes, input.tCount, false)
         }
@@ -143,7 +153,11 @@ object MeshImprove {
             for (v in 0 until sm.vCount) if (!got[v]) for (a in 0..2) nor[v * 3 + a] = nn2[v * 3 + a]
             notes.add("Chiusi i buchi della mesh originale.")
         }
-        if (o.smooth == 0 && o.sharpen) {
+        if (o.denoise > 0) {
+            progress("Pulisco la superficie (spigoli tenuti)…", 0.88f)
+            Denoise.run(sm, if (o.denoise >= 2) Denoise.Options.STRONG else Denoise.Options.LIGHT)
+            notes.add("Pulita la superficie tenendo gli spigoli (via la «buccia d'arancia»).")
+        } else if (o.smooth == 0 && o.sharpen) {
             progress("Spigoli vivi…", 0.9f)
             val f = Sculpt.sharpen(sm, nor, Sculpt.adjacency(sm), fixed, 0.9f)
             if (f > 0) notes.add("Ricostruiti gli spigoli vivi (${"%,d".format(f)} punti).")
@@ -155,8 +169,18 @@ object MeshImprove {
         val out = FloatArray(sm.pos.size) { sm.pos[it] * h + org[it % 3] }
         notes.add("Superficie rifatta chiusa: ${"%,d".format(sm.tCount)} triangoli (prima ${"%,d".format(input.tCount)}), " +
             "passo della griglia %.2f.".format(h))
+        val fin = decimate(Mesh(out, sm.idx, col), o, notes, progress)
         progress("Fatto", 1f)
-        return Result(Mesh(out, sm.idx, col), notes, input.tCount, true)
+        return Result(fin, notes, input.tCount, true)
+    }
+
+    private fun decimate(m: Mesh, o: Options, notes: MutableList<String>, progress: (String, Float) -> Unit): Mesh {
+        if (o.targetTris <= 0 || m.tCount <= o.targetTris) return m
+        progress("Riduco i triangoli dove non servono…", 0.92f)
+        val r = Decimate.run(m, o.targetTris) { progress("Riduco i triangoli dove non servono…", 0.92f + it * 0.07f) }
+        notes.add("Ridotti i triangoli da ${"%,d".format(r.trianglesIn)} a ${"%,d".format(r.mesh.tCount)}: " +
+            "tolti sulle parti piatte, tenuti dove c'è dettaglio.")
+        return r.mesh
     }
 
     private const val BAND = 3f

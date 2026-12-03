@@ -48,11 +48,21 @@ fun MeshFixScreen(vm: AppViewModel) {
             Hint("Punti per lato della griglia: più dettaglio = più triangoli e più tempo (Massimo usa ~200 MB).")
             Text("Superficie", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                listOf(0 to "Fedele · spigoli vivi", 1 to "Levigata poco", 3 to "Levigata", 6 to "Molto levigata").forEach { (k, l) ->
+                listOf(0 to "Fedele · spigoli vivi", -1 to "Pulita · tiene gli spigoli", -2 to "Pulita forte · tiene gli spigoli",
+                    1 to "Levigata poco", 3 to "Levigata", 6 to "Molto levigata").forEach { (k, l) ->
                     FilterChip(vm.fixSmooth == k, { vm.updateFixSmooth(k) }, label = { Text(l) })
                 }
             }
-            Hint("Fedele per pezzi tecnici e modelli già buoni; levigata per scansioni ruvide e modelli IA «a buccia d'arancia».")
+            Hint("Fedele per pezzi tecnici e modelli già buoni. «Pulita» toglie la buccia d'arancia dei modelli IA e il rumore " +
+                "delle scansioni senza arrotondare spigoli e lineamenti (consigliata per i modelli generati). Levigata smussa tutto allo stesso modo.")
+            Text("Triangoli", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(0 to "Tutti", 500_000 to "500 mila", 200_000 to "200 mila", 80_000 to "80 mila", 20_000 to "20 mila").forEach { (k, l) ->
+                    FilterChip(vm.fixTarget == k, { vm.updateFixTarget(k) }, label = { Text(l) })
+                }
+            }
+            Hint("Come il numero di poligoni di Meshy: i triangoli si tolgono prima dove la superficie è piatta e restano dove c'è " +
+                "dettaglio. File più leggero a parità di aspetto; con «Massimo» + 200 mila hai dettaglio alto e file gestibile.")
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 6.dp)) {
                 Switch(vm.fixRemesh, { vm.updateFixRemesh(it) })
                 Text("Rifai la superficie (chiusa e regolare)", Modifier.padding(start = 10.dp), style = MaterialTheme.typography.bodyMedium)

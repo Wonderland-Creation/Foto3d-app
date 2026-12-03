@@ -3371,6 +3371,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var fixIslands by mutableStateOf(prefs.getBoolean("fixIslands", true))
         private set
     fun updateFixIslands(v: Boolean) { fixIslands = v; prefs.edit().putBoolean("fixIslands", v).apply() }
+    /** Triangoli finali (0 = tutti quelli della griglia). */
+    var fixTarget by mutableStateOf(prefs.getInt("fixTarget", 0))
+        private set
+    fun updateFixTarget(v: Int) { fixTarget = v; prefs.edit().putInt("fixTarget", v).apply() }
+
+    /** Apre il miglioratore già caricato con il modello di un lavoro (con i colori, se ci sono). */
+    fun fixFromJob(id: String) {
+        val j = jobs[id] ?: return
+        val f = listOf("preview.bin", "modello.stl").map { store.file(id, it) }.firstOrNull { it.exists() } ?: run {
+            toast = "Questo lavoro non ha ancora un modello"; return
+        }
+        fixSrc = Uri.fromFile(f); fixOut = null; fixNotes = emptyList(); fixStep = ""
+        fixName = "${safeName(j)}.${if (f.extension == "bin") "stl" else f.extension}"
+        screen = Screen.MeshFix
+    }
     var fixBusy by mutableStateOf<Float?>(null)
     var fixStep by mutableStateOf("")
     var fixNotes by mutableStateOf<List<String>>(emptyList())
@@ -3389,6 +3404,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Legge il file scelto (STL, OBJ, PLY, GLB/glTF in zip, 3MF). */
     private fun fixRead(uri: Uri, name: String): Mesh {
+        // modello di un lavoro: la mesh interna, con i colori
+        if (uri.scheme == "file" && uri.path?.endsWith(".bin") == true) return Mesh.load(File(uri.path!!))
         val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw java.io.IOException("Non riesco ad aprire il file")
         val low = name.lowercase()
         return when {
@@ -3411,8 +3428,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val uri = fixSrc ?: return
         if (fixBusy != null) return
         val name = fixName
+        // fixSmooth: 0 = fedele, 1..6 = Taubin, -1/-2 = pulita tenendo gli spigoli (leggera/forte)
         val opts = MeshImprove.Options(
-            res = fixRes, minIslandPct = if (fixIslands) 1f else 0f, remesh = fixRemesh, smooth = fixSmooth, sharpen = true)
+            res = fixRes, minIslandPct = if (fixIslands) 1f else 0f, remesh = fixRemesh, smooth = maxOf(fixSmooth, 0), sharpen = true,
+            denoise = if (fixSmooth < 0) -fixSmooth else 0, targetTris = fixTarget)
         fixBusy = 0f; fixStep = "Leggo il file…"; fixNotes = emptyList(); fixOut = null
         viewModelScope.launch(Dispatchers.Default) {
             try {
