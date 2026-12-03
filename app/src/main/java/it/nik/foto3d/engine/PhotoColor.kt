@@ -355,6 +355,101 @@ class PhotoColor(
         return ShadeSample(lum, vis, chroma)
     }
 
+    // ------------------------------------------------------------------ texture dalle foto (pixel per pixel)
+    /**
+     * Profondità visibile da una foto (griglia 256×256 sull'immagine preparata): per ogni cella, il punto della
+     * mesh più vicino alla fotocamera. Serve a capire se un punto qualsiasi è visto o coperto.
+     */
+    private fun frontOf(ph: Photo, f: Fit, world: FloatArray): FloatArray {
+        val g = 256; val size = ph.prep.size
+        val front = FloatArray(g * g) { -Float.MAX_VALUE }
+        for (v in 0 until world.size / 3) {
+            val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])
+            val gu = (u / size * g).toInt(); val gv = (vv / size * g).toInt()
+            if (gu in 0 until g && gv in 0 until g) { val c = gv * g + gu; front[c] = max(front[c], f.depth(world[v * 3], world[v * 3 + 1])) }
+        }
+        return front
+    }
+
+    /** Come [weights], ma per un punto qualsiasi con la profondità visibile già calcolata dalla mesh intera. */
+    private fun weightAt(ph: Photo, f: Fit, front: FloatArray, x: Float, y: Float, z: Float, out: FloatArray, o: Int): Float {
+        val g = 256; val size = ph.prep.size
+        val u = f.u(x, y); val vv = f.v(z)
+        val gu = (u / size * g).toInt(); val gv = (vv / size * g).toInt()
+        if (gu !in 0 until g || gv !in 0 until g) return 0f
+        var fr = front[gv * g + gu]
+        if (fr == -Float.MAX_VALUE) {
+            // cella senza vertici (mesh rada rispetto alla griglia): si guarda attorno
+            for (b in -1..1) for (a in -1..1) {
+                val x2 = gu + a; val y2 = gv + b
+                if (x2 in 0 until g && y2 in 0 until g) fr = max(fr, front[y2 * g + x2])
+            }
+            if (fr == -Float.MAX_VALUE) return 0f
+        }
+        val a = ph.prep.mask[vv.toInt().coerceIn(0, size - 1) * size + u.toInt().coerceIn(0, size - 1)]
+        sample(ph, ph.prep.toPhotoX(u) * ph.scale, ph.prep.toPhotoY(vv) * ph.scale, out, o)
+        val d = fr - f.depth(x, y)
+        val t = (1f - d / tolerance).coerceIn(0f, 1f)
+        return t * t * (3 - 2 * t) * ((a - 0.5f) * 2f).coerceIn(0f, 1f) * (if (ph.isMain) 1f else 0.8f)
+    }
+
+    /**
+     * Colori dalle foto per punti qualsiasi della superficie (i pixel di una texture), con la stessa logica di [apply]
+     * ma senza passare dai vertici: ogni pixel della texture prende il SUO pixel della foto, a piena risoluzione.
+     * meshWorld/meshBase = vertici e colori della mesh intera (coordinate modello): danno allineamento, visibilità
+     * ed esposizione. Ritorna una funzione (punti, colori di base) → colori; null se nessuna foto si allinea.
+     */
+    fun texelSampler(meshWorld: FloatArray, meshBase: FloatArray): ((FloatArray, FloatArray) -> FloatArray)? {
+        class P(val ph: Photo, val f: Fit, val front: FloatArray, val gain: FloatArray, val q: Float,
+                val back: Fit?, val backFront: FloatArray?)
+        val nv = meshWorld.size / 3
+        val list = ArrayList<P>()
+        for (ph in views.sortedByDescending { it.isMain }) {
+            if (delight && ph.light == null) buildLight(ph)
+            val fit = fits[ph] ?: fit(ph, meshWorld, meshBase)?.also { fits[ph] = it } ?: continue
+            val col = FloatArray(nv * 3)
+            val wt = weights(ph, fit, meshWorld, col)
+            val gain = if (!estimatedBase) FloatArray(3) { 1f } else FloatArray(3) { c ->
+                var a = 0.0; var b = 0.0
+                for (v in 0 until nv) if (wt[v] > 0.5f) { a += meshBase[v * 3 + c]; b += col[v * 3 + c] }
+                if (b > 1e-6) (a / b).toFloat().coerceIn(0.75f, 1.35f) else 1f
+            }
+            val t = ((fit.iou - 0.62f) / 0.23f).coerceIn(0f, 1f)
+            val q = if (ph.isMain) 1f else t * t * (3 - 2 * t)
+            val back = if (fillBack && ph.isMain) Fit(-fit.dx, -fit.dy, fit.hx, fit.hy, fit.au, fit.bu, fit.av, fit.bv) else null
+            list.add(P(ph, fit, frontOf(ph, fit, meshWorld), gain, q, back, back?.let { frontOf(ph, it, meshWorld) }))
+        }
+        if (list.isEmpty()) return null
+        return { pts, base ->
+            val n = pts.size / 3
+            val out = FloatArray(n * 3)
+            val c = FloatArray(3)
+            for (v in 0 until n) {
+                val x = pts[v * 3]; val y = pts[v * 3 + 1]; val z = pts[v * 3 + 2]
+                var sr = 0f; var sg = 0f; var sb = 0f; var ws = 0f; var wMain = -1f
+                for (e in list) {
+                    var w = weightAt(e.ph, e.f, e.front, x, y, z, c, 0)
+                    if (e.ph.isMain) wMain = w
+                    else w *= e.q * (if (wMain >= 0f) 1f - 0.85f * min(1f, wMain) else 1f)
+                    if (w > 0f) {
+                        sr += w * (c[0] * e.gain[0]).coerceIn(0f, 1f); sg += w * (c[1] * e.gain[1]).coerceIn(0f, 1f)
+                        sb += w * (c[2] * e.gain[2]).coerceIn(0f, 1f); ws += w
+                    }
+                    if (e.back != null && e.backFront != null) {
+                        val wb = weightAt(e.ph, e.back, e.backFront, x, y, z, c, 0) * 0.35f * (1f - min(1f, max(wMain, 0f)))
+                        if (wb > 0f) { sr += wb * c[0]; sg += wb * c[1]; sb += wb * c[2]; ws += wb }
+                    }
+                }
+                val k = min(1f, ws)
+                val b0 = base[v * 3]; val b1 = base[v * 3 + 1]; val b2 = base[v * 3 + 2]
+                if (ws > 0f) {
+                    out[v * 3] = b0 * (1 - k) + sr / ws * k; out[v * 3 + 1] = b1 * (1 - k) + sg / ws * k; out[v * 3 + 2] = b2 * (1 - k) + sb / ws * k
+                } else { out[v * 3] = b0; out[v * 3 + 1] = b1; out[v * 3 + 2] = b2 }
+            }
+            out
+        }
+    }
+
     /** Peso di visibilità per vertice (0..1) e colore della foto in col. */
     private fun weights(ph: Photo, f: Fit, world: FloatArray, col: FloatArray): FloatArray {
         val n = world.size / 3
