@@ -1,7 +1,12 @@
 package it.nik.foto3d.ui
 
 import android.annotation.SuppressLint
+import android.content.ContentValues
+import android.content.Context
 import android.net.Uri
+import android.provider.MediaStore
+import android.util.Base64
+import android.webkit.JavascriptInterface
 import android.webkit.ValueCallback
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
@@ -18,7 +23,9 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
 import it.nik.foto3d.AppViewModel
+import java.io.File
 import java.io.FileInputStream
+import java.io.FileOutputStream
 import java.net.URLEncoder
 
 private const val HOST = "https://appassets.androidplatform.net"
@@ -73,9 +80,84 @@ fun ViewerScreen(vm: AppViewModel) {
                         return true
                     }
                 }
+                addJavascriptInterface(ViewerBridge(c.applicationContext), "Foto3D")
                 loadUrl(url)
             }
         },
         update = { w -> if (w.url != url) w.loadUrl(url) },
     )
+}
+
+/**
+ * Ponte del visore: riceve a pezzi il «Video 360°» (salvato in Film/Foto3D) e il modello scolpito (Download/Foto3D/Scolpite).
+ * Gira sul thread del ponte JavaScript (non quello dell'interfaccia), quindi può scrivere su disco.
+ */
+private class ViewerBridge(private val ctx: Context) {
+    private var tmp: File? = null
+    private var out: FileOutputStream? = null
+
+    @JavascriptInterface
+    fun videoInizio() {
+        out?.close(); tmp?.delete()
+        tmp = File.createTempFile("video360", ".bin", ctx.cacheDir).also { out = FileOutputStream(it) }
+    }
+
+    @JavascriptInterface
+    fun videoPezzo(b64: String) { out?.write(Base64.decode(b64, Base64.DEFAULT)) }
+
+    /** Ritorna il messaggio da mostrare nella pagina. */
+    @JavascriptInterface
+    fun videoFine(nome: String, mime: String): String {
+        out?.close(); out = null
+        val f = tmp ?: return "Salvataggio non riuscito."
+        tmp = null
+        val safe = nome.replace(Regex("[\\\\/:*?\"<>|]+"), "-").ifBlank { "modello 360.mp4" }
+        return try {
+            val cv = ContentValues().apply {
+                put(MediaStore.Video.Media.DISPLAY_NAME, safe)
+                put(MediaStore.Video.Media.MIME_TYPE, mime.ifBlank { "video/mp4" })
+                put(MediaStore.Video.Media.RELATIVE_PATH, "Movies/Foto3D")
+            }
+            val uri = ctx.contentResolver.insert(MediaStore.Video.Media.EXTERNAL_CONTENT_URI, cv)
+                ?: return "Salvataggio non riuscito."
+            ctx.contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } }
+            "Video salvato in Film/Foto3D: $safe"
+        } catch (e: Throwable) {
+            "Salvataggio non riuscito: ${e.message ?: e.javaClass.simpleName}"
+        } finally { f.delete() }
+    }
+
+    // ---- modello scolpito (STL, PLY): stessa consegna a pezzi, va in Download/Foto3D/Scolpite
+    private var fTmp: File? = null
+    private var fOut: FileOutputStream? = null
+
+    @JavascriptInterface
+    fun fileInizio() {
+        fOut?.close(); fTmp?.delete()
+        fTmp = File.createTempFile("scolpito", ".bin", ctx.cacheDir).also { fOut = FileOutputStream(it) }
+    }
+
+    @JavascriptInterface
+    fun filePezzo(b64: String) { fOut?.write(Base64.decode(b64, Base64.DEFAULT)) }
+
+    @JavascriptInterface
+    fun fileFine(nome: String, mime: String): String {
+        fOut?.close(); fOut = null
+        val f = fTmp ?: return "Salvataggio non riuscito."
+        fTmp = null
+        val safe = nome.replace(Regex("[\\\\/:*?\"<>|]+"), "-").ifBlank { "modello scolpito.stl" }
+        return try {
+            val cv = ContentValues().apply {
+                put(MediaStore.Downloads.DISPLAY_NAME, safe)
+                put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/Foto3D/Scolpite")
+            }
+            val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
+                ?: return "Salvataggio non riuscito."
+            ctx.contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } }
+            "Salvato in Download/Foto3D/Scolpite: $safe"
+        } catch (e: Throwable) {
+            "Salvataggio non riuscito: ${e.message ?: e.javaClass.simpleName}"
+        } finally { f.delete() }
+    }
 }

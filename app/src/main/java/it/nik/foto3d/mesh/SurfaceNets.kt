@@ -94,6 +94,7 @@ class IntList(cap: Int) {
     private var a = IntArray(maxOf(cap, 16))
     var size = 0; private set
     fun add(v: Int) { if (size == a.size) a = a.copyOf(a.size * 2); a[size++] = v }
+    fun clear() { size = 0 }
     operator fun get(i: Int) = a[i]
     operator fun set(i: Int, v: Int) { a[i] = v }
     fun toArray(): IntArray = a.copyOf(size)

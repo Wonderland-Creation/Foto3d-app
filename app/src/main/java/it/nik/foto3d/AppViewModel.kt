@@ -2536,6 +2536,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         res.mesh.save(File(dir, "preview.bin"))
         MeshIO.writeStl(res.mesh, File(dir, "modello.stl"))
         MeshIO.write3mf(res.mesh, File(dir, "modello.3mf"), j.name)
+        // per la texture dalle foto (GLB): da mm di stampa a coordinate modello, dove le foto sono allineate
+        if (pc != null) runCatching { saveTexTransform(dir, res.toPrint, n, sgMode, res.mesh) }
         val warn = ArrayList(res.warnings)
         warn.addAll(0, notesExtra)
         if (!j.segmented) warn.add(0, "Scontorno non riuscito: usata la foto intera, il risultato può contenere lo sfondo.")
@@ -3313,6 +3315,61 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var exportBusy by mutableStateOf(false)
 
     /**
+     * Salva la trasformazione mm di stampa → coordinate modello (affine: orientamento, scala, appoggio), ricavata da
+     * toPrint su quattro punti e invertita. Senza questo file l'esportazione GLB usa i colori dei vertici come prima.
+     */
+    private fun saveTexTransform(dir: File, toPrint: (FloatArray) -> FloatArray, n: Int, sgMode: Boolean, mesh: Mesh) {
+        val o = toPrint(floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f))
+        // colonne della matrice avanti
+        val m = DoubleArray(9)
+        for (c in 0..2) for (r in 0..2) m[r * 3 + c] = (o[(c + 1) * 3 + r] - o[r]).toDouble()
+        val det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
+        require(kotlin.math.abs(det) > 1e-12) { "trasformazione degenere" }
+        val inv = doubleArrayOf(
+            (m[4] * m[8] - m[5] * m[7]) / det, (m[2] * m[7] - m[1] * m[8]) / det, (m[1] * m[5] - m[2] * m[4]) / det,
+            (m[5] * m[6] - m[3] * m[8]) / det, (m[0] * m[8] - m[2] * m[6]) / det, (m[2] * m[3] - m[0] * m[5]) / det,
+            (m[3] * m[7] - m[4] * m[6]) / det, (m[1] * m[6] - m[0] * m[7]) / det, (m[0] * m[4] - m[1] * m[3]) / det)
+        val js = JSONObject().put("n", n).put("sg", sgMode).put("impronta", meshPrint(mesh))
+            .put("inv", JSONArray(inv.toList())).put("o", JSONArray(listOf(o[0].toDouble(), o[1].toDouble(), o[2].toDouble())))
+        File(dir, "texfoto.json").writeText(js.toString())
+    }
+
+    /** Impronta del modello (vertici e ingombro): cambia se il modello viene corretto dopo la generazione. */
+    private fun meshPrint(m: Mesh): String {
+        val (mn, mx) = m.bounds()
+        return "${m.vCount}:" + (mn + mx).joinToString(",") { "%.3f".format(java.util.Locale.ROOT, it) }
+    }
+
+    /**
+     * Per la texture del GLB: funzione (punti in mm, colori di base) → colori presi pixel per pixel dalle foto vere.
+     * null se il lavoro non ha le foto o la trasformazione (lavori vecchi), o se nessuna foto si allinea.
+     */
+    private fun photoTexelColor(id: String, full: Mesh, show: (String) -> Unit): ((FloatArray, FloatArray) -> FloatArray)? {
+        val dir = store.dir(id)
+        val tf = File(dir, "texfoto.json").takeIf { it.exists() } ?: return null
+        val col = full.col ?: return null
+        val js = JSONObject(tf.readText())
+        // «Correggi» (quota, base, orientamento) riscrive il modello: la trasformazione salvata non vale più
+        if (js.optString("impronta") != meshPrint(full)) return null
+        val inv = FloatArray(9) { js.getJSONArray("inv").getDouble(it).toFloat() }
+        val o = FloatArray(3) { js.getJSONArray("o").getDouble(it).toFloat() }
+        val toWorld: (FloatArray) -> FloatArray = { mm ->
+            val w = FloatArray(mm.size)
+            for (v in 0 until mm.size / 3) {
+                val x = mm[v * 3] - o[0]; val y = mm[v * 3 + 1] - o[1]; val z = mm[v * 3 + 2] - o[2]
+                for (r in 0..2) w[v * 3 + r] = inv[r * 3] * x + inv[r * 3 + 1] * y + inv[r * 3 + 2] * z
+            }
+            w
+        }
+        show("Allineo le foto per la texture…")
+        val pc = photoColorizer(dir, js.getInt("n"), js.optBoolean("sg")) ?: return null
+        val world = toWorld(full.pos)
+        pc.prime(world, col)
+        val sampler = pc.texelSampler(world, col) ?: return null
+        return { mm, base -> sampler(toWorld(mm), base) }
+    }
+
+    /**
      * Esporta: «leggero» (facce a scelta, STL+3MF), oppure OBJ / PLY con i colori per Blender, ZBrush, giochi.
      * Poi apre la condivisione. faces = null → mesh completa.
      */
@@ -3327,7 +3384,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (format == "glb") {
                     // texture dal modello pieno: il leggero tiene il dettaglio del colore, e si vede colorato ovunque
                     val size = if (m.tCount <= 60_000) 2048 else 4096
-                    val at = Textured.bake(m, full, size)
+                    // ogni pixel della texture dal suo pixel della foto (piena risoluzione), dove le foto lo vedono
+                    val fromPhoto = if (whiteFinish || !photoColors) null
+                        else runCatching { photoTexelColor(id, full) { s -> viewModelScope.launch(Dispatchers.Main) { toast = s } } }.getOrNull()
+                    val at = Textured.bake(m, full, size, fromPhoto)
                     val png = java.io.ByteArrayOutputStream().also { bo ->
                         Bitmap.createBitmap(at.argb, size, size, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, bo)
                     }.toByteArray()
@@ -3371,6 +3431,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var fixIslands by mutableStateOf(prefs.getBoolean("fixIslands", true))
         private set
     fun updateFixIslands(v: Boolean) { fixIslands = v; prefs.edit().putBoolean("fixIslands", v).apply() }
+    /** Triangoli finali (0 = tutti quelli della griglia). */
+    var fixTarget by mutableStateOf(prefs.getInt("fixTarget", 0))
+        private set
+    fun updateFixTarget(v: Int) { fixTarget = v; prefs.edit().putInt("fixTarget", v).apply() }
+
+    /** Apre il miglioratore già caricato con il modello di un lavoro (con i colori, se ci sono). */
+    fun fixFromJob(id: String) {
+        val j = jobs[id] ?: return
+        val f = listOf("preview.bin", "modello.stl").map { store.file(id, it) }.firstOrNull { it.exists() } ?: run {
+            toast = "Questo lavoro non ha ancora un modello"; return
+        }
+        fixSrc = Uri.fromFile(f); fixOut = null; fixNotes = emptyList(); fixStep = ""
+        fixName = "${safeName(j)}.${if (f.extension == "bin") "stl" else f.extension}"
+        screen = Screen.MeshFix
+    }
     var fixBusy by mutableStateOf<Float?>(null)
     var fixStep by mutableStateOf("")
     var fixNotes by mutableStateOf<List<String>>(emptyList())
@@ -3389,6 +3464,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Legge il file scelto (STL, OBJ, PLY, GLB/glTF in zip, 3MF). */
     private fun fixRead(uri: Uri, name: String): Mesh {
+        // modello di un lavoro: la mesh interna, con i colori
+        if (uri.scheme == "file" && uri.path?.endsWith(".bin") == true) return Mesh.load(File(uri.path!!))
         val bytes = ctx.contentResolver.openInputStream(uri)?.use { it.readBytes() } ?: throw java.io.IOException("Non riesco ad aprire il file")
         val low = name.lowercase()
         return when {
@@ -3411,8 +3488,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val uri = fixSrc ?: return
         if (fixBusy != null) return
         val name = fixName
+        // fixSmooth: 0 = fedele, 1..6 = Taubin, -1/-2 = pulita tenendo gli spigoli (leggera/forte)
         val opts = MeshImprove.Options(
-            res = fixRes, minIslandPct = if (fixIslands) 1f else 0f, remesh = fixRemesh, smooth = fixSmooth, sharpen = true)
+            res = fixRes, minIslandPct = if (fixIslands) 1f else 0f, remesh = fixRemesh, smooth = maxOf(fixSmooth, 0), sharpen = true,
+            denoise = if (fixSmooth < 0) -fixSmooth else 0, targetTris = fixTarget)
         fixBusy = 0f; fixStep = "Leggo il file…"; fixNotes = emptyList(); fixOut = null
         viewModelScope.launch(Dispatchers.Default) {
             try {

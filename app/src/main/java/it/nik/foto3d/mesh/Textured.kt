@@ -64,7 +64,10 @@ object Textured {
      * Atlante per «light» coi colori di «full» (o di light stesso, se full non ha colori). size = lato dell'immagine.
      * Coppie di triangoli in quadratini: il primo nella metà in basso a sinistra, il secondo in alto a destra.
      */
-    fun bake(light: Mesh, full: Mesh?, size: Int = 2048): Atlas {
+    fun bake(light: Mesh, full: Mesh?, size: Int = 2048,
+             /** colori per punti qualsiasi (punti in mm, colori di base) → colori: per prendere ogni pixel dalla foto vera */
+             texelColor: ((FloatArray, FloatArray) -> FloatArray)? = null,
+             progress: (Float) -> Unit = {}): Atlas {
         val t = light.tCount
         val cells = (t + 1) / 2
         val per = ceil(sqrt(cells.toDouble())).toInt().coerceAtLeast(1)
@@ -75,7 +78,21 @@ object Textured {
         val filled = BooleanArray(size * size)
         val look = full?.takeIf { it.col != null }?.let { Lookup(it) }
         val col = FloatArray(3)
+        // con texelColor i pixel si raccolgono a blocchi (punto + colore di base) e si colorano insieme
+        val CH = 1 shl 17
+        val bq = if (texelColor != null) IntArray(CH) else null
+        val bp = if (texelColor != null) FloatArray(CH * 3) else null
+        val bc = if (texelColor != null) FloatArray(CH * 3) else null
+        var bn = 0
+        fun flush() {
+            if (bn == 0 || texelColor == null || bq == null || bp == null || bc == null) return
+            val got = runCatching { texelColor(bp.copyOf(bn * 3), bc.copyOf(bn * 3)) }.getOrNull()
+            val src = if (got != null && got.size == bn * 3) got else bc
+            for (i in 0 until bn) img[bq[i]] = (0xFF shl 24) or (ch8(src[i * 3]) shl 16) or (ch8(src[i * 3 + 1]) shl 8) or ch8(src[i * 3 + 2])
+            bn = 0
+        }
         for (tri in 0 until t) {
+            if (tri % 8192 == 0) progress(tri.toFloat() / t)
             val c = tri / 2; val second = tri % 2 == 1
             val ox = (c % per) * cpx; val oy = (c / per) * cpx
             val a = pad; val b = cpx - pad
@@ -108,10 +125,16 @@ object Textured {
                     if (lc != null) for (ch in 0..2) col[ch] = w0 * lc[i0 * 3 + ch] + w1 * lc[i1 * 3 + ch] + w2 * lc[i2 * 3 + ch]
                     else { col[0] = 0.78f; col[1] = 0.78f; col[2] = 0.78f }
                 }
-                img[q] = (0xFF shl 24) or (ch8(col[0]) shl 16) or (ch8(col[1]) shl 8) or ch8(col[2])
+                if (bq != null && bp != null && bc != null) {
+                    bq[bn] = q; bp[bn * 3] = X; bp[bn * 3 + 1] = Y; bp[bn * 3 + 2] = Z
+                    bc[bn * 3] = col[0]; bc[bn * 3 + 1] = col[1]; bc[bn * 3 + 2] = col[2]
+                    if (++bn == CH) flush()
+                } else img[q] = (0xFF shl 24) or (ch8(col[0]) shl 16) or (ch8(col[1]) shl 8) or ch8(col[2])
                 filled[q] = true
             }
         }
+        flush()
+        progress(1f)
         return Atlas(size, uv, img)
     }
 
