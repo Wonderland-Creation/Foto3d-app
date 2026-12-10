@@ -355,6 +355,49 @@ class PhotoColor(
         return ShadeSample(lum, vis, chroma)
     }
 
+    /**
+     * Dove cade ogni punto nella foto principale, per i capelli a parte: x, y nell'immagine [image] (la foto
+     * principale ridotta a lato ≤ [maxSide]), visibilità 0..1 e «quanto sta dietro» 0..1 (0 = il punto più
+     * vicino alla fotocamera nella sua cella, 1 = il più lontano). null se la foto non è allineata.
+     */
+    class MainPixels(val image: Bitmap, val x: FloatArray, val y: FloatArray, val vis: FloatArray, val back: FloatArray)
+
+    fun mainPixels(world: FloatArray, maxSide: Int = 1024): MainPixels? {
+        val ph = views.firstOrNull { it.isMain } ?: return null
+        val f = fits[ph] ?: return null
+        if (f.iou < 0.7f) return null
+        val n = world.size / 3
+        val size = ph.prep.size
+        val g = 128
+        val cell = IntArray(n)
+        val dep = FloatArray(n)
+        val front = FloatArray(g * g) { -Float.MAX_VALUE }; val rear = FloatArray(g * g) { Float.MAX_VALUE }
+        for (v in 0 until n) {
+            val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])
+            val gu = (u / size * g).toInt(); val gv = (vv / size * g).toInt()
+            cell[v] = if (gu in 0 until g && gv in 0 until g) gv * g + gu else -1
+            dep[v] = f.depth(world[v * 3], world[v * 3 + 1])
+            if (cell[v] >= 0) { front[cell[v]] = max(front[cell[v]], dep[v]); rear[cell[v]] = min(rear[cell[v]], dep[v]) }
+        }
+        val k = min(1f, maxSide.toFloat() / max(ph.w, ph.h))
+        val iw = max(1, (ph.w * k).toInt()); val ih = max(1, (ph.h * k).toInt())
+        val full = Bitmap.createBitmap(ph.px, ph.w, ph.h, Bitmap.Config.ARGB_8888)
+        val image = if (k < 1f) Bitmap.createScaledBitmap(full, iw, ih, true).also { full.recycle() } else full
+        val x = FloatArray(n); val y = FloatArray(n); val vis = FloatArray(n); val back = FloatArray(n)
+        for (v in 0 until n) {
+            val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])
+            x[v] = ph.prep.toPhotoX(u) * ph.scale * k; y[v] = ph.prep.toPhotoY(vv) * ph.scale * k
+            val c = cell[v]
+            if (c < 0) { x[v] = -1f; y[v] = -1f; continue }
+            val span = front[c] - rear[c]
+            back[v] = if (span > 1e-6f) (front[c] - dep[v]) / span else 0f
+            val d = front[c] - dep[v]
+            val t = (1f - d / tolerance).coerceIn(0f, 1f)
+            vis[v] = t * t * (3 - 2 * t)
+        }
+        return MainPixels(image, x, y, vis, back)
+    }
+
     // ------------------------------------------------------------------ texture dalle foto (pixel per pixel)
     /**
      * Profondità visibile da una foto (griglia 256×256 sull'immagine preparata): per ogni cella, il punto della

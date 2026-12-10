@@ -95,6 +95,7 @@ import it.nik.foto3d.data.Job
 import it.nik.foto3d.data.Params
 import it.nik.foto3d.engine.Fidelity
 import it.nik.foto3d.engine.OfflineSegmenter
+import it.nik.foto3d.engine.HairSegmenter
 import it.nik.foto3d.mesh.Mesh
 import it.nik.foto3d.mesh.Up
 import it.nik.foto3d.view.MeshView
@@ -1201,6 +1202,9 @@ private fun SettingsScreen(vm: AppViewModel) {
                 "Scontorno offline (ISNet) installato ✓: se ML Kit non c'è o non trova il soggetto, lo fa lui, senza rete."
                 else "Scontorno offline non installato: «Riscarica / aggiorna gli aiuti» scarica solo lui (~180 MB). " +
                     "Serve se Google Play services manca o non c'è rete al primo uso.")
+            if (vm.aiutiReady) Hint(if (HairSegmenter.available(LocalContext.current))
+                "Capelli a parte ✓: nei modelli di persone il 3MF ha i capelli dipinti per il filamento 2."
+                else "Capelli a parte non installati: arrivano con «Riscarica / aggiorna gli aiuti» (meno di 1 MB).")
             GuideOpt(vm.guideDepth, { vm.updateGuideDepth(it) }, "Davanti dalla profondità della foto")
             GuideOpt(vm.guideFace, { vm.updateGuideFace(it) }, "Viso fine (478 punti)")
             GuideOpt(vm.guideHands, { vm.updateGuideHands(it) }, "Mani fini e dita separate")
