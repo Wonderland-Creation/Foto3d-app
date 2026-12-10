@@ -30,6 +30,16 @@ Copyright © 2026 Wonderland-Creation. Tutti i diritti riservati (vedi `LICENSE`
   3MF non hanno mai colori). Si cambia quando vuoi, senza rigenerare.
 - **Correggi senza rigenerare**: quota, base, orientamento in pochi secondi. **Rielabora** rifà un lavoro con
   l'altro motore.
+- **Fedeltà alle foto (0–100)**, sotto le misure del modello. Misura quanto il modello rispetta le foto vere:
+  - la sagoma della foto principale pesa il 50%;
+  - le sagome delle altre foto allineate pesano il 30%;
+  - l'accordo con la profondità stimata dalla foto pesa il 20%.
+
+  In «Rielabora», fra le versioni dello stesso soggetto, la più fedele ha la stella **★ più fedele**, ma solo se
+  supera le altre di almeno 2 punti. Il dettaglio è nel rapporto di prova, alla voce `fedelta`.
+  Vale per TripoSR e TripoSG sul telefono.
+- **Durante il calcolo** si vede la memoria dal vivo: quanta ne usa l'app e quanta ne resta ad Android.
+  In rosso quando ne resta poca.
 
 ## Foto buone per il 3D
 - **Persone e teste**: fotocamera posteriore, **zoom 2×, almeno 1 m**. Il selfie (grandangolo da vicino)
@@ -125,6 +135,17 @@ Dalla schermata iniziale: **Scanner 3D · gira attorno all'oggetto**.
    (fino a 48) Depth Anything stima una profondità fine, che si tara in metri sul volume di ARCore e si accetta
    solo entro 2 voxel dalla superficie nota; le foto si fondono in un volume a **voxel metà** (1 mm nel cubo da
    25 cm). La forma resta quella misurata, il dettaglio arriva dalle foto. Nel risultato: da quante foto.
+
+6. **Dettaglio dal confronto fra le foto** (automatico, non serve scaricare niente): è la fotogrammetria vera.
+   Ogni punto della superficie si sposta avanti o indietro lungo la sua normale, al massimo di 1,5 voxel, finché un
+   quadratino 5×5 attorno a lui combacia nella foto che lo vede meglio e in altre 4 foto prese da angolazioni
+   diverse (correlazione normalizzata, quindi indifferente all'esposizione). Prima di tutto ogni foto si riallinea
+   al modello, spostandola al massimo di 4 pixel, così gli errori di posa di ARCore non diventano finto rilievo.
+   Dove la trama manca (superfici lisce e uniformi) la superficie non si tocca. Se alla fine le foto non combaciano
+   meglio di prima, la mesh torna com'era. I numeri sono in `scan.json` alla voce `mvs`.
+   Prova sintetica (sfera con rilievo di ±2,4 mm, 32 foto): il test richiede che l'errore scenda almeno del 30%;
+   nel prototipo è sceso da 0,88 a 0,35 mm. Con errori di posa simulati di 2 mm e 0,3° per foto il test richiede
+   che la superficie non peggiori; nel prototipo l'errore è sceso a 0,53 mm.
 
 Ogni scansione resta in `files/scans/<data>/`: le foto chiave (`frames/`), `poses.json` e le pose in formato COLMAP
 (`colmap/sparse/0/`), in scala vera, pronte per una fotogrammetria densa (COLMAP / OpenMVS / Meshroom).

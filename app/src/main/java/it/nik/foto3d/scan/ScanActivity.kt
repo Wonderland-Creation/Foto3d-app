@@ -206,7 +206,13 @@ class ScanActivity : ComponentActivity() {
                     ui.phase = "done"; ui.work = 1f
                     ui.result = if (res.ply != null) {
                         val s = res.sizeMm!!
-                        "Modello pronto: %.0f × %.0f × %.0f mm · %,d triangoli · %d foto chiave".format(s[0], s[1], s[2], res.triangles, res.frames) + refNote
+                        val mv = res.mvs
+                        val mvsNote = when {
+                            mv == null -> ""
+                            mv.applied -> " · dettaglio dal confronto fra le foto sul %d%% della superficie".format((mv.accepted * 100).toInt())
+                            else -> " · confronto fra le foto: nessun miglioramento (superficie liscia o foto poco nitide)"
+                        }
+                        "Modello pronto: %.0f × %.0f × %.0f mm · %,d triangoli · %d foto chiave".format(s[0], s[1], s[2], res.triangles, res.frames) + refNote + mvsNote
                     } else "Nessuna superficie (profondità non disponibile): salvate ${res.frames} foto con le pose per la fotogrammetria."
                     ui.msg = if (saved.isNotEmpty()) "Salvato in Download/Foto3D/Scansioni/${outDir.name}: ${saved.joinToString()}"
                         else "Salvataggio in Download non riuscito: usa «Invia» per tenere i file"

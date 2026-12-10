@@ -21,7 +21,9 @@ import kotlin.math.sqrt
  * in formato COLMAP (sparse/0/cameras.txt, images.txt, points3D.txt vuoto) + poses.json.
  */
 object ScanExport {
-    class Result(val ply: File?, val stl: File?, val triangles: Int, val sizeMm: FloatArray?, val frames: Int)
+    class Result(val ply: File?, val stl: File?, val triangles: Int, val sizeMm: FloatArray?, val frames: Int,
+                 /** Rifinitura multivista (coerenza fra le foto), null se non fatta. */
+                 val mvs: MvsRefine.Out? = null)
 
     fun run(fusion: Fusion?, kfs: List<Keyframe>, out: File, progress: (String, Float) -> Unit): Result {
         out.mkdirs()
@@ -39,6 +41,8 @@ object ScanExport {
         progress("Tolgo i pezzetti staccati…", 0.45f)
         val m = keepMain(g)
         if (m.tCount == 0) return Result(null, null, 0, null, kfs.size)
+        // dettaglio misurato confrontando le foto fra loro (pose di ARCore già note), prima dei colori
+        val mvs = multiView(m, kfs, out, vs) { progress("Dettaglio dal confronto fra le foto…", 0.47f + 0.08f * it) }
         progress("Colori dalle foto…", 0.55f)
         m.col = colors(m, kfs, out) { progress("Colori dalle foto…", 0.55f + 0.35f * it) }
         // metri, Y in alto (ARCore) → millimetri, Z in alto; centrato in XY, base a 0
@@ -62,8 +66,47 @@ object ScanExport {
         runCatching { MeshIO.write3mf(res, File(out, "scan.3mf"), "Scansione Foto3D") }
         File(out, "scan.json").writeText(JSONObject().put("voxel_mm", vs * 1000).put("box_mm", fusion.size * 1000)
             .put("frames_fused", fusion.frames).put("keyframes", kfs.size).put("triangles", res.tCount)
-            .put("size_mm", JSONArray(res.extents().map { it.toDouble() })).toString())
-        return Result(ply, stl, res.tCount, res.extents(), kfs.size)
+            .put("size_mm", JSONArray(res.extents().map { it.toDouble() }))
+            .put("mvs", if (mvs == null) JSONObject.NULL else JSONObject().put("applicata", mvs.applied)
+                .put("vertici_misurati", mvs.accepted.toDouble()).put("spostamento_medio_mm", mvs.meanShiftMm.toDouble())
+                .put("correzione_pose_px", mvs.viewShiftPx.toDouble())
+                .put("coerenza_prima", mvs.scoreBefore.toDouble()).put("coerenza_dopo", mvs.scoreAfter.toDouble()))
+            .toString())
+        return Result(ply, stl, res.tCount, res.extents(), kfs.size, mvs)
+    }
+
+    /**
+     * Rifinitura multivista ([MvsRefine]) con le foto chiave in grigio a piena risoluzione: fino a 48 foto
+     * distribuite su tutta la scansione. Se qualcosa va storto (memoria compresa) la mesh resta com'era.
+     */
+    private fun multiView(m: Mesh, kfs: List<Keyframe>, out: File, voxel: Float, progress: (Float) -> Unit): MvsRefine.Out? {
+        val avail = kfs.filter { File(out, "frames/${it.file}").exists() }
+        if (avail.size < 3) return null
+        val maxFrames = 48
+        val use = if (avail.size <= maxFrames) avail else List(maxFrames) { avail[(it * avail.size) / maxFrames] }
+        val backup = m.pos.copyOf()
+        return try {
+            val views = use.mapNotNull { k ->
+                val bmp = runCatching { BitmapFactory.decodeFile(File(out, "frames/${k.file}").path) }.getOrNull() ?: return@mapNotNull null
+                try {
+                    val w = bmp.width; val h = bmp.height
+                    val px = IntArray(w * h); bmp.getPixels(px, 0, w, 0, 0, w, h)
+                    val g = ByteArray(w * h)
+                    for (i in px.indices) {
+                        val c = px[i]
+                        g[i] = ((((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8).toByte()
+                    }
+                    // intrinseci della foto chiave riferiti a k.w × k.h: portati alla foto decodificata
+                    val sx = w.toFloat() / k.w; val sy = h.toFloat() / k.h
+                    MvsRefine.View(g, w, h, k.fx * sx, k.fy * sy, k.cx * sx, k.cy * sy, k.pose)
+                } finally { bmp.recycle() }
+            }
+            if (views.size < 3) null else MvsRefine.run(m, views, voxel, progress = progress)
+        } catch (e: Throwable) {
+            System.arraycopy(backup, 0, m.pos, 0, backup.size)
+            if (e is InterruptedException) throw e
+            null
+        }
     }
 
     /** Tiene i pezzi grandi (≥ 8% del più grande): via polvere, riflessi e briciole del piano. */

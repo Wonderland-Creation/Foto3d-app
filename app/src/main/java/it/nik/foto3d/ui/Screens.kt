@@ -93,6 +93,7 @@ import it.nik.foto3d.AppViewModel
 import it.nik.foto3d.Screen
 import it.nik.foto3d.data.Job
 import it.nik.foto3d.data.Params
+import it.nik.foto3d.engine.Fidelity
 import it.nik.foto3d.mesh.Mesh
 import it.nik.foto3d.mesh.Up
 import it.nik.foto3d.view.MeshView
@@ -532,6 +533,7 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
             StatRow("Volume pieno", st.volumeCm3?.let { "%.1f cm³".format(Locale.ITALY, it) } ?: "–")
             StatRow("PLA se pieno al 100%", st.grams?.let { "$it g" } ?: "–")
             st.genSeconds?.let { StatRow("Tempo di generazione", AppViewModel.fmtTime(it)) }
+            st.fidelity?.let { StatRow("Fedeltà alle foto", "$it / 100") }
             st.warnings.forEach { Hint("• $it") }
         }
     }
@@ -628,11 +630,14 @@ private fun RedoCard(vm: AppViewModel, j: Job) {
     Section("Rielabora con un altro motore", Ico.Stack) {
         if (related.size > 1) {
             Text("Versioni dello stesso soggetto:", style = MaterialTheme.typography.bodyMedium)
-            related.forEach { r ->
+            // la più fedele alle foto (sagome di tutte le foto + profondità), se la differenza è reale
+            val best = Fidelity.best(related.map { r -> r.stats?.fidelity })
+            related.forEachIndexed { ri, r ->
                 val cur = r.id == j.id
-                val info = r.stats?.let { st -> " · ${st.faces} facce" + (st.genSeconds?.let { s -> " · ${AppViewModel.fmtTime(s)}" } ?: "") }
+                val info = r.stats?.let { st -> " · ${st.faces} facce" + (st.genSeconds?.let { s -> " · ${AppViewModel.fmtTime(s)}" } ?: "") +
+                    (st.fidelity?.let { f -> " · fedeltà $f" } ?: "") }
                     ?: if (r.isRunning) " · in corso" else if (r.status == "error") " · non riuscito" else ""
-                Text((if (cur) "▶ " else "• ") + r.engineLabel.substringAfter("· ") + info,
+                Text((if (cur) "▶ " else "• ") + r.engineLabel.substringAfter("· ") + info + (if (ri == best) "  ★ più fedele" else ""),
                     Modifier.fillMaxWidth().clickable(enabled = !cur) { vm.screen = Screen.Detail(r.id) }.padding(vertical = 6.dp),
                     fontWeight = if (cur) FontWeight.SemiBold else FontWeight.Normal,
                     color = if (cur) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.primary)
@@ -1291,7 +1296,15 @@ private fun MacRunInfo(vm: AppViewModel, j: it.nik.foto3d.data.Job) {
 @Composable
 private fun RunInfo(vm: AppViewModel, j: it.nik.foto3d.data.Job, p: Float) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
-    LaunchedEffect(j.id) { while (true) { kotlinx.coroutines.delay(1000); now = System.currentTimeMillis() } }
+    // memoria dal vivo (app e libera per Android), come l'indicatore della RAM di Modly: si vede arrivare il limite
+    var mem by remember { mutableStateOf(vm.memNow()) }
+    LaunchedEffect(j.id) {
+        var tick = 0
+        while (true) {
+            kotlinx.coroutines.delay(1000); now = System.currentTimeMillis()
+            if (++tick % 2 == 0) mem = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) { vm.memNow() }
+        }
+    }
     val phases = vm.phases[j.id].orEmpty()
     val elapsed = ((now - vm.runStart(j.id)) / 1000).toInt().coerceAtLeast(0)
     val typical = vm.typicalSeconds(j)
@@ -1306,6 +1319,12 @@ private fun RunInfo(vm: AppViewModel, j: it.nik.foto3d.data.Job, p: Float) {
     }
     Spacer(Modifier.height(8.dp))
     Text(line, style = MaterialTheme.typography.bodyMedium)
+    if (j.isPhone) {
+        val (appMb, freeMb) = mem
+        Text("Memoria: app %,d MB · libera %,d MB".format(Locale.ITALY, appMb, freeMb) + if (freeMb < 800) " · quasi finita" else "",
+            style = MaterialTheme.typography.bodySmall,
+            color = if (freeMb < 800) MaterialTheme.colorScheme.error else MaterialTheme.colorScheme.onSurfaceVariant)
+    }
     if (phases.isNotEmpty()) {
         Spacer(Modifier.height(6.dp))
         phases.forEachIndexed { i, ph ->
