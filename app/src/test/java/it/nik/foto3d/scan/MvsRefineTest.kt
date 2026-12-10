@@ -20,8 +20,8 @@ import kotlin.math.tanh
  * darebbe un volume troppo grossolano) e si misura quanto del rilievo vero torna fuori.
  */
 class MvsRefineTest {
-    private val r0 = 0.08f; private val amp = 0.03f; private val freq = 14f
-    private fun rTrue(x: Float, y: Float, z: Float): Float {
+    internal val r0 = 0.08f; private val amp = 0.03f; private val freq = 14f
+    internal fun rTrue(x: Float, y: Float, z: Float): Float {
         val l = sqrt(x * x + y * y + z * z)
         return r0 * (1 + amp * sin(freq * x / l) * sin(freq * y / l) * sin(freq * z / l))
     }
@@ -43,7 +43,7 @@ class MvsRefineTest {
     private val w = 320; private val h = 240; private val f = 250f
 
     /** Posa camera → mondo (per colonne, OpenGL) che guarda l'origine da [eye]. */
-    private fun lookAt(ex: Float, ey: Float, ez: Float): FloatArray {
+    internal fun lookAt(ex: Float, ey: Float, ez: Float): FloatArray {
         val l = sqrt(ex * ex + ey * ey + ez * ez)
         val fx = -ex / l; val fy = -ey / l; val fz = -ez / l
         var xx = fy * 0f - fz * 1f; var xy = fz * 0f - fx * 0f; var xz = fx * 1f - fy * 0f
@@ -52,8 +52,11 @@ class MvsRefineTest {
         return floatArrayOf(xx, xy, xz, 0f, yx, yy, yz, 0f, -fx, -fy, -fz, 0f, ex, ey, ez, 1f)
     }
 
-    /** Foto in grigi della sfera vera (raggi fino alla superficie, trama + un po' di luce + rumore). */
-    private fun render(pose: FloatArray, noise: Random, flat: Boolean = false): ByteArray {
+    /**
+     * Foto in grigi della sfera vera (raggi fino alla superficie, trama + un po' di luce + rumore). [room] = dietro c'è
+     * una «stanza» con trama (sfera di 1 m vista da dentro) invece del fondo uniforme.
+     */
+    private fun render(pose: FloatArray, noise: Random, flat: Boolean = false, room: Boolean = false): ByteArray {
         val out = ByteArray(w * h)
         val lx = 0.3f; val ly = 0.8f; val lz = 0.5f; val ll = sqrt(lx * lx + ly * ly + lz * lz)
         for (v in 0 until h) for (u in 0 until w) {
@@ -76,7 +79,13 @@ class MvsRefineTest {
                     val nl = sqrt(nx * nx + ny * ny + nz * nz); nx /= nl; ny /= nl; nz /= nl
                     tex(x, y, z) * (0.5f + 0.5f * max(0f, (nx * lx + ny * ly + nz * lz) / ll))
                 }
-            } else if (flat) 0.5f else 0.1f
+            } else if (flat) 0.5f else if (room) {
+                // raggio contro la sfera di 1 m centrata nell'origine (la camera è dentro)
+                val b = pose[12] * dx + pose[13] * dy + pose[14] * dz
+                val c = pose[12] * pose[12] + pose[13] * pose[13] + pose[14] * pose[14] - 1f
+                val tt = -b + sqrt(b * b - c)
+                0.2f + 0.6f * tex(0.12f * (pose[12] + dx * tt), 0.12f * (pose[13] + dy * tt), 0.12f * (pose[14] + dz * tt))
+            } else 0.1f
             val gn = if (flat) g else g + 0.01f * noise.nextGaussian().toFloat()
             out[v * w + u] = (gn * 255f).toInt().coerceIn(0, 255).toByte()
         }
@@ -97,7 +106,7 @@ class MvsRefineTest {
     }
 
     /** Le 32 foto, con le pose vere; [poseErr] mm/gradi di errore di posa aggiunto DOPO aver fatto le foto. */
-    private fun views(poseErrMm: Float = 0f, poseErrDeg: Float = 0f, flat: Boolean = false): List<MvsRefine.View> {
+    internal fun views(poseErrMm: Float = 0f, poseErrDeg: Float = 0f, flat: Boolean = false, room: Boolean = false): List<MvsRefine.View> {
         val noise = Random(3); val pe = Random(5)
         val out = ArrayList<MvsRefine.View>()
         for ((el, stepAz) in listOf(15 to 30, 45 to 45, -10 to 30)) {
@@ -105,7 +114,7 @@ class MvsRefineTest {
             while (az < 360) {
                 val a = Math.toRadians(az.toDouble()).toFloat(); val e = Math.toRadians(el.toDouble()).toFloat()
                 val pose = lookAt(0.35f * cos(e) * sin(a), 0.35f * sin(e), 0.35f * cos(e) * cos(a))
-                val img = render(pose, noise, flat)
+                val img = render(pose, noise, flat, room)
                 var p = pose
                 if (poseErrMm > 0f || poseErrDeg > 0f) {
                     p = rotate(p, floatArrayOf(pe.nextGaussian().toFloat(), pe.nextGaussian().toFloat(), pe.nextGaussian().toFloat()),
@@ -121,7 +130,7 @@ class MvsRefineTest {
     }
 
     /** Sfera liscia (icosfera) di raggio r0: il punto di partenza. */
-    private fun icosphere(sub: Int): Mesh {
+    internal fun icosphere(sub: Int): Mesh {
         val t = (1 + sqrt(5f)) / 2
         val v = arrayListOf(floatArrayOf(-1f, t, 0f), floatArrayOf(1f, t, 0f), floatArrayOf(-1f, -t, 0f), floatArrayOf(1f, -t, 0f),
             floatArrayOf(0f, -1f, t), floatArrayOf(0f, 1f, t), floatArrayOf(0f, -1f, -t), floatArrayOf(0f, 1f, -t),

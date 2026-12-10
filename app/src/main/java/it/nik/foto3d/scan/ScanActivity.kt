@@ -82,7 +82,7 @@ class ScanUi(private val act: ComponentActivity) {
     }
     fun started(plane: Boolean, depth: Boolean) {
         phase = "scan"; hasPlane = plane
-        if (!depth) warn = "Profondità non disponibile su questo telefono: salvo solo foto e pose (per la fotogrammetria)"
+        if (!depth) warn = "Profondità di ARCore non disponibile: la forma verrà dalla fotogrammetria. Gira piano e fai tante foto, l'oggetto deve avere trama"
     }
     fun stageChanged(st: ScanEngine.Stage, snaps: Int) {
         if (phase == "work" || phase == "done" || phase == "error") return
@@ -183,6 +183,19 @@ class ScanActivity : ComponentActivity() {
             if (refined != null) refNote = " · rifinita da ${refined.used} foto (voxel %.1f mm)".format(refined.fusion.voxel * 1000f)
             else if (coarse != null && coarse.frames > 0 && dep.ready) refNote = " · rifinitura fine non riuscita: tenuto il volume di ARCore"
             val prog: (String, Float) -> Unit = { m, p -> runOnUiThread { ui.msg = m; ui.work = p } }
+            // fotogrammetria densa: profondità dal confronto fra le foto chiave (pose di ARCore). Senza la profondità
+            // di ARCore la forma viene tutta da qui; con la profondità aggiunge il dettaglio misurato attorno alla superficie.
+            if (coarse != null && kfs.size >= 3) {
+                val target = refined?.fusion ?: coarse
+                val guide = coarse.takeIf { it.frames > 0 }
+                val dense = runCatching {
+                    val views = ScanExport.loadViews(kfs, outDir)
+                    DenseMvs.run(target, views, guide) { p -> prog("Fotogrammetria: profondità dal confronto fra le foto…", p) }
+                }.getOrNull()
+                if (dense != null && dense.maps > 0)
+                    refNote += " · fotogrammetria densa da ${dense.maps} foto" + if (guide == null) " (senza profondità di ARCore)" else ""
+                else if (guide == null) refNote += " · fotogrammetria non riuscita: servono più foto con trama, da angolazioni vicine"
+            }
             System.gc()
             var r = runCatching { ScanExport.run(refined?.fusion ?: coarse, kfs, outDir, prog) }
             // memoria piena col volume fine: si butta e si riparte dal volume di ARCore (più grossolano, ma il lavoro si salva)
@@ -213,7 +226,7 @@ class ScanActivity : ComponentActivity() {
                             else -> " · confronto fra le foto: nessun miglioramento (superficie liscia o foto poco nitide)"
                         }
                         "Modello pronto: %.0f × %.0f × %.0f mm · %,d triangoli · %d foto chiave".format(s[0], s[1], s[2], res.triangles, res.frames) + refNote + mvsNote
-                    } else "Nessuna superficie (profondità non disponibile): salvate ${res.frames} foto con le pose per la fotogrammetria."
+                    } else "Nessuna superficie: la fotogrammetria non ha trovato abbastanza punti (oggetto liscio o poche foto). Salvate ${res.frames} foto con le pose."
                     ui.msg = if (saved.isNotEmpty()) "Salvato in Download/Foto3D/Scansioni/${outDir.name}: ${saved.joinToString()}"
                         else "Salvataggio in Download non riuscito: usa «Invia» per tenere i file"
                 }
