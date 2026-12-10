@@ -84,6 +84,8 @@ data class Job(
     val isLib get() = engine == "phone-lib"
     /** figura «per somiglianza» (testa dai punti del viso, capelli e corpo dalla sagoma): busto o mini figura */
     val isLike get() = engine.startsWith("phone-like")
+    /** motore nel cloud (fal.ai): «cloud:<id del modello>», le foto partono dal telefono */
+    val isCloud get() = engine.startsWith("cloud:")
     val isRunning get() = status == "running"
 
     fun toJson() = JSONObject().apply {

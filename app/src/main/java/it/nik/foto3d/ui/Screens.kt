@@ -270,7 +270,8 @@ private fun HomeScreen(vm: AppViewModel) {
     }
     var name by rememberSaveable { mutableStateOf("") }
     val ps = remember { ParamsState(Params(up = vm.defaultUp())) }
-    val isPhone = engineKey.startsWith("phone")
+    // il cloud restituisce una mesh che si prepara sul telefono: stessi parametri del telefono (lato in su)
+    val isPhone = engineKey.startsWith("phone") || engineKey.startsWith("cloud:")
     // ogni motore ha il suo «su» naturale (TripoSR: Z, TripoSG: Y)
     LaunchedEffect(engineKey) { ps.up = vm.defaultUp(engineKey) }
 
@@ -343,7 +344,7 @@ private fun HomeScreen(vm: AppViewModel) {
                         .selectable(sel, enabled = o.enabled) { engineKey = o.key }.padding(12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    Icon(if (o.key.startsWith("phone")) Ico.Phone else Ico.Laptop, null, Modifier.size(26.dp),
+                    Icon(if (o.key.startsWith("phone")) Ico.Phone else if (o.key.startsWith("cloud:")) Ico.Globe else Ico.Laptop, null, Modifier.size(26.dp),
                         tint = if (o.enabled) cs.primary else cs.onSurfaceVariant)
                     Column(Modifier.padding(start = 12.dp).weight(1f)) {
                         Text(o.label, fontWeight = FontWeight.SemiBold, color = if (o.enabled) cs.onSurface else cs.onSurfaceVariant)
@@ -353,6 +354,8 @@ private fun HomeScreen(vm: AppViewModel) {
                 }
             }
             if (vm.macEngines == null) TextButton({ vm.checkMac() }) { Text("Riprova collegamento al Mac") }
+            if (engineKey.startsWith("cloud:")) Hint("Motore nel cloud: le foto di questo lavoro partono verso fal.ai e il modello " +
+                "costa qualche decina di centesimi dal tuo credito. Gli altri motori restano offline.")
         }
 
         Section("Stampa", Ico.Printer) {
@@ -457,16 +460,18 @@ private fun DetailScreen(vm: AppViewModel, id: String) {
                         CircularProgressIndicator(Modifier.size(22.dp), strokeWidth = 3.dp)
                         Text(j.step, Modifier.padding(start = 12.dp), fontWeight = FontWeight.SemiBold)
                     }
-                    val p = if (j.isPhone) vm.progress[id] ?: 0f else vm.macOverall(id) ?: 0f
+                    val p = if (j.isPhone || j.isCloud) vm.progress[id] ?: 0f else vm.macOverall(id) ?: 0f
                     Spacer(Modifier.height(12.dp))
                     if (p > 0f) LinearProgressIndicator({ p }, Modifier.fillMaxWidth()) else LinearProgressIndicator(Modifier.fillMaxWidth())
-                    if (j.isPhone) RunInfo(vm, j, p) else MacRunInfo(vm, j)
+                    if (j.isPhone || j.isCloud) RunInfo(vm, j, p) else MacRunInfo(vm, j)
                     vm.previewPoints[id]?.let { pts ->
                         Spacer(Modifier.height(8.dp))
                         PreviewCloud(pts)
                         Hint("Anteprima vera della forma che sta emergendo (stima a metà calcolo, griglia rada).")
                     }
-                    Hint(if (j.isPhone) "Puoi uscire dall'app o spegnere lo schermo: il calcolo continua e l'avanzamento è nella notifica. " +
+                    Hint(if (j.isCloud) "Il calcolo è sui server di fal.ai: puoi chiudere l'app, alla riapertura riprende a seguirlo " +
+                            "senza rimandare le foto (e senza pagare due volte)."
+                         else if (j.isPhone) "Puoi uscire dall'app o spegnere lo schermo: il calcolo continua e l'avanzamento è nella notifica. " +
                             "Non chiuderla dalle app recenti."
                          else "Puoi chiudere l'app: il Mac continua e il risultato lo ritrovi nello Storico.")
                     StopButtons(vm, j)
@@ -572,6 +577,10 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
             OutlinedButton({ vm.export(j.id, "glb", faces, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text(if (vm.whiteFinish) "GLB bianco" else "GLB con texture") }
             OutlinedButton({ vm.shareReport(j.id, ctx::startActivity) }, Modifier.weight(1f)) { Text("Rapporto di prova") }
         }
+        if (j.isCloud && vm.store.file(j.id, "cloud.glb").exists())
+            OutlinedButton({ vm.shareCloudGlb(j.id, ctx::startActivity) }, Modifier.fillMaxWidth().padding(top = 6.dp)) {
+                Text("GLB originale (cloud, texture piena)")
+            }
         var reportPreview by remember(j.id) { mutableStateOf<String?>(null) }
         Button({ reportPreview = vm.reportText(j.id) }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Copia rapporto (da incollare in chat)") }
         reportPreview?.let { txt ->
@@ -739,7 +748,7 @@ private fun ReprocessCard(vm: AppViewModel, j: Job) {
         }
     }
     Section("Correggi senza rigenerare", Ico.Gear) {
-        ParamsEditor(ps, j.isPhone)
+        ParamsEditor(ps, j.isPhone || j.isCloud)
         Spacer(Modifier.height(8.dp))
         Button({ vm.reprocess(j.id, ps.toParams()) }, Modifier.fillMaxWidth()) { Text("Applica") }
     }
@@ -752,7 +761,12 @@ private fun StopButtons(vm: AppViewModel, j: Job) {
     val busy = j.step == "Arresto in corso…"
     val ghost = !vm.isComputing(j.id)
     Spacer(Modifier.height(12.dp))
-    if (ghost && !j.isPhone) {
+    if (ghost && j.isCloud) {
+        Hint("Nessuno sta seguendo questo lavoro nel cloud (app chiusa a metà). «Riprendi» riprende la stessa richiesta su fal.ai: " +
+            "non rimanda le foto e non paga di nuovo.")
+        Button({ vm.reviveCloud(j.id) }, Modifier.fillMaxWidth()) { Text("Riprendi") }
+        Spacer(Modifier.height(8.dp))
+    } else if (ghost && !j.isPhone) {
         Hint("Nessuno sta seguendo questo lavoro sul Mac (app chiusa a metà). «Riprendi»: se le foto non erano arrivate le rimanda, " +
             "altrimenti riprende a seguirlo.")
         Button({ vm.reviveMac(j.id) }, Modifier.fillMaxWidth()) { Text("Riprendi") }
@@ -898,12 +912,40 @@ private fun SettingsScreen(vm: AppViewModel) {
             }
         }
 
+        Section("Motori cloud (fal.ai, facoltativi)", Ico.Globe) {
+            var k by remember { mutableStateOf(vm.falKey) }
+            var show by remember { mutableStateOf(false) }
+            OutlinedTextField(
+                k, { k = it; vm.updateFalKey(it) }, Modifier.fillMaxWidth(),
+                label = { Text("Chiave API fal.ai") }, placeholder = { Text("incolla qui la chiave") }, singleLine = true,
+                visualTransformation = if (show) androidx.compose.ui.text.input.VisualTransformation.None
+                    else androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                trailingIcon = { TextButton({ show = !show }) { Text(if (show) "Nascondi" else "Mostra") } },
+            )
+            Hint("Crea la chiave su fal.ai → Dashboard → Keys. Resta solo su questo telefono, cifrata. Vuota = cloud spento.")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Button({ vm.checkFal() }, enabled = vm.falKey.isNotBlank()) { Text("Verifica (gratis)") }
+                Spacer(Modifier.width(12.dp))
+                Text(vm.cloudMessage, style = MaterialTheme.typography.bodyMedium)
+            }
+            Row(Modifier.fillMaxWidth().padding(top = 8.dp), verticalAlignment = Alignment.CenterVertically) {
+                Text("Mostra i motori cloud fra i motori", Modifier.weight(1f))
+                Switch(vm.cloudShown, { vm.updateCloudShown(it) })
+            }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("Tripo: geometria dettagliata (+0,20 $)", Modifier.weight(1f))
+                Switch(vm.cloudDetailed, { vm.updateCloudDetailed(it) })
+            }
+            Hint("Tripo H3.1 circa 0,30 $ a modello, Rodin 2.5 circa 0,40 $ (fino a 5 foto). Si paga solo quando generi " +
+                "con un motore Cloud: le foto di quel lavoro partono verso fal.ai, tutto il resto dell'app resta offline.")
+        }
+
         Section("Informazioni e licenze") {
             Text("Foto3D", fontWeight = FontWeight.SemiBold)
             Hint("© 2026 Wonderland-Creation. Tutti i diritti riservati: l'app si può usare liberamente, " +
                 "il codice non si può copiare, modificare o ridistribuire senza permesso scritto.")
             Hint("Tutto gira sul telefono: foto, immagini e modelli non vengono inviati a nessuno " +
-                "(tranne al tuo Mac, se lo colleghi).")
+                "(tranne al tuo Mac, se lo colleghi, e a fal.ai solo per i lavori fatti con un motore «Cloud»).")
             Hint("• TripoSR (3D sul telefono) – Stability AI e Tripo AI, licenza MIT.")
             Hint("• TripoSG (3D ad alta fedeltà sul telefono) – VAST-AI, licenza MIT. Lettore d'immagine DINOv2 (Meta), Apache 2.0.")
             Hint("• SDXS-512-DreamShaper (immagini) – licenza CreativeML OpenRAIL++-M: vietato usarlo per contenuti " +

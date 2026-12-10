@@ -38,6 +38,22 @@ Copyright © 2026 Wonderland-Creation. Tutti i diritti riservati (vedi `LICENSE`
   viste non combaciano e l'app le pesa meno o le scarta.
 - Luce diffusa, sfondo semplice; il soggetto può uscire dal bordo, ma la parte importante deve essere dentro.
 
+## Motori cloud (fal.ai), facoltativi
+Accanto ai motori del telefono ci sono due motori che lavorano sui server di fal.ai: **Tripo H3.1** (una foto,
+forma pulita, circa 0,30 $ a modello; +0,20 $ con «geometria dettagliata») e **Rodin 2.5** (fino a 5 foto dello
+stesso oggetto, molto dettagliato, circa 0,40 $). Prezzi presi dalle pagine dei modelli su fal.ai a dicembre 2026.
+- **Attivazione**: Opzioni → *Motori cloud* → incolla la chiave fal.ai → «Verifica (gratis)». La chiave resta
+  solo sul telefono, cifrata con il Keystore di Android; non è nell'APK né nel repository. Vuota = cloud spento.
+- **Privacy**: le foto partono verso fal.ai *solo* per i lavori in cui scegli un motore «Cloud». Il motore scelto
+  da solo all'apertura resta sempre uno del telefono.
+- **Come lavora**: invio delle foto (ridotte a 1536 px) → coda di fal.ai → GLB scaricato → Y-su diventa Z-su,
+  quota in mm (vuota = lato più lungo 80 mm), centrato, base piana → STL, 3MF e anteprima come gli altri motori.
+  Il GLB originale con la texture piena resta in *Esporta → GLB originale (cloud)*.
+- **App chiusa a metà**: alla riapertura riprende a seguire la stessa richiesta (salvata in `cloud.json`):
+  niente secondo invio e niente seconda spesa. Fermato mentre è in coda, la richiesta si annulla anche su fal.ai.
+- **Correggi senza rigenerare** (quota, base, lato in su) rifà solo la preparazione dal GLB già scaricato: gratis.
+- Se la superficie arriva aperta, le note lo dicono e volume/grammi non si mostrano: passala dal Miglioratore di mesh.
+
 ## Generatore di immagini (scheda «Immagini»), offline
 Crea immagini dal testo direttamente sul telefono, senza internet. Usa SDXS-512-DreamShaper: un solo
 passo, 0,3 miliardi di parametri, licenza openrail++.

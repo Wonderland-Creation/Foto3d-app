@@ -10,9 +10,13 @@ Tutto il calcolo avviene sul telefono: le foto non vengono inviate a nessun serv
 (poi l'app lavora senza rete). La ricerca di modelli su **Sketchfab** e **Thingiverse** è facoltativa: se la usi,
 la parola cercata parte verso quei servizi insieme al *tuo* token, che resta solo sul telefono; le foto non
 partono mai. La traduzione italiano→inglese scarica il suo modello una volta, poi è offline.
+I **motori Cloud** (Tripo H3.1 e Rodin 2.5 tramite fal.ai) sono facoltativi e spenti finché non inserisci la
+*tua* chiave: solo per i lavori in cui li scegli, le foto di quel lavoro partono verso fal.ai, e ogni modello
+costa qualche decina di centesimi dal tuo credito fal.ai.
 
 ## Cosa fa
 - **Due motori 3D sul telefono**: TripoSR (veloce) e TripoSG (alta fedeltà, a 4, 8, 16 bit o piena precisione).
+- **Motori nel cloud, facoltativi**: Tripo H3.1 e Rodin 2.5 (fino a 5 foto) tramite fal.ai, con la tua chiave.
 - **Più foto dello stesso oggetto**: si allineano da sole, colorano fianchi e retro e correggono la sagoma.
 - **Guida della forma**: profondità della foto, viso (478 punti) e mani rifatti con precisione, testa completa
   da un modello parametrico, retro preso da una libreria di migliaia di modelli.

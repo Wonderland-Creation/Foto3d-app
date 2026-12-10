@@ -21,7 +21,10 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import it.nik.foto3d.data.Job
 import it.nik.foto3d.data.JobStore
+import it.nik.foto3d.data.CloudClient
 import it.nik.foto3d.data.MacClient
+import it.nik.foto3d.data.Secret
+import it.nik.foto3d.mesh.CloudMesh
 import it.nik.foto3d.data.Params
 import it.nik.foto3d.data.Stats
 import it.nik.foto3d.engine.ImageEngine
@@ -456,6 +459,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private val deleteAfterStop: MutableSet<String> = java.util.concurrent.ConcurrentHashMap.newKeySet()
 
     // Mac
+    // ------------------------------------------------------------------ motori nel cloud (fal.ai), facoltativi
+    // (prima di init: engineOptions e la ripresa dei lavori li leggono già all'avvio)
+    private val falSecret = Secret(prefs, "fal")
+    /** Chiave fal.ai dell'utente, cifrata nel Keystore: vuota = motori cloud spenti. */
+    var falKey by mutableStateOf(runCatching { falSecret.get() }.getOrDefault(""))
+        private set
+    /** Mostrare i motori cloud nella scelta del motore (si possono nascondere anche con la chiave messa). */
+    var cloudShown by mutableStateOf(prefs.getBoolean("cloudShown", true))
+        private set
+    /** Tripo: geometria dettagliata (+0,20 $ a modello). */
+    var cloudDetailed by mutableStateOf(prefs.getBoolean("cloudDetailed", false))
+        private set
+    var cloudMessage by mutableStateOf("")
+        private set
+    private val cloudRunning = java.util.Collections.synchronizedSet(HashSet<String>())
+
     var macUrl by mutableStateOf(prefs.getString("macUrl", "") ?: "")
         private set
     var macEngines by mutableStateOf<List<MacClient.Engine>?>(null)
@@ -493,7 +512,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         checkMac()
         viewModelScope.launch { delay(4000); fetchHeadV2() }  // dopo l'avvio, senza rallentarlo
         // lavori sul Mac rimasti a metà: se le foto non erano arrivate si rimandano da sole, altrimenti si riprende a seguirli
-        jobs.values.filter { it.isRunning && !it.isPhone }.forEach { reviveMac(it.id) }
+        jobs.values.filter { it.isRunning && !it.isPhone && !it.isCloud }.forEach { reviveMac(it.id) }
+        // lavori nel cloud rimasti a metà: fal.ai continua anche ad app chiusa, si riprende a seguirli
+        viewModelScope.launch { delay(1500); jobs.values.filter { it.isRunning && it.isCloud }.forEach { runCloud(it.id) } }
         // «Ferma» dalla notifica: ferma il calcolo del telefono in corso
         ComputeService.onStop = { viewModelScope.launch(Dispatchers.Main) {
             jobs.values.firstOrNull { it.isRunning && it.isPhone && it.id !in stopping }?.let { stopJob(it.id) }
@@ -1017,13 +1038,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         list.add(EngineOption("phone-mech", "Telefono · Pezzo meccanico (misure)",
             "Viti, perni, alberi, distanziali: cilindri e filetti ISO esatti dalla sagoma. Metti la quota reale.", true))
         if (macEngines == null) list.add(EngineOption("mac:trellis", "Mac · TRELLIS.2", "Mac non raggiungibile", false))
+        // in fondo: il motore scelto da solo resta sempre uno offline
+        if (cloudShown) CloudClient.MODELS.forEach { m ->
+            val price = m.priceUsd + if (m.id == "tripo" && cloudDetailed) CloudClient.TRIPO_DETAILED_USD else 0.0
+            list.add(EngineOption("cloud:${m.id}", "Cloud · ${m.label} (fal.ai)",
+                if (falKey.isBlank()) "Serve la tua chiave fal.ai: Opzioni → Motori cloud"
+                else "${m.note}. Le foto partono verso fal.ai · circa ${"%.2f".format(Locale.ITALY, price)} $ a modello · 1-3 minuti",
+                falKey.isNotBlank()))
+        }
         return list
     }
 
     fun defaultEngine(): String = engineOptions().firstOrNull { it.enabled }?.key ?: "phone"
     fun defaultUp(): Up = runCatching { Up.valueOf(engine.defaultUp) }.getOrDefault(Up.PZ)
     fun defaultUp(engineKey: String): Up =
-        if (engineKey == "phone-sg") Up.PZ else defaultUp()  // TripoSG lavora già nel sistema dell'app
+        if (engineKey == "phone-sg" || engineKey.startsWith("cloud:")) Up.PZ else defaultUp()  // TripoSG lavora già nel sistema dell'app
 
     fun updateMacUrl(u: String) { macUrl = u; prefs.edit().putString("macUrl", u.trim()).apply() }
     fun setRes(r: Int) { resolution = r; prefs.edit().putInt("res", r).apply() }
@@ -1302,7 +1331,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         update(job)
         picked.clear(); thumbs.clear(); mainPhoto = 0
         screen = Screen.Detail(id)
-        if (job.isLike) runLike(id) else if (job.isLib) runLib(id) else if (job.isMech) runMech(id) else if (job.isSg) runSg(id) else if (job.isPhone) runPhone(id) else runMac(id)
+        if (job.isCloud) runCloud(id) else if (job.isLike) runLike(id) else if (job.isLib) runLib(id) else if (job.isMech) runMech(id) else if (job.isSg) runSg(id) else if (job.isPhone) runPhone(id) else runMac(id)
     }
 
     // ------------------------------------------------------------------ rielabora con un altro motore
@@ -1341,6 +1370,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (jobs[nid]?.isRunning != true) return@launch
             when {
+                job.isCloud -> runCloud(nid)
                 job.isLike -> runLike(nid)
                 job.isMech -> runMech(nid)
                 job.isSg -> runSg(nid)
@@ -1421,7 +1451,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun reviveMac(id: String) {
         val j = jobs[id] ?: return
-        if (!j.isRunning || j.isPhone || isComputing(id) || id in stopping) return
+        if (!j.isRunning || j.isPhone || j.isCloud || isComputing(id) || id in stopping) return
         if (j.remoteId == null) runMac(id) else pollMac(id)
     }
 
@@ -1479,6 +1509,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         store.file(j.id, if (j.isLib) "lib.json" else "input_0.jpg").exists() &&
         when {
             j.isLib || j.isMech -> true
+            j.isCloud -> falKey.isNotBlank()
             j.isLike -> likeReady
             j.isSg -> sgReady
             j.isPhone -> phoneReady
@@ -1496,7 +1527,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             created = System.currentTimeMillis()), force = true)
         meshVersion++
         macResends.remove(id); macRun.remove(id)
-        if (j.isLike) runLike(id) else if (j.isLib) runLib(id) else if (j.isMech) runMech(id) else if (j.isSg) runSg(id) else if (j.isPhone) runPhone(id) else runMac(id)
+        if (j.isCloud) runCloud(id) else if (j.isLike) runLike(id) else if (j.isLib) runLib(id) else if (j.isMech) runMech(id) else if (j.isSg) runSg(id) else if (j.isPhone) runPhone(id) else runMac(id)
     }
 
     /**
@@ -2630,6 +2661,153 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------------------------ motori nel cloud (fal.ai)
+    fun updateFalKey(k: String) {
+        val v = k.trim().removePrefix("Key ").removePrefix("key ").trim().trim('"')
+        runCatching { falSecret.set(v) }.onFailure { cloudMessage = "Non riesco a salvare la chiave: ${it.message}" }
+        falKey = v
+        cloudMessage = if (v.isBlank()) "Chiave tolta: i motori cloud sono spenti" else ""
+    }
+    fun updateCloudShown(on: Boolean) { cloudShown = on; prefs.edit().putBoolean("cloudShown", on).apply() }
+    fun updateCloudDetailed(on: Boolean) { cloudDetailed = on; prefs.edit().putBoolean("cloudDetailed", on).apply() }
+
+    /** Verifica la chiave senza spendere niente (fal risponde «richiesta inesistente» se la chiave è buona). */
+    fun checkFal() {
+        if (falKey.isBlank()) { cloudMessage = "Prima incolla la chiave"; return }
+        cloudMessage = "Verifico…"
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = runCatching { CloudClient(falKey).check() }
+            withContext(Dispatchers.Main) { cloudMessage = r.getOrElse { it.message ?: "Verifica non riuscita" } }
+        }
+    }
+
+    /** Lavoro nel cloud rimasto senza nessuno che lo segua: riprende la stessa richiesta (o la invia, se non era partita). */
+    fun reviveCloud(id: String) {
+        val j = jobs[id] ?: return
+        if (j.isRunning && j.isCloud && !isComputing(id) && id !in stopping) runCloud(id)
+    }
+
+    /** Il GLB così come l'ha fatto il cloud, con la sua texture (per Blender, siti, altri visori). */
+    fun shareCloudGlb(id: String, open: (Intent) -> Unit) {
+        shareFile(id, store.file(id, "cloud.glb"), "model/gltf-binary", "Invia il GLB originale (texture del cloud) a…")?.let(open)
+    }
+
+    /**
+     * Lavoro nel cloud: manda le foto a fal.ai, segue la coda, scarica il GLB e lo prepara come gli altri motori
+     * (mm, base, STL/3MF). Se l'app si chiude a metà, alla riapertura riprende a seguire la stessa richiesta:
+     * niente secondo invio e niente seconda spesa.
+     */
+    private fun runCloud(id: String) {
+        if (!cloudRunning.add(id)) return
+        work(id, Dispatchers.IO) {
+            var sub: CloudClient.Submitted? = null
+            try {
+                val j = jobs[id] ?: return@work
+                if (falKey.isBlank()) throw Exception("Manca la chiave fal.ai: mettila in Opzioni → Motori cloud, poi «Rifai».")
+                val mid = j.engine.removePrefix("cloud:")
+                val m = CloudClient.model(mid) ?: throw Exception("Motore cloud sconosciuto: $mid")
+                val c = CloudClient(falKey)
+                val dir = store.dir(id)
+                val saved = File(dir, "cloud.json")
+                val photos = (0 until 8).map { File(dir, "input_$it.jpg") }.filter { it.exists() }
+                val known = if (j.remoteId != null && saved.exists()) runCatching {
+                    JSONObject(saved.readText()).let { o ->
+                        CloudClient.Submitted(o.getString("id"), o.getString("status"), o.getString("response"), o.optString("cancel"))
+                    }
+                }.getOrNull() else null
+                val s = known ?: run {
+                    if (photos.isEmpty()) throw Exception("Foto del lavoro non trovate sul telefono.")
+                    val n = minOf(photos.size, m.maxPhotos)
+                    withContext(Dispatchers.Main) { step(id, "Invio ${if (n == 1) "la foto" else "$n foto"} a fal.ai (${m.label})…") }
+                    val r = c.submit(m, photos, cloudDetailed)
+                    saved.writeText(JSONObject().put("id", r.requestId).put("status", r.statusUrl).put("response", r.responseUrl)
+                        .put("cancel", r.cancelUrl).put("model", m.id).put("photos", n).put("detailed", cloudDetailed).toString())
+                    withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(remoteId = r.requestId, step = "Foto arrivate a fal.ai")) } }
+                    r
+                }
+                sub = s
+                var wait = 2000L; var netErrors = 0
+                while (true) {
+                    Stop.check()
+                    val st = try {
+                        c.status(s.statusUrl).also { netErrors = 0 }
+                    } catch (e: CancellationException) { throw e } catch (e: java.io.IOException) {
+                        val msg = e.message ?: ""
+                        if (msg.startsWith("Chiave") || msg.startsWith("Credito")) throw e
+                        if (++netErrors > 90) throw Exception("fal.ai non risponde da 15 minuti ($msg). Con la rete tornata, riapri il lavoro: riprende da solo.")
+                        withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = "Rete assente o fal.ai lento: riprovo fra 10 s"), false) } }
+                        delay(10_000); continue
+                    }
+                    if (st.state == "COMPLETED") {
+                        st.error?.let { throw Exception("fal.ai non ha generato il modello: $it") }
+                        break
+                    }
+                    val shown = if (st.state == "IN_QUEUE") "In coda su fal.ai" + (st.queuePos?.let { ", posizione ${it + 1}" } ?: "")
+                        else "Calcolo su fal.ai (${m.label})…" + (st.log?.let { " · $it" } ?: "")
+                    withContext(Dispatchers.Main) { jobs[id]?.let { if (it.step != shown) update(it.copy(step = shown), persist = false) } }
+                    delay(wait); wait = minOf(wait * 3 / 2, 8000L)
+                }
+                withContext(Dispatchers.Main) { step(id, "Scarico il modello da fal.ai…") }
+                val (url, preview) = c.result(s.responseUrl)
+                c.download(url, File(dir, "cloud.glb")) { p -> prog(id, p) }
+                preview?.let { u -> runCatching { c.download(u, File(dir, "cloud_preview.png")) {} } }
+                val info = runCatching { JSONObject(saved.readText()) }.getOrNull()
+                val price = m.priceUsd + if (m.id == "tripo" && info?.optBoolean("detailed") == true) CloudClient.TRIPO_DETAILED_USD else 0.0
+                val genS = ((System.currentTimeMillis() - j.created) / 1000).toInt()
+                finishCloud(id, genS, listOf(
+                    "Generato nel cloud da ${m.label} (fal.ai) con ${info?.optInt("photos", 1) ?: 1} foto: le foto sono state inviate ai loro server.",
+                    "Costo indicativo: ${"%.2f".format(Locale.ITALY, price)} $ (scalato dal credito fal.ai).",
+                    "Il GLB originale con la texture del cloud è in Esporta → «GLB originale (cloud)»."))
+            } catch (e: Throwable) {
+                // fermato da te mentre era ancora in coda: si annulla anche su fal.ai (in coda non si paga)
+                if (e is CancellationException) sub?.let { su ->
+                    withContext(kotlinx.coroutines.NonCancellable + Dispatchers.IO) { CloudClient(falKey).cancel(su.cancelUrl) }
+                }
+                withContext(Dispatchers.Main) { fail(id, e) }
+            } finally {
+                cloudRunning.remove(id)
+            }
+        }
+    }
+
+    /** Dal GLB scaricato ai file dell'app. Si rifà anche da «Correggi» (quota, base, lato in su) senza nuova spesa. */
+    private suspend fun finishCloud(id: String, genS: Int, notes: List<String>) {
+        val j = jobs[id] ?: return
+        val dir = store.dir(id)
+        withContext(Dispatchers.Main) { step(id, "Preparo il modello per la stampa…") }
+        val raw = Gltf.read(File(dir, "cloud.glb").readBytes(), ::decodeTexture)
+        if (raw.tCount == 0) throw Exception("Il modello arrivato da fal.ai non ha triangoli.")
+        val p = j.params
+        val mesh = CloudMesh.prepare(raw, p.up, p.dimMm, p.dimAxis, p.flatBase, p.cutMm)
+        Stop.check()
+        File(dir, "cloud_preview.png").takeIf { it.exists() }?.copyTo(File(dir, "prep.png"), overwrite = true)
+        mesh.save(File(dir, "preview.bin"))
+        MeshIO.writeStl(mesh, File(dir, "modello.stl"))
+        MeshIO.write3mf(mesh, File(dir, "modello.3mf"), j.name)
+        val closed = CloudMesh.isClosed(mesh, 1e-3f)
+        val vol = mesh.volume() / 1000.0
+        val base = notes.ifEmpty { j.stats?.warnings.orEmpty().filterNot { it.startsWith("Superficie aperta") } }
+        val all = base + listOfNotNull(if (closed) null else
+            "Superficie aperta (buchi o pezzi staccati): volume e grammi non sono affidabili. Per stampare, passala dal Miglioratore di mesh, che la chiude.")
+        val stats = Stats(mesh.extents().map { (it * 10).roundToInt() / 10f }, mesh.tCount, closed,
+            if (closed) (vol * 10).roundToInt() / 10.0 else null, if (closed) (vol * 1.24).roundToInt() else null,
+            all, if (genS > 0) genS else j.stats?.genSeconds)
+        withContext(Dispatchers.Main) {
+            jobs[id]?.let { update(it.copy(status = "done", step = "Pronto", error = null, stats = stats)) }
+            meshVersion++
+        }
+    }
+
+    private fun decodeTexture(b: ByteArray): Triple<Int, Int, IntArray>? {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, o)
+        var sm = 1; while (maxOf(o.outWidth, o.outHeight) / sm > 2048) sm *= 2
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sm })
+            ?: return null
+        val px = IntArray(bmp.width * bmp.height); bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        return Triple(bmp.width, bmp.height, px)
+    }
+
     private fun runMac(id: String) {
         if (!polling.add(id)) return
         work(id, Dispatchers.IO) {
@@ -3109,7 +3287,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val j = jobs[id] ?: return
         if (id in stopping || isComputing(id)) return
         update(j.copy(status = "running", step = "Riprocesso…", error = null, params = params))
-        if (j.isLib) {
+        if (j.isCloud) {
+            // il modello del cloud è già scaricato: si rifà solo la preparazione, senza spendere
+            work(id, Dispatchers.Default) {
+                try { finishCloud(id, 0, emptyList()) } catch (e: Throwable) { withContext(Dispatchers.Main) { fail(id, e) } }
+            }
+        } else if (j.isLib) {
             runLib(id)
         } else if (j.isMech) {
             runMech(id)  // si rifà tutto: bastano pochi secondi
@@ -3168,7 +3351,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     fun canReprocess(j: Job): Boolean =
-        if (j.isMech || j.isLib) true else if (j.isPhone) store.file(j.id, "grid.bin").exists() else j.remoteId != null
+        if (j.isCloud) store.file(j.id, "cloud.glb").exists() else if (j.isMech || j.isLib) true else if (j.isPhone) store.file(j.id, "grid.bin").exists() else j.remoteId != null
 
     fun delete(id: String) {
         // un lavoro ancora vivo prima si ferma, poi si elimina: altrimenti il calcolo ricreerebbe la cartella
