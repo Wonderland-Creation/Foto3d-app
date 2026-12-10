@@ -16,7 +16,9 @@ Copyright © 2026 Wonderland-Creation. Tutti i diritti riservati (vedi `LICENSE`
      precisione) o «Massima · 32 bit» (~5,8 GB, solo con molta memoria libera);
    - **Guida della forma → Scarica gli aiuti** (~110 MB) e **Libreria → Scarica la libreria pronta**.
 3. Da lì tutto funziona senza rete. Lo scontorno usa ML Kit: al primo uso Google Play services scarica un
-   piccolo modulo.
+   piccolo modulo. Con gli aiuti c'è anche lo **scontorno offline** (ISNet, ~180 MB, Apache 2.0). Interviene
+   se ML Kit non c'è, se manca la rete al primo uso o se ML Kit non trova il soggetto. Lo si vede nella diagnosi
+   dello scontorno. Chi ha già gli aiuti lo aggiunge con «Riscarica / aggiorna gli aiuti», che scarica solo lui.
 
 ## Uso
 - **Nuovo**: scegli le foto (o dalla galleria *Condividi → Foto3D*), il motore, la quota reale → **Genera**.
@@ -38,6 +40,9 @@ Copyright © 2026 Wonderland-Creation. Tutti i diritti riservati (vedi `LICENSE`
   In «Rielabora», fra le versioni dello stesso soggetto, la più fedele ha la stella **★ più fedele**, ma solo se
   supera le altre di almeno 2 punti. Il dettaglio è nel rapporto di prova, alla voce `fedelta`.
   Vale per TripoSR e TripoSG sul telefono.
+  **Prova tutti i motori e tieni il più fedele**, sempre in «Rielabora», rifà il soggetto con i motori del
+  telefono che mancano. Li fa uno alla volta, perché due insieme non stanno nella memoria. Alla fine la stella
+  indica la versione migliore.
 - **Durante il calcolo** si vede la memoria dal vivo: quanta ne usa l'app e quanta ne resta ad Android.
   In rosso quando ne resta poca.
 

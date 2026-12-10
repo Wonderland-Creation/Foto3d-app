@@ -11,4 +11,10 @@ import androidx.lifecycle.ViewModelStoreOwner
  */
 class Foto3DApp : Application(), ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
+
+    override fun onCreate() {
+        super.onCreate()
+        // scontorno offline (aiuti/isnet_general_use.onnx): riserva quando ML Kit non c'è
+        it.nik.foto3d.engine.OfflineSegmenter.init(this)
+    }
 }

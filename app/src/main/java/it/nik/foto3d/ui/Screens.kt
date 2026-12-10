@@ -94,6 +94,7 @@ import it.nik.foto3d.Screen
 import it.nik.foto3d.data.Job
 import it.nik.foto3d.data.Params
 import it.nik.foto3d.engine.Fidelity
+import it.nik.foto3d.engine.OfflineSegmenter
 import it.nik.foto3d.mesh.Mesh
 import it.nik.foto3d.mesh.Up
 import it.nik.foto3d.view.MeshView
@@ -655,6 +656,14 @@ private fun RedoCard(vm: AppViewModel, j: Job) {
                 }
             }
             Hint("Se il telefono sta già calcolando un altro modello, il nuovo aspetta il suo turno.")
+            val missing = vm.missingEngines(j)
+            if (missing.size >= 1 && !j.isRunning && j.stats?.fidelity != null) {
+                Button({ vm.redoAll(j.id) }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                    Text("Prova tutti i motori e tieni il più fedele")
+                }
+                Hint("Rifà il soggetto con " + missing.joinToString(" e ") { it.label.substringAfter("· ").substringBefore(" (") } +
+                    ", uno alla volta. Alla fine la versione più fedele alle foto ha la stella ★.")
+            }
         }
     }
 }
@@ -1188,6 +1197,10 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Text(if (vm.aiutiReady) "Riscarica / aggiorna gli aiuti" else "Scarica gli aiuti")
             }
             if (vm.aiutiMsg.isNotBlank()) Hint(vm.aiutiMsg)
+            if (vm.aiutiReady) Hint(if (OfflineSegmenter.available)
+                "Scontorno offline (ISNet) installato ✓: se ML Kit non c'è o non trova il soggetto, lo fa lui, senza rete."
+                else "Scontorno offline non installato: «Riscarica / aggiorna gli aiuti» scarica solo lui (~180 MB). " +
+                    "Serve se Google Play services manca o non c'è rete al primo uso.")
             GuideOpt(vm.guideDepth, { vm.updateGuideDepth(it) }, "Davanti dalla profondità della foto")
             GuideOpt(vm.guideFace, { vm.updateGuideFace(it) }, "Viso fine (478 punti)")
             GuideOpt(vm.guideHands, { vm.updateGuideHands(it) }, "Mani fini e dita separate")
