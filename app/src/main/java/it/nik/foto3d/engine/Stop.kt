@@ -48,8 +48,8 @@ object Stop {
     }
 
     /** `session.run(inputs)` interrompibile. */
-    fun run(session: OrtSession, inputs: Map<String, OnnxTensorLike>): OrtSession.Result {
-        val id = current.get() ?: return session.run(inputs)
+    fun run(session: OrtSession, inputs: Map<String, OnnxTensorLike>, outputs: Set<String>? = null): OrtSession.Result {
+        val id = current.get() ?: return if (outputs == null) session.run(inputs) else session.run(inputs, outputs)
         if (id in requested) throw Stopped(id)
         val opts = OrtSession.RunOptions()
         val set = live.getOrPut(id) { HashSet() }
@@ -57,7 +57,7 @@ object Stop {
         try {
             // se l'arresto è arrivato fra il controllo e la registrazione, si interrompe comunque
             if (id in requested) opts.setTerminate(true)
-            return session.run(inputs, opts)
+            return if (outputs == null) session.run(inputs, opts) else session.run(inputs, outputs, opts)
         } catch (e: OrtException) {
             if (id in requested) throw Stopped(id)
             throw e

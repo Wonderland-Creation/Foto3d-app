@@ -37,6 +37,7 @@ import it.nik.foto3d.engine.Likeness
 import it.nik.foto3d.engine.ShapeGuide
 import it.nik.foto3d.engine.DeviceMonitor
 import it.nik.foto3d.engine.MemLog
+import it.nik.foto3d.engine.OfflineSegmenter
 import it.nik.foto3d.engine.SgTierPolicy
 import it.nik.foto3d.engine.Thresholds
 import it.nik.foto3d.engine.LibMatch
@@ -916,7 +917,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 c.download("/meta.json", mf)
                 val meta = JSONObject(mf.readText())
                 val sizes = meta.optJSONObject("files") ?: JSONObject()
-                val list = listOf("depth_anything_v2_small.onnx", "face_landmarker.task", "hand_landmarker.task").filter { sizes.has(it) }
+                val list = listOf("depth_anything_v2_small.onnx", "face_landmarker.task", "hand_landmarker.task",
+                    OfflineSegmenter.FILE).filter { sizes.has(it) }
                 val total = list.sumOf { sizes.optLong(it) }.coerceAtLeast(1)
                 var done = 0L
                 for (name in list) {
@@ -932,7 +934,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 File(depthEng.dir, "meta.json").delete(); mf.renameTo(File(depthEng.dir, "meta.json"))
                 withContext(Dispatchers.Main) {
                     aiutiReady = depthEng.ready; aiutiDl = null
-                    aiutiMsg = if (depthEng.ready) "Aiuti installati ✓" + (if (depthEng.hasLandmarks) " (profondità, viso e mani)" else " (solo profondità)") else "Download incompleto: riprova."
+                    aiutiMsg = if (depthEng.ready) "Aiuti installati ✓" + (if (depthEng.hasLandmarks) " (profondità, viso e mani)" else " (solo profondità)") +
+                        (if (OfflineSegmenter.available) " · scontorno offline ✓" else "") else "Download incompleto: riprova."
                 }
             } catch (e: Exception) {
                 withContext(Dispatchers.Main) {
@@ -1319,14 +1322,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Resta collegato all'originale per il confronto. Se il telefono sta già calcolando, aspetta il suo turno:
      * due modelli insieme non stanno nella memoria del telefono.
      */
-    fun redoWith(id: String, engineKey: String) {
-        val src = jobs[id] ?: return
-        val opt = engineOptions().firstOrNull { it.key == engineKey && it.enabled } ?: run { toast = "Motore non pronto"; return }
+    fun redoWith(id: String, engineKey: String): String? {
+        val src = jobs[id] ?: return null
+        val opt = engineOptions().firstOrNull { it.key == engineKey && it.enabled } ?: run { toast = "Motore non pronto"; return null }
         val nid = store.newId()
         val dir = store.dir(nid).apply { mkdirs() }
         var n = 0
         for (i in 0 until 8) store.file(id, "input_$i.jpg").takeIf { it.exists() }?.let { it.copyTo(File(dir, "input_$n.jpg"), overwrite = true); n++ }
-        if (n == 0) { store.delete(nid); toast = "Le foto di questo lavoro non ci sono più"; return }
+        if (n == 0) { store.delete(nid); toast = "Le foto di questo lavoro non ci sono più"; return null }
         // l'orientamento di partenza dipende dal motore (TripoSG lavora già Z-su)
         val params = src.params.copy(up = if (engineKey.startsWith("phone")) defaultUp(engineKey) else src.params.up)
         val short = opt.label.substringAfter("· ").substringBefore(" (")
@@ -1350,6 +1353,31 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 job.isPhone -> runPhone(nid)
                 else -> runMac(nid)
             }
+        }
+        return nid
+    }
+
+    /** Motori 3D del telefono che misurano la fedeltà e mancano ancora fra le versioni di questo soggetto. */
+    fun missingEngines(j: Job): List<EngineOption> {
+        val have = relatedJobs(j).filter { it.status != "error" }.map { it.engine }.toSet()
+        return redoEngines(j).filter { (it.key == "phone" || it.key == "phone-sg") && it.key !in have }
+    }
+
+    /**
+     * «Prova tutti i motori»: rifà il soggetto con ogni motore del telefono che manca, UNO ALLA VOLTA (due modelli
+     * insieme non stanno nella memoria), poi la fedeltà alle foto dice quale tenere.
+     */
+    fun redoAll(id: String) {
+        val src = jobs[id] ?: return
+        val todo = missingEngines(src).map { it.key }
+        if (todo.isEmpty()) { toast = "Tutti i motori del telefono sono già stati provati"; return }
+        viewModelScope.launch(Dispatchers.Main) {
+            for (key in todo) {
+                val nid = redoWith(id, key) ?: continue
+                // il prossimo parte solo quando questo è finito (o è stato fermato)
+                while (jobs[nid]?.isRunning == true) delay(2000)
+            }
+            toast = "Prova dei motori finita: in «Rielabora» la versione più fedele ha la stella ★"
         }
     }
 

@@ -63,12 +63,15 @@ object Segmenter {
             else Bitmap.createScaledBitmap(photo, photo.width / 2 * 2, photo.height / 2 * 2, true).copy(Bitmap.Config.ARGB_8888, false)
         var last: Exception? = null
         var fg: Bitmap? = null
-        for (attempt in 0 until 12) {  // al primo uso il modulo può essere ancora in download
+        // con lo scontorno offline installato non si aspetta un minuto il modulo di ML Kit: due tentativi e poi lui
+        val tries = if (OfflineSegmenter.available) 2 else 12
+        for (attempt in 0 until tries) {  // al primo uso il modulo può essere ancora in download
             try {
                 fg = Tasks.await(client.process(InputImage.fromBitmap(src, 0)), 30, TimeUnit.SECONDS).foregroundBitmap
                 break
-            } catch (e: Exception) { last = e; Thread.sleep(5000) }
+            } catch (e: Exception) { last = e; if (attempt < tries - 1) Thread.sleep(if (tries == 2) 1500 else 5000) }
         }
+        if (fg == null) fg = runCatching { OfflineSegmenter.foreground(src) }.getOrNull()
         val f = fg ?: throw last ?: IllegalStateException("scontorno fallito")
         return Subjects(trim(f), split(f))
     }
@@ -167,26 +170,41 @@ object Segmenter {
     fun prepare(photo: Bitmap, size: Int, fgRatio: Float, bg: Int = 128): Prepared {
         var segmented = true
         var reason = ""
+        var offlineUsed = false
         val fg: Bitmap = try {
             var last: Exception? = null
             var result: Bitmap? = null
-            for (attempt in 0 until 12) { // al primo uso il modulo può essere ancora in download
+            // con lo scontorno offline installato non si aspetta un minuto il modulo di ML Kit: due tentativi e poi lui
+            val tries = if (OfflineSegmenter.available) 2 else 12
+            for (attempt in 0 until tries) { // al primo uso il modulo può essere ancora in download
                 try {
                     val even = if (photo.width % 2 == 0 && photo.height % 2 == 0) photo
                         else Bitmap.createScaledBitmap(photo, photo.width / 2 * 2, photo.height / 2 * 2, true)
                     result = Tasks.await(client.process(InputImage.fromBitmap(even, 0)), 30, TimeUnit.SECONDS).foregroundBitmap
                     break
-                } catch (e: Exception) { last = e; Thread.sleep(5000) }
+                } catch (e: Exception) { last = e; if (attempt < tries - 1) Thread.sleep(if (tries == 2) 1500 else 5000) }
             }
-            result ?: throw last ?: IllegalStateException("scontorno fallito")
+            result ?: run {
+                val off = runCatching { OfflineSegmenter.foreground(photo) }.getOrNull()
+                if (off != null) { offlineUsed = true; reason = "ML Kit non disponibile (${last?.javaClass?.simpleName}): scontorno offline ISNet" }
+                off
+            } ?: throw last ?: IllegalStateException("scontorno fallito")
         } catch (e: Exception) {
             segmented = false
             reason = "ML Kit: ${e.javaClass.simpleName}: ${e.message}"
             photo.copy(Bitmap.Config.ARGB_8888, false)
         }
-        val p = fromForeground(fg, size, fgRatio, bg, if (segmented) photo else null)
-        return Prepared(p.input, p.preview, segmented && p.segmented, p.fg, p.x0, p.y0, p.cw, p.ch, p.side, p.size, p.mask,
-            reason.ifEmpty { p.reason }, p.oldSide, p.enhance)
+        var p = fromForeground(fg, size, fgRatio, bg, if (segmented) photo else null)
+        // ML Kit ha risposto ma non ha trovato il soggetto (maschera vuota): seconda opinione dallo scontorno offline
+        if (segmented && !p.segmented && !offlineUsed) runCatching { OfflineSegmenter.foreground(photo) }.getOrNull()?.let { off ->
+            val p2 = fromForeground(off, size, fgRatio, bg, photo)
+            if (p2.segmented) { p = p2; offlineUsed = true; reason = "ML Kit non ha trovato il soggetto: scontorno offline ISNet" }
+        }
+        // con lo scontorno offline riuscito il motivo resta solo come nota (la diagnosi lo mostra), non come errore
+        val ok = segmented && p.segmented
+        return Prepared(p.input, p.preview, ok, p.fg, p.x0, p.y0, p.cw, p.ch, p.side, p.size, p.mask,
+            if (ok && !offlineUsed) "" else reason.ifEmpty { p.reason }, p.oldSide,
+            if (offlineUsed) listOf("scontorno offline (ISNet)", p.enhance).filter { it.isNotEmpty() }.joinToString(" · ") else p.enhance)
     }
 
     /** Come prepare, ma da un soggetto già ritagliato (trasparente attorno): nessuno scontorno in più. */
