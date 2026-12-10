@@ -45,3 +45,14 @@ modelli, li scarica solo su richiesta e restano sotto la licenza del loro autore
 
 Prima di aggiungere un modello a una release: licenza dalla scheda ufficiale, riga in questa tabella, e niente
 pesi «non commercial» (CC-BY-NC, licenze di ricerca) o che vietano la ridistribuzione.
+
+## Idee prese da altri progetti
+
+Qui sotto ci sono idee viste in altri progetti e rifatte da zero in Foto3D. Da questi progetti non è stato copiato codice. Le citiamo per correttezza.
+
+| In Foto3D | Idea vista in | Link |
+|---|---|---|
+| Scanner: rifinitura multivista per coerenza fra le foto (`scan/MvsRefine.kt`) | il passo RefineMesh di OpenMVS, portato sul telefono da «Photos to 3D Model Offline» | [cdcseacave/openMVS](https://github.com/cdcseacave/openMVS), [yeicor/colmap-openmvs-app](https://github.com/yeicor/colmap-openmvs-app) |
+| Fedeltà alle foto per confrontare le versioni fatte con motori diversi (`engine/Fidelity.kt`) | pipeline che fa girare più motori sulla stessa foto e tiene il migliore | [dreamers-laboratory/image-to-3d-pipeline](https://github.com/dreamers-laboratory/image-to-3d-pipeline) |
+| Memoria dal vivo durante il calcolo | indicatore della RAM di Modly | [lightningpixel/modly](https://github.com/lightningpixel/modly) |
+

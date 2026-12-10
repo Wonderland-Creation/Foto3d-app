@@ -27,6 +27,7 @@ import it.nik.foto3d.data.Stats
 import it.nik.foto3d.engine.ImageEngine
 import it.nik.foto3d.engine.Catalog
 import it.nik.foto3d.engine.DepthEngine
+import it.nik.foto3d.engine.Fidelity
 import it.nik.foto3d.engine.Domain
 import it.nik.foto3d.engine.GuideRunner
 import it.nik.foto3d.engine.HandParts
@@ -531,6 +532,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
 
     // stato del telefono (memoria, calore, ultima chiusura): in engine/DeviceMonitor.kt
+    /** Memoria adesso: (usata dall'app, libera per Android) in MB, per l'indicatore dal vivo durante il calcolo. */
+    fun memNow(): Pair<Long, Long> = runCatching { MemLog.procStatus().first to device.availMb() }.getOrDefault(0L to 0L)
     private fun lastExitReason(): String? = device.lastExitReason()
     private fun lastExitCode(): Int? = device.lastExitCode()
     private fun lowMemory(): Boolean = device.lowMemory()
@@ -2541,9 +2544,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val warn = ArrayList(res.warnings)
         warn.addAll(0, notesExtra)
         if (!j.segmented) warn.add(0, "Scontorno non riuscito: usata la foto intera, il risultato può contenere lo sfondo.")
+        // fedeltà alle foto: sagoma della foto principale, delle altre foto, accordo della profondità (per confrontare i motori)
+        val fid = pc?.allFits()?.takeIf { it.isNotEmpty() }?.let { fits ->
+            val main = fits.firstOrNull { it.photo.isMain } ?: fits.first()
+            val depthCorr = report.optJSONObject("guida")?.optDouble("profondita_accordo", Double.NaN)?.toFloat()
+            Fidelity.of(main.iou, fits.filter { it !== main }.map { it.iou }, depthCorr)
+        }
+        if (fid != null) report.put("fedelta", JSONObject().put("punteggio", fid.score).put("sagoma_principale", fid.main.toDouble())
+            .put("sagoma_altre_foto", fid.others?.toDouble() ?: JSONObject.NULL).put("profondita", fid.depth?.toDouble() ?: JSONObject.NULL))
         val stats = Stats(res.dimsMm.map { (it * 10).roundToInt() / 10f }, res.mesh.tCount, true,
             (res.volumeCm3 * 10).roundToInt() / 10.0, (res.volumeCm3 * 1.24).roundToInt(), warn,
-            genSeconds ?: j.stats?.genSeconds)
+            genSeconds ?: j.stats?.genSeconds, fid?.score)
         // rapporto di prova: numeri della guida, della libreria e del risultato, da mandare per tarare le soglie
         runCatching {
             report.put("nome", j.name).put("data", System.currentTimeMillis()).put("secondi_motore", genSeconds ?: JSONObject.NULL)

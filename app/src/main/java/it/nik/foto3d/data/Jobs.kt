@@ -36,11 +36,14 @@ data class Params(
 data class Stats(
     val dims: List<Float>, val faces: Int, val closed: Boolean,
     val volumeCm3: Double?, val grams: Int?, val warnings: List<String>, val genSeconds: Int?,
+    /** fedeltà alle foto 0..100 ([it.nik.foto3d.engine.Fidelity]), null dove non si misura */
+    val fidelity: Int? = null,
 ) {
     fun toJson() = JSONObject().apply {
         put("dims", JSONArray(dims.map { it.toDouble() })); put("faces", faces); put("closed", closed)
         put("volume", volumeCm3 ?: JSONObject.NULL); put("grams", grams ?: JSONObject.NULL)
         put("warnings", JSONArray(warnings)); put("genSeconds", genSeconds ?: JSONObject.NULL)
+        put("fidelity", fidelity ?: JSONObject.NULL)
     }
 
     companion object {
@@ -52,6 +55,7 @@ data class Stats(
                 grams = if (it.isNull("grams")) null else it.getInt("grams"),
                 warnings = it.optJSONArray("warnings")?.let { a -> List(a.length()) { i -> a.getString(i) } } ?: emptyList(),
                 genSeconds = if (it.isNull("genSeconds")) null else it.getInt("genSeconds"),
+                fidelity = if (!it.has("fidelity") || it.isNull("fidelity")) null else it.getInt("fidelity"),
             )
         }
     }
