@@ -143,8 +143,9 @@ Dalla schermata iniziale: **Scanner 3D · gira attorno all'oggetto**.
    al modello, spostandola al massimo di 4 pixel, così gli errori di posa di ARCore non diventano finto rilievo.
    Dove la trama manca (superfici lisce e uniformi) la superficie non si tocca. Se alla fine le foto non combaciano
    meglio di prima, la mesh torna com'era. I numeri sono in `scan.json` alla voce `mvs`.
-   Prova sintetica (sfera con rilievo di ±2,4 mm, 32 foto): l'errore scende dal 40 al 60%. Con errori di posa
-   simulati di 2 mm e 0,3° per foto la superficie non peggiora.
+   Prova sintetica (sfera con rilievo di ±2,4 mm, 32 foto): il test richiede che l'errore scenda almeno del 30%;
+   nel prototipo è sceso da 0,88 a 0,35 mm. Con errori di posa simulati di 2 mm e 0,3° per foto il test richiede
+   che la superficie non peggiori; nel prototipo l'errore è sceso a 0,53 mm.
 
 Ogni scansione resta in `files/scans/<data>/`: le foto chiave (`frames/`), `poses.json` e le pose in formato COLMAP
 (`colmap/sparse/0/`), in scala vera, pronte per una fotogrammetria densa (COLMAP / OpenMVS / Meshroom).
