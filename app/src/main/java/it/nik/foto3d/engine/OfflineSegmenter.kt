@@ -53,7 +53,8 @@ object OfflineSegmenter {
         if (sc !== photo) sc.recycle()
         val x = input(px, SIDE)
         val raw = OnnxTensor.createTensor(env, FloatBuffer.wrap(x), longArrayOf(1, 3, SIDE.toLong(), SIDE.toLong())).use { t ->
-            Stop.run(ses, mapOf(ses.inputNames.first() to t)).use { r ->
+            // solo l'uscita principale: ISNet ne ha altre 11 (intermedie), che costerebbero ~130 MB in più
+            Stop.run(ses, mapOf(ses.inputNames.first() to t), setOf(ses.outputNames.first())).use { r ->
                 val o = r[0] as OnnxTensor
                 val fb = o.floatBuffer
                 FloatArray(fb.remaining()).also { fb.get(it) }
