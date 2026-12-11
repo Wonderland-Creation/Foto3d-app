@@ -44,12 +44,15 @@ object Domain {
         val pTop = pN.maxByOrNull { it.value }?.key; val lTop = lN.maxByOrNull { it.value }?.key
         // la foto pesa di più (vede il soggetto vero); la libreria conferma o corregge
         val all = HashMap<String, Float>()
-        for (d in listOf(UMANO, OGGETTI, NATURA)) all[d] = 0.6f * (pN[d] ?: 0f) + 0.4f * (lN[d] ?: 0f)
+        // senza candidati credibili in libreria decide la foto da sola (prima la sua quota restava al 60%)
+        val wp = if (lN.isEmpty()) 1f else 0.6f; val wl = 1f - wp
+        for (d in listOf(UMANO, OGGETTI, NATURA)) all[d] = wp * (pN[d] ?: 0f) + wl * (lN[d] ?: 0f)
         val best = all.maxByOrNull { it.value }!!
         val agree = pTop != null && pTop == lTop
         val conf = when {
             pTop == null && lTop == null -> 0f
             agree -> (0.6f + 0.4f * best.value).coerceAtMost(1f)
+            lTop == null -> (0.5f + 0.4f * best.value).coerceAtMost(0.9f)
             else -> best.value * 0.8f
         }
         return Result(if (pTop == null && lTop == null) OGGETTI else best.key, conf, pTop, lTop, all)

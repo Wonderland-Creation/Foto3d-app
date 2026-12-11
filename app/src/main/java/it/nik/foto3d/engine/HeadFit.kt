@@ -534,7 +534,25 @@ object HeadFit {
      */
     class Guide(val grid: Grid, val dx: Float, val dy: Float, val dCenter: Float, val depth: Float, val strength: Float, val k: Float, val thr: Float,
                 /** sagoma della foto: la testa non aggiunge niente dove, vista di fronte, cadrebbe fuori dal soggetto */
-                val view: ShapeGuide.View? = null, val mask: FloatArray? = null) {
+                val view: ShapeGuide.View? = null, val mask: FloatArray? = null,
+                /** contorno del viso (u, v nell'immagine preparata, poligono convesso) o null: lì davanti si toglie la «maschera» */
+                val faceHull: FloatArray? = null,
+                /** quanto la superficie davanti può stare fuori dalla testa adattata prima di essere tolta (unità del volume) */
+                val carveMargin: Float = 0f) {
+        /** dentro il contorno del viso (poligono convesso, qualunque verso) */
+        private fun inHull(u: Float, v: Float): Boolean {
+            val h = faceHull ?: return false
+            val m = h.size / 2; if (m < 3) return false
+            var sign = 0
+            for (i in 0 until m) {
+                val ax = h[i * 2]; val ay = h[i * 2 + 1]; val bx = h[((i + 1) % m) * 2]; val by = h[((i + 1) % m) * 2 + 1]
+                val c = (bx - ax) * (v - ay) - (by - ay) * (u - ax)
+                val s = if (c > 0) 1 else if (c < 0) -1 else 0
+                if (s != 0) { if (sign == 0) sign = s else if (s != sign) return false }
+            }
+            return true
+        }
+
         private fun clip(x: Float, y: Float, z: Float): Float {
             val m = mask ?: return 1f; val vw = view ?: return 1f
             val u = vw.u(x, y).toInt(); val v = vw.v(z).toInt()
@@ -550,8 +568,19 @@ object HeadFit {
             return t * t * (3 - 2 * t)
         }
 
-        fun value(x: Float, y: Float, z: Float, orig: Float): Float {
-            var a = side(x, y) * strength
+        fun value(x: Float, y: Float, z: Float, orig0: Float): Float {
+            var orig = orig0
+            val sd = side(x, y)
+            // davanti, dentro il contorno del viso: la superficie del motore che sporge oltre la testa adattata (il
+            // bordo della «maschera», il naso doppio) si toglie; resta il rilievo entro carveMargin dalla testa
+            if (carveMargin > 0f && faceHull != null && view != null && sd < 1f && inHull(view.u(x, y), view.v(z))) {
+                val s0 = grid.at(x, y, z)
+                if (s0 > carveMargin) {
+                    val cap = thr - (s0 - carveMargin) * k
+                    if (orig > cap) orig += (1f - sd) * strength * (cap - orig)
+                }
+            }
+            var a = sd * strength
             if (a <= 0f) return orig
             a *= clip(x, y, z)
             if (a <= 0f) return orig
@@ -564,13 +593,33 @@ object HeadFit {
         }
     }
 
-    fun guide(fit: Fit, view: ShapeGuide.View, strength: Float, k: Float, thr: Float, mask: FloatArray? = null): Guide {
+    fun guide(fit: Fit, view: ShapeGuide.View, strength: Float, k: Float, thr: Float, mask: FloatArray? = null,
+              facePts: FloatArray? = null): Guide {
         val len = sqrt(view.dx * view.dx + view.dy * view.dy)
         val dx = view.dx / len; val dy = view.dy / len
         var dMin = Float.MAX_VALUE; var dMax = -Float.MAX_VALUE
         for (v in 0 until fit.v.size / 3) { val d = fit.v[v * 3] * dx + fit.v[v * 3 + 1] * dy; dMin = min(dMin, d); dMax = max(dMax, d) }
+        val hull = facePts?.let { convexHull2(it) }
         return Guide(Grid(Sdf(fit, fit.height * 0.08f)), dx, dy, (dMin + dMax) / 2f, dMax - dMin, strength, k, thr,
-            if (mask != null) view else null, mask)
+            if (mask != null || hull != null) view else null, mask, hull, if (hull != null) fit.height * CARVE_MARGIN else 0f)
+    }
+
+    /** Margine del rilievo davanti alla testa adattata (frazione dell'altezza della testa, ~7 mm su una testa vera). */
+    const val CARVE_MARGIN = 0.035f
+
+    /** Inviluppo convesso (u, v) dei primi 468 punti del viso (x, y, z): monotone chain. */
+    fun convexHull2(pts: FloatArray): FloatArray? {
+        val m = min(468, pts.size / 3); if (m < 3) return null
+        val idx = (0 until m).sortedWith(compareBy({ pts[it * 3] }, { pts[it * 3 + 1] }))
+        fun cross(o: Int, a: Int, b: Int) =
+            (pts[a * 3] - pts[o * 3]) * (pts[b * 3 + 1] - pts[o * 3 + 1]) - (pts[a * 3 + 1] - pts[o * 3 + 1]) * (pts[b * 3] - pts[o * 3])
+        val h = ArrayList<Int>()
+        for (p in idx) { while (h.size >= 2 && cross(h[h.size - 2], h[h.size - 1], p) <= 0) h.removeAt(h.size - 1); h.add(p) }
+        val lower = h.size + 1
+        for (p in idx.reversed()) { while (h.size >= lower && cross(h[h.size - 2], h[h.size - 1], p) <= 0) h.removeAt(h.size - 1); h.add(p) }
+        h.removeAt(h.size - 1)
+        if (h.size < 3) return null
+        return FloatArray(h.size * 2) { i -> pts[h[i / 2] * 3 + i % 2] }
     }
 
     /** Scrive la testa nel volume (sul posto). Torna le celle cambiate. */
@@ -581,12 +630,20 @@ object HeadFit {
         val i0 = idx(lo[0]).toInt().coerceIn(0, n - 1); val i1 = (idx(hi[0]) + 1).toInt().coerceIn(0, n - 1)
         val j0 = idx(lo[1]).toInt().coerceIn(0, n - 1); val j1 = (idx(hi[1]) + 1).toInt().coerceIn(0, n - 1)
         val k0 = idx(lo[2]).toInt().coerceIn(0, n - 1); val k1 = (idx(hi[2]) + 1).toInt().coerceIn(0, n - 1)
-        var changed = 0
+        var added = 0; var removed = 0
         for (kk in k0..k1) for (j in j0..j1) for (i in i0..i1) {
             val q = i + n * (j + n * kk)
             val v = g.value(-r + i * cell, -r + j * cell, -r + kk * cell, field[q])
-            if (v != field[q]) { if ((field[q] > g.thr) != (v > g.thr)) changed++; field[q] = v }
+            if (v != field[q]) {
+                val was = field[q] > g.thr; val now = v > g.thr
+                if (!was && now) added++ else if (was && !now) removed++
+                field[q] = v
+            }
         }
-        return changed
+        lastRemoved = removed
+        return added
     }
+
+    /** Celle tolte davanti al viso dall'ultimo apply (la «maschera» in eccesso). */
+    @Volatile var lastRemoved = 0
 }

@@ -56,8 +56,12 @@ object Segmenter {
 
     class Subjects(val all: Bitmap?, val subjects: List<Subject>)
 
-    /** Tutti i soggetti in primo piano (ritagliati) + i singoli soggetti. Da chiamare fuori dal main thread. */
-    fun subjects(photo: Bitmap): Subjects {
+    /**
+     * Tutti i soggetti in primo piano (ritagliati) + i singoli soggetti. Da chiamare fuori dal main thread.
+     * faces = visi trovati nella foto (cx, cy, lato in pixel della foto): le persone che si toccano (abbracciate,
+     * un bimbo in braccio) sono una sola zona di primo piano, e con i visi si separano una per una.
+     */
+    fun subjects(photo: Bitmap, faces: List<FloatArray> = emptyList()): Subjects {
         // dimensioni pari: alcuni driver GPU leggono oltre la riga con larghezze dispari
         val src = if (photo.width % 2 == 0 && photo.height % 2 == 0 && photo.config == Bitmap.Config.ARGB_8888) photo
             else Bitmap.createScaledBitmap(photo, photo.width / 2 * 2, photo.height / 2 * 2, true).copy(Bitmap.Config.ARGB_8888, false)
@@ -73,11 +77,58 @@ object Segmenter {
         }
         if (fg == null) fg = runCatching { OfflineSegmenter.foreground(src) }.getOrNull()
         val f = fg ?: throw last ?: IllegalStateException("scontorno fallito")
-        return Subjects(trim(f), split(f))
+        val sx = f.width.toFloat() / photo.width; val sy = f.height.toFloat() / photo.height
+        return Subjects(trim(f), split(f, faces.map { floatArrayOf(it[0] * sx, it[1] * sy, it[2] * sx) }))
     }
 
-    /** Separa il primo piano in soggetti: componenti collegate della maschera (su una griglia ridotta). */
-    private fun split(fg: Bitmap): List<Subject> {
+    /**
+     * Pixel di una zona divisi fra i visi che contiene: ognuno va al viso più vicino, con la distanza misurata in
+     * «lati del viso» (un viso piccolo, il neonato, si prende meno spazio) e in verticale contata a metà (il corpo
+     * sta sotto il viso). Torna, per ogni pixel della griglia, l'indice del viso (−1 = fuori).
+     */
+    internal fun assignToFaces(on: BooleanArray, lab: IntArray, id: Int, gw: Int, gh: Int, fc: List<FloatArray>): IntArray {
+        val own = IntArray(gw * gh) { -1 }
+        for (q in 0 until gw * gh) {
+            if (lab[q] != id) continue
+            val x = (q % gw).toFloat(); val y = (q / gw).toFloat()
+            var best = -1; var bd = Float.MAX_VALUE
+            for ((i, c) in fc.withIndex()) {
+                val dx = (x - c[0]) / c[2]
+                // sopra il viso pesa pieno (capelli, non il vicino), sotto a metà
+                val dy = (y - c[1]) / c[2] * (if (y > c[1]) 0.5f else 1f)
+                val d = dx * dx + dy * dy
+                if (d < bd) { bd = d; best = i }
+            }
+            own[q] = best
+        }
+        // per ogni viso resta solo il pezzo collegato al viso (niente briciole staccate)
+        val keep = IntArray(gw * gh) { -1 }
+        val stack = IntArray(gw * gh)
+        for ((i, c) in fc.withIndex()) {
+            var st = (c[1].toInt().coerceIn(0, gh - 1)) * gw + c[0].toInt().coerceIn(0, gw - 1)
+            if (own[st] != i) {
+                // centro del viso fuori dalla maschera: il pixel suo più vicino
+                var bd = Int.MAX_VALUE
+                for (q in own.indices) if (own[q] == i) {
+                    val d = (q % gw - c[0].toInt()).let { it * it } + (q / gw - c[1].toInt()).let { it * it }
+                    if (d < bd) { bd = d; st = q }
+                }
+                if (own[st] != i) continue
+            }
+            var sp = 0; stack[sp++] = st; keep[st] = i
+            while (sp > 0) {
+                val q = stack[--sp]; val x = q % gw; val y = q / gw
+                if (x > 0 && own[q - 1] == i && keep[q - 1] < 0) { keep[q - 1] = i; stack[sp++] = q - 1 }
+                if (x < gw - 1 && own[q + 1] == i && keep[q + 1] < 0) { keep[q + 1] = i; stack[sp++] = q + 1 }
+                if (y > 0 && own[q - gw] == i && keep[q - gw] < 0) { keep[q - gw] = i; stack[sp++] = q - gw }
+                if (y < gh - 1 && own[q + gw] == i && keep[q + gw] < 0) { keep[q + gw] = i; stack[sp++] = q + gw }
+            }
+        }
+        return keep
+    }
+
+    /** Separa il primo piano in soggetti: componenti collegate della maschera (su una griglia ridotta), poi una persona per viso. */
+    private fun split(fg: Bitmap, faces: List<FloatArray> = emptyList()): List<Subject> {
         val w = fg.width; val h = fg.height
         val k = max(1, max(w, h) / 384)
         val gw = w / k; val gh = h / k
@@ -102,8 +153,43 @@ object Segmenter {
         }
         val total = boxes.sumOf { it[4] }.coerceAtLeast(1)
         val out = ArrayList<Subject>()
+        // visi sulla griglia ridotta, ognuno nella zona che lo contiene (o la più vicina entro mezzo viso)
+        val fcAll = faces.map { floatArrayOf(it[0] / k, it[1] / k, (it[2] / k).coerceAtLeast(2f)) }
+        fun zoneOf(c: FloatArray): Int {
+            val cx = c[0].toInt().coerceIn(0, gw - 1); val cy = c[1].toInt().coerceIn(0, gh - 1)
+            if (lab[cy * gw + cx] >= 0) return lab[cy * gw + cx]
+            val rr = (c[2] / 2).toInt().coerceAtLeast(1)
+            for (d in 1..rr) for (yy in cy - d..cy + d) for (xx in cx - d..cx + d)
+                if (xx in 0 until gw && yy in 0 until gh && lab[yy * gw + xx] >= 0) return lab[yy * gw + xx]
+            return -1
+        }
+        val facesIn = HashMap<Int, MutableList<FloatArray>>()
+        for (c in fcAll) { val z = zoneOf(c); if (z >= 0) facesIn.getOrPut(z) { ArrayList() }.add(c) }
         for ((id, bx) in boxes.withIndex()) {
             if (bx[4] < total * 0.03f) continue  // briciole
+            val fc = facesIn[id]
+            if (fc != null && fc.size >= 2) {
+                val keep = assignToFaces(on, lab, id, gw, gh, fc)
+                for (i in fc.indices) {
+                    var gx0 = gw; var gy0 = gh; var gx1 = -1; var gy1 = -1; var cnt = 0
+                    for (q in keep.indices) if (keep[q] == i) {
+                        val x = q % gw; val y = q / gw; cnt++
+                        gx0 = min(gx0, x); gy0 = min(gy0, y); gx1 = max(gx1, x); gy1 = max(gy1, y)
+                    }
+                    if (cnt < total * 0.01f) continue
+                    val x0 = gx0 * k; val y0 = gy0 * k
+                    val x1 = min(w, (gx1 + 1) * k); val y1 = min(h, (gy1 + 1) * k)
+                    val cw = x1 - x0; val ch = y1 - y0
+                    if (cw < 4 || ch < 4) continue
+                    val cp = IntArray(cw * ch)
+                    for (y in 0 until ch) for (x in 0 until cw) {
+                        val gx = min(gw - 1, (x0 + x) / k); val gy = min(gh - 1, (y0 + y) / k)
+                        cp[y * cw + x] = if (keep[gy * gw + gx] == i) px[(y0 + y) * w + x0 + x] else 0
+                    }
+                    out.add(Subject(Bitmap.createBitmap(cp, cw, ch, Bitmap.Config.ARGB_8888), x0, y0))
+                }
+                continue
+            }
             val x0 = bx[0] * k; val y0 = bx[1] * k
             val x1 = min(w, (bx[2] + 1) * k); val y1 = min(h, (bx[3] + 1) * k)
             val cw = x1 - x0; val ch = y1 - y0

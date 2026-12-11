@@ -342,13 +342,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 val photo = Segmenter.decode(ctx, uri, 2048)
-                val res = Segmenter.subjects(photo)
+                // visi nella foto: le persone abbracciate (o un bimbo in braccio) si separano una per viso
+                val faces = runCatching {
+                    if (!depthEng.hasLandmarks) emptyList() else {
+                        val small = Segmenter.decode(ctx, uri, 1280)
+                        val k = photo.width.toFloat() / small.width
+                        Landmarks(ctx, depthEng.faceTask, depthEng.handTask).faces(small, 6).map { p ->
+                            val b = Landmarks.box(p, 1f)
+                            floatArrayOf((b[0] + b[2]) / 2 * k, (b[1] + b[3]) / 2 * k, maxOf(b[2] - b[0], b[3] - b[1]) * k)
+                        }
+                    }
+                }.getOrDefault(emptyList())
+                val res = Segmenter.subjects(photo, faces)
                 withContext(Dispatchers.Main) {
                     cutSource = photo; cutAll = res.all; cutSubjects.addAll(res.subjects)
                     cutMsg = when (res.subjects.size) {
                         0 -> "Nessun soggetto riconosciuto: prova una foto con l'oggetto più grande e uno sfondo più semplice."
                         1 -> "Soggetto trovato."
-                        else -> "Trovati ${res.subjects.size} soggetti: tienili tutti o scegline uno."
+                        else -> "Trovati ${res.subjects.size} soggetti" + (if (faces.size >= 2) " (una persona per viso)" else "") +
+                            ": scegline uno per il 3D. Una persona per volta dà volti molto più definiti."
                     }
                     cutBusy = false
                     if (res.subjects.isNotEmpty()) saveCutout()
@@ -1022,7 +1034,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // tre domini (umano, oggetti, natura): la foto (etichette ML Kit) e la libreria (famiglie dei candidati) si
         // correggono a vicenda; poi il dominio deciso abbassa i candidati di un altro dominio
-        val dom = Domain.decide(runCatching { web.rawLabels(fg) }.getOrDefault(emptyList()), cands.map { it.fam to it.score })
+        // votano solo i candidati che somigliano davvero: una ciabatta al 24% non deve spostare una foto di persone
+        val dom = Domain.decide(runCatching { web.rawLabels(fg) }.getOrDefault(emptyList()),
+            cands.filter { it.score >= LibMatch.weakAt(it.dino) }.map { it.fam to it.score })
         report?.put("dominio", Domain.toJson(dom))
         val best = cands.map { it.copy(score = it.score * Domain.factor(dom, it.fam)) }.maxByOrNull { it.score } ?: return null
         report?.put("libreria", JSONObject().put("candidati", JSONArray((mine.map { m ->
@@ -2173,7 +2187,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.Main) { step(id, "Scontorno del soggetto…") }
                     val photo = Segmenter.decode(File(dir, "input_0.jpg"), 1536)
                     // come TripoSG: soggetto centrato, 10% di margine per lato, fondo bianco
-                    val prep = Segmenter.prepare(photo, 256, 1f / 1.2f, bg = 255)
+                    val prep = if (pureTripoSG) {
+                        // come il TripoSG originale: solo scontorno e ritaglio, la foto non si ritocca
+                        synchronized(Preprocess) {
+                            val was = Preprocess.enabled
+                            Preprocess.enabled = false
+                            try { Segmenter.prepare(photo, 256, 1f / 1.2f, bg = 255) } finally { Preprocess.enabled = was }
+                        }
+                    } else Segmenter.prepare(photo, 256, 1f / 1.2f, bg = 255)
                     File(dir, "prep.png").outputStream().use { prep.preview.compress(Bitmap.CompressFormat.PNG, 100, it) }
                     Segmenter.saveDiagnostics(File(dir, "diagnosi"), "ingresso_TripoSG", photo, prep)
                     withContext(Dispatchers.Main) {
@@ -2402,6 +2423,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun shown(m: Mesh?): Mesh? = if (m != null && whiteFinish) Mesh(m.pos, m.idx, FloatArray(m.pos.size) { WHITE }) else m
 
     /** Pre-elaborazione delle foto prima del motore (buchi, bordi, luce, riduzione di qualità). */
+    /**
+     * «TripoSG originale»: la forma esce dal motore e non si tocca più (niente pre-elaborazione della luce, rifilo
+     * della sagoma, profondità, testa, mani, scalpello, dettaglio dalle ombre). Restano colori dalla foto, misura e
+     * chiusura per la stampa. Predefinito: su foto vere le passate in più peggioravano la forma del motore.
+     */
+    var pureTripoSG by mutableStateOf(prefs.getBoolean("pureSG", true))
+        private set
+    fun updatePureTripoSG(on: Boolean) { pureTripoSG = on; prefs.edit().putBoolean("pureSG", on).apply() }
+
     var enhanceInput by mutableStateOf(prefs.getBoolean("enhance", true).also { Preprocess.enabled = it })
         private set
     fun updateEnhanceInput(on: Boolean) { enhanceInput = on; Preprocess.enabled = on; prefs.edit().putBoolean("enhance", on).apply() }
@@ -2503,6 +2533,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f.coerceIn(0f, 1f) }
         }
         val pc = photoColorizer(store.dir(id), n, sgMode, showP)
+        val pure = sgMode && pureTripoSG
         var grid = grid0
         val notesExtra = ArrayList<String>()
         wideAngleNote(store.dir(id))?.let { notesExtra.add(it) }
@@ -2519,7 +2550,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (pc.photoCount > 1) notesExtra.add("Foto allineate al modello: ${pc.fittedCount} di ${pc.photoCount}" +
                 (if (pc.fittedCount < pc.photoCount) " (le altre non combaciano con la sagoma e sono state ignorate)." else "."))
-            if (fitSilhouette) {
+            if (fitSilhouette && !pure) {
                 showP("Rifilo la sagoma sulle foto…", 0f)
                 val g2 = grid.copyOf()
                 val rem = pc.carve(g2, n, thr, r, 6, if (sgMode) 0.85f else 0f)
@@ -2537,7 +2568,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val report = JSONObject().put("motore", if (sgMode) "TripoSG" else "TripoSR").put("griglia", n).put("foto", (pc?.allFits()?.size ?: 0))
         if (sgMode) runCatching { report.put("varianti", JSONObject(File(store.dir(id), "varianti.json").readText())) }
         val tGuide = System.currentTimeMillis()
-        if (pc != null && (guideDepth || guideLib || guideHandParts || guideHead)) runCatching {
+        if (pure) notesExtra.add(0, "TripoSG originale: forma del motore lasciata com'è (niente guida, testa, scalpello, rifilo). " +
+            "Le passate in più si riaccendono da Opzioni → «TripoSG originale».")
+        if (!pure && pc != null && (guideDepth || guideLib || guideHandParts || guideHead)) runCatching {
             val fits = pc.allFits()
             val mf = fits.firstOrNull { it.photo.isMain } ?: return@runCatching
             report.put("allineamento_foto", mf.iou.toDouble())
@@ -2561,6 +2594,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             notesExtra.addAll(out.notes)
             report.put("guida", JSONObject(out.stats.mapValues { (_, v) -> if (v is Map<*, *>) JSONObject(v) else v }))
             out.source?.let { src -> densFn = { pts -> dens(src(pts)) } }
+            if (out.faces.size >= 2) notesExtra.add(0, "Nella foto ci sono ${out.faces.size} persone: il motore vede tutta la scena in 224 px, " +
+                "quindi ogni viso ha poche decine di pixel. Per volti definiti: Immagini → «Leva lo sfondo» → scegli una persona → 3D.")
             // testa completa dai punti del viso: riempie il retro e i lati che la foto non vede (solo aggiunge)
             val tpl = if (guideHead && out.faces.isNotEmpty()) headTemplate() else null
             if (guideHead && out.faces.isNotEmpty() && tpl == null)
@@ -2588,9 +2623,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         // testa tagliata dal bordo): sotto il 60% è un'altra cosa, sopra si usa ritagliata sulla sagoma
                         agree < Thresholds.HEAD_MIN_INSIDE -> notesExtra.add("$tag: non usata, cadrebbe fuori dalla sagoma (${(agree * 100).roundToInt()}%).")
                         else -> {
-                            val g = HeadFit.guide(fit, mf.view, Thresholds.HEAD_STRENGTH, k, thr, mf.photo.prep.mask)
+                            val g = HeadFit.guide(fit, mf.view, Thresholds.HEAD_STRENGTH, k, thr, mf.photo.prep.mask, pts)
                             val ch = HeadFit.apply(grid, n, r, g)
-                            guides.add(g); js.put("celle_aggiunte", ch).put("fascia", Thresholds.headBand(agree))
+                            val cut = HeadFit.lastRemoved
+                            if (cut > 0) notesExtra.add("$tag: tolta la «maschera» davanti al viso ($cut celle oltre la testa adattata).")
+                            guides.add(g); js.put("celle_aggiunte", ch).put("celle_tolte_viso", cut).put("fascia", Thresholds.headBand(agree))
                             notesExtra.add("$tag: retro e lati completati dalla testa adattata ai punti del viso" +
                                 (if (fit.densePoints > 0) " (rifinita su ${fit.densePoints} punti)" else "") +
                                 " (accordo ${(agree * 100).roundToInt()}%: ${Thresholds.headBand(agree)}, " +
@@ -2644,9 +2681,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val b = baseOf(pts)
                 (if (photoColors) pc?.let { runCatching { it.apply(pts, b) }.getOrNull() } else null) ?: b
             },
-            densityFn = if (refineSurface) densFn else null,
-            sculpt = refineSurface && sculptSurface,
-            shadeFn = if (photoDetail > 0f && pc != null) { w -> runCatching { pc.shading(w) }.getOrNull() } else null,
+            densityFn = if (refineSurface) densFn else null,  // nell'originale è il campo del motore e basta: è come la decodifica fine di TripoSG
+            sculpt = refineSurface && sculptSurface && !pure,
+            shadeFn = if (photoDetail > 0f && pc != null && !pure) { w -> runCatching { pc.shading(w) }.getOrNull() } else null,
             shadeStrength = photoDetail / 0.6f,
             shadeExclude = shadeExclude, shadeDenoise = denoisePasses(store.dir(id)),
             progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
@@ -2690,7 +2727,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .put("note", JSONArray(warn)).put("versione_app", BuildConfig.VERSION_NAME)
                 .put("opzioni", JSONObject().put("profondita", guideDepth).put("forza", guideStrength.toDouble()).put("viso", guideFace)
                     .put("preelaborazione", enhanceInput).put("mani", guideHands).put("mani_ricostruite", guideHandParts).put("testa_dai_punti", guideHead).put("retro_libreria", guideLib).put("acceleratore", accel)
-                    .put("scalpello", refineSurface && sculptSurface).put("dettaglio_foto", photoDetail.toDouble())
+                    .put("originale", pure).put("scalpello", refineSurface && sculptSurface && !pure).put("dettaglio_foto", photoDetail.toDouble())
                     .put("escludi_disegni", shadeExclude).put("riduzione_rumore", listOf("spenta", "automatica", "sempre")[shadeDenoise])
                     .put("passate_rumore", denoisePasses(dir)))
             if (reportShot) report.put("scatto", shotReport(dir))

@@ -122,7 +122,7 @@ object GuideRunner {
             show("Cerco viso e mani nella foto…")
             val hi = Bitmap.createBitmap(ph.px, ph.w, ph.h, Bitmap.Config.ARGB_8888)
             val base = Bitmap.createScaledBitmap(hi, photoW, photoH, true)
-            if (opts.face || opts.head) faces = lm.faces(base)
+            if (opts.face || opts.head) faces = lm.faces(base, 4)  // famiglie: anche il terzo viso (il neonato)
             if (opts.hands) hands = lm.hands(base)
             // seconda passata: in una foto a figura intera il viso è piccolo (poche decine di pixel) e i punti sono
             // approssimativi. Si rifanno su un ritaglio ingrandito preso dalla foto a piena risoluzione.

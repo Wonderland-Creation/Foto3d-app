@@ -1133,6 +1133,13 @@ private fun SettingsScreen(vm: AppViewModel) {
                 else -> "Nessuna impostazione nel file: decide il programma di stampa."
             } + " Vale per i 3MF creati da ora (Bambu Studio e Orca lo leggono).")
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.pureTripoSG, { vm.updatePureTripoSG(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("TripoSG originale (consigliato)")
+            }
+            Hint("La forma esce dal motore e resta così: niente ritocchi alla foto, profondità, testa adattata, mani, " +
+                "scalpello o rifilo. Restano colori, misura e chiusura per la stampa. Spegnilo per provare le passate in più.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.refineSurface, { vm.updateRefine(it) })
                 Spacer(Modifier.width(10.dp))
                 Text("Rifinitura sulla superficie vera")
