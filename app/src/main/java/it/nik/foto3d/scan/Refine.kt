@@ -153,6 +153,9 @@ object Refine {
         return true
     }
 
+    /** Profondità (metri lungo -Z) della superficie del volume vista dal pixel (xc, yc) della camera; 0 = niente. */
+    internal fun castRayDepth(fu: Fusion, pose: FloatArray, xc: Float, yc: Float): Float = castRay(fu, pose, xc, yc)
+
     /**
      * Raggio dalla camera per il pixel (xc, yc) a z = -1 (convenzione di Fusion): primo passaggio da fuori (< 0)
      * a dentro (> 0) fra voxel visti, con interpolazione lineare dello zero. Ritorna la profondità lungo -Z della

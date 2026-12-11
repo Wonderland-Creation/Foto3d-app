@@ -80,32 +80,38 @@ object ScanExport {
      * distribuite su tutta la scansione. Se qualcosa va storto (memoria compresa) la mesh resta com'era.
      */
     private fun multiView(m: Mesh, kfs: List<Keyframe>, out: File, voxel: Float, progress: (Float) -> Unit): MvsRefine.Out? {
-        val avail = kfs.filter { File(out, "frames/${it.file}").exists() }
-        if (avail.size < 3) return null
-        val maxFrames = 48
-        val use = if (avail.size <= maxFrames) avail else List(maxFrames) { avail[(it * avail.size) / maxFrames] }
         val backup = m.pos.copyOf()
         return try {
-            val views = use.mapNotNull { k ->
-                val bmp = runCatching { BitmapFactory.decodeFile(File(out, "frames/${k.file}").path) }.getOrNull() ?: return@mapNotNull null
-                try {
-                    val w = bmp.width; val h = bmp.height
-                    val px = IntArray(w * h); bmp.getPixels(px, 0, w, 0, 0, w, h)
-                    val g = ByteArray(w * h)
-                    for (i in px.indices) {
-                        val c = px[i]
-                        g[i] = ((((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8).toByte()
-                    }
-                    // intrinseci della foto chiave riferiti a k.w × k.h: portati alla foto decodificata
-                    val sx = w.toFloat() / k.w; val sy = h.toFloat() / k.h
-                    MvsRefine.View(g, w, h, k.fx * sx, k.fy * sy, k.cx * sx, k.cy * sy, k.pose)
-                } finally { bmp.recycle() }
-            }
+            val views = loadViews(kfs, out)
             if (views.size < 3) null else MvsRefine.run(m, views, voxel, progress = progress)
         } catch (e: Throwable) {
             System.arraycopy(backup, 0, m.pos, 0, backup.size)
             if (e is InterruptedException) throw e
             null
+        }
+    }
+
+    /**
+     * Foto chiave in scala di grigi a piena risoluzione, fino a [maxFrames] distribuite su tutta la scansione,
+     * con gli intrinseci portati alla foto decodificata. Per la fotogrammetria densa e la rifinitura multivista.
+     */
+    fun loadViews(kfs: List<Keyframe>, out: File, maxFrames: Int = 48): List<MvsRefine.View> {
+        val avail = kfs.filter { File(out, "frames/${it.file}").exists() }
+        val use = if (avail.size <= maxFrames) avail else List(maxFrames) { avail[(it * avail.size) / maxFrames] }
+        return use.mapNotNull { k ->
+            val bmp = runCatching { BitmapFactory.decodeFile(File(out, "frames/${k.file}").path) }.getOrNull() ?: return@mapNotNull null
+            try {
+                val w = bmp.width; val h = bmp.height
+                val px = IntArray(w * h); bmp.getPixels(px, 0, w, 0, 0, w, h)
+                val g = ByteArray(w * h)
+                for (i in px.indices) {
+                    val c = px[i]
+                    g[i] = ((((c shr 16) and 0xFF) * 77 + ((c shr 8) and 0xFF) * 150 + (c and 0xFF) * 29) shr 8).toByte()
+                }
+                // intrinseci della foto chiave riferiti a k.w × k.h: portati alla foto decodificata
+                val sx = w.toFloat() / k.w; val sy = h.toFloat() / k.h
+                MvsRefine.View(g, w, h, k.fx * sx, k.fy * sy, k.cx * sx, k.cy * sy, k.pose)
+            } finally { bmp.recycle() }
         }
     }
 

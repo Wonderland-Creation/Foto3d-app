@@ -28,6 +28,9 @@ import it.nik.foto3d.engine.ImageEngine
 import it.nik.foto3d.engine.Catalog
 import it.nik.foto3d.engine.DepthEngine
 import it.nik.foto3d.engine.Fidelity
+import it.nik.foto3d.engine.HairSegmenter
+import it.nik.foto3d.engine.HairSplit
+import it.nik.foto3d.engine.PhotoColor
 import it.nik.foto3d.engine.Domain
 import it.nik.foto3d.engine.GuideRunner
 import it.nik.foto3d.engine.HandParts
@@ -43,7 +46,6 @@ import it.nik.foto3d.engine.Thresholds
 import it.nik.foto3d.engine.LibMatch
 import it.nik.foto3d.engine.Library
 import it.nik.foto3d.engine.Parts
-import it.nik.foto3d.engine.PhotoColor
 import it.nik.foto3d.engine.Preprocess
 import it.nik.foto3d.engine.PromptTranslator
 import it.nik.foto3d.engine.PromptParser
@@ -918,7 +920,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val meta = JSONObject(mf.readText())
                 val sizes = meta.optJSONObject("files") ?: JSONObject()
                 val list = listOf("depth_anything_v2_small.onnx", "face_landmarker.task", "hand_landmarker.task",
-                    OfflineSegmenter.FILE).filter { sizes.has(it) }
+                    OfflineSegmenter.FILE, HairSegmenter.FILE).filter { sizes.has(it) }
                 val total = list.sumOf { sizes.optLong(it) }.coerceAtLeast(1)
                 var done = 0L
                 for (name in list) {
@@ -2566,7 +2568,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val dir = store.dir(id)
         res.mesh.save(File(dir, "preview.bin"))
         MeshIO.writeStl(res.mesh, File(dir, "modello.stl"))
-        MeshIO.write3mf(res.mesh, File(dir, "modello.3mf"), j.name)
+        // capelli a parte: triangoli dei capelli dipinti per il filamento 2 nel 3MF (serve il segmentatore dei capelli)
+        val hair = if (pc != null && HairSegmenter.available(ctx)) runCatching {
+            showP("Capelli a parte…", 0.97f)
+            hairLabels(pc, res.toPrint, res.mesh)
+        }.onFailure { report.put("errore_capelli", it.message ?: "") }.getOrNull() else null
+        MeshIO.write3mf(res.mesh, File(dir, "modello.3mf"), j.name, hair?.tri)
+        File(dir, "capelli.bin").delete()
+        if (hair != null) {
+            runCatching { saveHair(dir, res.mesh, hair.tri) }
+            notesExtra.add("Capelli a parte: nel 3MF i capelli (${(hair.share * 100).roundToInt()}% della superficie) sono dipinti per il " +
+                "filamento 2. In Bambu Studio dai al filamento 2 il colore dei capelli (aggiungilo se c'è un solo filamento).")
+            report.put("capelli", JSONObject().put("triangoli", hair.hairTris).put("quota", hair.share.toDouble()))
+        }
         // per la texture dalle foto (GLB): da mm di stampa a coordinate modello, dove le foto sono allineate
         if (pc != null) runCatching { saveTexTransform(dir, res.toPrint, n, sgMode, res.mesh) }
         val warn = ArrayList(res.warnings)
@@ -3357,6 +3371,51 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Salva la trasformazione mm di stampa → coordinate modello (affine: orientamento, scala, appoggio), ricavata da
      * toPrint su quattro punti e invertita. Senza questo file l'esportazione GLB usa i colori dei vertici come prima.
      */
+    /** Da mm di stampa a coordinate del modello (inversa della trasformazione affine [toPrint]). */
+    private fun printToWorld(toPrint: (FloatArray) -> FloatArray): (FloatArray) -> FloatArray {
+        val o = toPrint(floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f))
+        val m = DoubleArray(9)
+        for (c in 0..2) for (r in 0..2) m[r * 3 + c] = (o[(c + 1) * 3 + r] - o[r]).toDouble()
+        val det = m[0] * (m[4] * m[8] - m[5] * m[7]) - m[1] * (m[3] * m[8] - m[5] * m[6]) + m[2] * (m[3] * m[7] - m[4] * m[6])
+        require(kotlin.math.abs(det) > 1e-12) { "trasformazione degenere" }
+        val inv = floatArrayOf(
+            ((m[4] * m[8] - m[5] * m[7]) / det).toFloat(), ((m[2] * m[7] - m[1] * m[8]) / det).toFloat(), ((m[1] * m[5] - m[2] * m[4]) / det).toFloat(),
+            ((m[5] * m[6] - m[3] * m[8]) / det).toFloat(), ((m[0] * m[8] - m[2] * m[6]) / det).toFloat(), ((m[2] * m[3] - m[0] * m[5]) / det).toFloat(),
+            ((m[3] * m[7] - m[4] * m[6]) / det).toFloat(), ((m[1] * m[6] - m[0] * m[7]) / det).toFloat(), ((m[0] * m[4] - m[1] * m[3]) / det).toFloat())
+        return { mm ->
+            val w = FloatArray(mm.size)
+            for (v in 0 until mm.size / 3) {
+                val x = mm[v * 3] - o[0]; val y = mm[v * 3 + 1] - o[1]; val z = mm[v * 3 + 2] - o[2]
+                for (r in 0..2) w[v * 3 + r] = inv[r * 3] * x + inv[r * 3 + 1] * y + inv[r * 3 + 2] * z
+            }
+            w
+        }
+    }
+
+    /** Triangoli dei capelli del modello finito (vedi [HairSplit]), null se la foto non mostra capelli. */
+    private fun hairLabels(pc: PhotoColor, toPrint: (FloatArray) -> FloatArray, mesh: Mesh): HairSplit.Out? {
+        val world = printToWorld(toPrint)(mesh.pos)
+        val mp = pc.mainPixels(world) ?: return null
+        try {
+            val mask = HairSegmenter.mask(ctx, mp.image) ?: return null
+            return HairSplit.label(mesh.idx, mesh.vCount, mp.x, mp.y, mp.vis, mp.back, mask, mp.image.width, mp.image.height)
+        } finally { mp.image.recycle() }
+    }
+
+    /** capelli.bin: impronta del modello + un byte per triangolo (1 = capelli), per i 3MF esportati dopo. */
+    private fun saveHair(dir: File, mesh: Mesh, tri: BooleanArray) {
+        val head = (meshPrint(mesh) + "\n").toByteArray()
+        File(dir, "capelli.bin").outputStream().use { o -> o.write(head); o.write(ByteArray(tri.size) { if (tri[it]) 1 else 0 }) }
+    }
+
+    /** Capelli salvati per questo modello, se il modello non è cambiato da allora (Correggi riscrive tutto). */
+    private fun loadHair(id: String, m: Mesh): BooleanArray? {
+        val b = runCatching { store.file(id, "capelli.bin").takeIf { it.exists() }?.readBytes() }.getOrNull() ?: return null
+        val nl = b.indexOf('\n'.code.toByte()); if (nl < 0) return null
+        if (String(b, 0, nl) != meshPrint(m) || b.size - nl - 1 != m.tCount) return null
+        return BooleanArray(m.tCount) { b[nl + 1 + it].toInt() != 0 }
+    }
+
     private fun saveTexTransform(dir: File, toPrint: (FloatArray) -> FloatArray, n: Int, sgMode: Boolean, mesh: Mesh) {
         val o = toPrint(floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f))
         // colonne della matrice avanti
@@ -3440,7 +3499,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val f = store.file(id, "modello$tag${if (whiteFinish && format in setOf("obj", "ply")) "_bianco" else ""}.$format")
                 when (format) {
                     "stl" -> MeshIO.writeStl(m, f)
-                    "3mf" -> MeshIO.write3mf(m, f, j.name)
+                    "3mf" -> MeshIO.write3mf(m, f, j.name, if (m === full) loadHair(id, full) else null)
                     "obj" -> Light.writeObj(m, f, j.name)
                     "ply" -> Light.writePly(m, f)
                 }

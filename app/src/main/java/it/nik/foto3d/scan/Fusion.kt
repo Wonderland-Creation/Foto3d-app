@@ -114,6 +114,17 @@ class Fusion(val n: Int, val voxel: Float, val min: FloatArray) {
         frames++
     }
 
+    /**
+     * Vuoto deciso a voti (fotogrammetria senza profondità di ARCore): i voxel mai toccati dalla banda della
+     * superficie diventano «fuori» se almeno [minVotes] foto diverse li hanno attraversati prima della superficie.
+     */
+    fun applyCarveVotes(votes: ByteArray, minVotes: Int) {
+        for (q in f.indices) {
+            if (w[q].toInt() != 0) continue
+            if ((votes[q].toInt() and 0xFF) >= minVotes) { f[q] = -1f; w[q] = 1 }
+        }
+    }
+
     private fun clip(o: Float, r: Float, lo: Float, hi: Float): Pair<Float, Float> {
         if (abs(r) < 1e-9f) return if (o in lo..hi) (-1e9f to 1e9f) else (1f to 0f)
         val a = (lo - o) / r; val b = (hi - o) / r

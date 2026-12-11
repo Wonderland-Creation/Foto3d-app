@@ -377,7 +377,8 @@ jobs:
             --repo "$GITHUB_REPOSITORY" --title "Aiuti per la forma" \
             --notes "Depth Anything V2 Small (Apache 2.0, conversione ONNX di onnx-community) e MediaPipe Face/Hand Landmarker (Apache 2.0) per la guida della forma sul telefono."
   scontorno:
-    # scontorno offline (solo la prima volta): ISNet «general use» (DIS, Apache 2.0), dal pacchetto di rembg.
+    # scontorno offline e capelli (solo la prima volta): ISNet «general use» (DIS, Apache 2.0), dal pacchetto di
+    # rembg, e il segmentatore dei capelli di MediaPipe (Apache 2.0).
     # Si aggiunge alla release degli aiuti già pubblicata: l'app lo scarica con «Riscarica / aggiorna gli aiuti».
     needs: aiuti
     if: ${{ !cancelled() }}
@@ -387,7 +388,8 @@ jobs:
         id: c
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          if gh release view "$TAG_AIUTI" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null | grep -qx isnet_general_use.onnx; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
+          a=$(gh release view "$TAG_AIUTI" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)
+          if echo "$a" | grep -qx isnet_general_use.onnx && echo "$a" | grep -qx hair_segmenter.tflite; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-python@v5
         if: steps.c.outputs.fatto == 'no'
         with: { python-version: "3.11" }
@@ -398,6 +400,8 @@ jobs:
           {
             mkdir -p sc && cd sc
             curl -fL --retry 4 -o isnet_general_use.onnx https://github.com/danielgatis/rembg/releases/download/v0.0.0/isnet-general-use.onnx
+            # capelli a parte: segmentatore dei capelli di MediaPipe (Apache 2.0)
+            curl -fL --retry 4 -o hair_segmenter.tflite https://storage.googleapis.com/mediapipe-models/image_segmenter/hair_segmenter/float32/latest/hair_segmenter.tflite
             gh release download "$TAG_AIUTI" --repo "$GITHUB_REPOSITORY" -p meta.json
             pip install numpy onnxruntime==1.20.1
             python - <<'PY'
@@ -421,6 +425,9 @@ jobs:
           meta.setdefault("files", {})["isnet_general_use.onnx"] = os.path.getsize("isnet_general_use.onnx")
           meta["segmenter"] = {"file": "isnet_general_use.onnx", "side": side, "input": s.get_inputs()[0].name, "inside": inside, "outside": outside}
           meta.setdefault("licenses", {})["segmenter"] = "ISNet general use (DIS, xuebinqin), Apache 2.0, ONNX dal pacchetto rembg"
+          assert os.path.getsize("hair_segmenter.tflite") > 100_000
+          meta["files"]["hair_segmenter.tflite"] = os.path.getsize("hair_segmenter.tflite")
+          meta["licenses"]["hair"] = "Google MediaPipe hair segmenter, Apache 2.0"
           json.dump(meta, open("meta.json", "w"))
           PY
           } 2>&1 | tee -a log.txt || { echo "::error title=Scontorno offline::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
@@ -430,7 +437,7 @@ jobs:
         run: |
           cd sc
           # prima il modello, poi meta.json (che dice all'app che c'è)
-          gh release upload "$TAG_AIUTI" isnet_general_use.onnx --repo "$GITHUB_REPOSITORY" --clobber
+          gh release upload "$TAG_AIUTI" isnet_general_use.onnx hair_segmenter.tflite --repo "$GITHUB_REPOSITORY" --clobber
           gh release upload "$TAG_AIUTI" meta.json --repo "$GITHUB_REPOSITORY" --clobber
   testa:
     # testa deformabile v2 (solo la prima volta): corrispondenze testa ↔ punti del viso trovate da MediaPipe sulle

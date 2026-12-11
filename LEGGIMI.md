@@ -43,6 +43,13 @@ Copyright © 2026 Wonderland-Creation. Tutti i diritti riservati (vedi `LICENSE`
   **Prova tutti i motori e tieni il più fedele**, sempre in «Rielabora», rifà il soggetto con i motori del
   telefono che mancano. Li fa uno alla volta, perché due insieme non stanno nella memoria. Alla fine la stella
   indica la versione migliore.
+- **Capelli a parte** (persone, TripoSR e TripoSG). Il segmentatore dei capelli di MediaPipe trova i capelli
+  nella foto principale. Davanti decide la foto; sulla nuca e dietro conta la fascia dei capelli vista nella
+  foto. Nel 3MF i triangoli dei capelli sono dipinti per il **filamento 2** (`paint_color`, come Bambu Studio e
+  Orca). In Bambu Studio basta dare al filamento 2 il colore dei capelli; se c'è un solo filamento, va aggiunto.
+  La mesh resta una sola e chiusa. Lo fa da solo se negli aiuti c'è il segmentatore: per chi ha già gli
+  aiuti, «Riscarica / aggiorna gli aiuti» lo scarica (meno di 1 MB). Vale anche per «Invia 3MF» del
+  modello pieno.
 - **Durante il calcolo** si vede la memoria dal vivo: quanta ne usa l'app e quanta ne resta ad Android.
   In rosso quando ne resta poca.
 
@@ -141,7 +148,19 @@ Dalla schermata iniziale: **Scanner 3D · gira attorno all'oggetto**.
    solo entro 2 voxel dalla superficie nota; le foto si fondono in un volume a **voxel metà** (1 mm nel cubo da
    25 cm). La forma resta quella misurata, il dettaglio arriva dalle foto. Nel risultato: da quante foto.
 
-6. **Dettaglio dal confronto fra le foto** (automatico, non serve scaricare niente): è la fotogrammetria vera.
+6. **Fotogrammetria densa** (automatica): per ogni foto chiave una mappa di profondità dal confronto con 4 foto
+   vicine (plane-sweep stereo, come COLMAP/OpenMVS, con le pose di ARCore). Un punto resta solo se almeno due
+   foto vicine lo vedono alla stessa profondità. Poi tutto si fonde nel volume.
+   - **Telefoni senza profondità di ARCore** (o profondità che non arriva): la forma viene tutta dalle foto.
+     Si cerca anche oltre il cubo, così lo sfondo con trama (tavolo, pavimento) svuota lo spazio attorno
+     all'oggetto. Un voxel diventa vuoto solo se lo dicono almeno 4 foto: un falso abbinamento da solo non
+     scava gallerie. Quello che nessuna foto vede (sotto l'oggetto) resta pieno fino al piano, quindi il
+     modello esce chiuso. Servono un oggetto con trama, uno sfondo non uniforme e tante foto da angolazioni vicine.
+     Prova sintetica (32 foto, senza profondità): nel prototipo la parte vista ha 0,6 mm di errore mediano e
+     l'85% entro 4 mm; il test richiede meno di 1,5 mm e almeno il 75%.
+   - **Con la profondità**: si cerca solo a ±4 voxel dalla superficie nota, a doppia risoluzione. È dettaglio
+     misurato che si aggiunge alla forma.
+7. **Dettaglio dal confronto fra le foto** (automatico, non serve scaricare niente): è la fotogrammetria vera.
    Ogni punto della superficie si sposta avanti o indietro lungo la sua normale, al massimo di 1,5 voxel, finché un
    quadratino 5×5 attorno a lui combacia nella foto che lo vede meglio e in altre 4 foto prese da angolazioni
    diverse (correlazione normalizzata, quindi indifferente all'esposizione). Prima di tutto ogni foto si riallinea

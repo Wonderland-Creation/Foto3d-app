@@ -75,7 +75,11 @@ object MeshIO {
     private fun xmlSafe(s: String) = s.replace(Regex("[<>&\"']"), "")
 
     /** 3MF minimale (unità mm), apribile da Bambu Studio / Handy, Orca, Prusa, Cura. */
-    fun write3mf(m: Mesh, f: File, name: String) {
+    /**
+     * [paint] = triangoli da stampare col filamento 2 (per esempio i capelli): attributo paint_color="8" di
+     * Bambu Studio / Orca («4» = filamento 1, «8» = filamento 2); gli altri restano col filamento dell'oggetto.
+     */
+    fun write3mf(m: Mesh, f: File, name: String, paint: BooleanArray? = null) {
         ZipOutputStream(BufferedOutputStream(FileOutputStream(f), 1 shl 16)).use { zip ->
             fun text(path: String, body: String) {
                 zip.putNextEntry(ZipEntry(path)); zip.write(body.toByteArray()); zip.closeEntry()
@@ -111,7 +115,9 @@ object MeshIO {
             for (t in 0 until m.tCount) {
                 w.write("     <triangle v1=\""); w.write(m.idx[t * 3].toString())
                 w.write("\" v2=\""); w.write(m.idx[t * 3 + 1].toString())
-                w.write("\" v3=\""); w.write(m.idx[t * 3 + 2].toString()); w.write("\"/>\n")
+                w.write("\" v3=\""); w.write(m.idx[t * 3 + 2].toString())
+                if (paint != null && t < paint.size && paint[t]) w.write("\" paint_color=\"8")
+                w.write("\"/>\n")
             }
             w.write("""    </triangles>
    </mesh>
