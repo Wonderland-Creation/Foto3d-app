@@ -106,6 +106,45 @@ class SculptTest {
         return if (syy > 0) Triple(sxy / sqrt(sxx * syy), sxy / syy, 0.0) else Triple(0.0, 0.0, sqrt(sxx / k))
     }
 
+    /** Ponte delle normali: con le normali vere dei bozzi, la sfera liscia li riprende nel verso e nella misura giusti. */
+    @Test
+    fun normalsBridgeRecoversBumps() {
+        val n = 81; val R = 30f; val c = 40f; val a = 0.8f; val f = 6
+        fun bump(x: Float, y: Float, z: Float): Float { val r = sqrt(x * x + y * y + z * z); return a * sin(f * acos(z / r)) * sin(f * atan2(y, x)) }
+        val grid = FloatArray(n * n * n) { q -> val i = q % n; val j = (q / n) % n; val k = q / (n * n); R - sqrt((i - c) * (i - c) + (j - c) * (j - c) + (k - c) * (k - c)) }
+        val m = SurfaceNets.build(grid, n)
+        Printable.taubin(m, 3, BooleanArray(m.vCount), 2)
+        for (v in 0 until m.vCount) {
+            val x = m.pos[v * 3] - c; val y = m.pos[v * 3 + 1] - c; val z = m.pos[v * 3 + 2] - c; val r = sqrt(x * x + y * y + z * z)
+            for (q in 0..2) m.pos[v * 3 + q] = c + (m.pos[v * 3 + q] - c) * R / r
+        }
+        val nor = Sculpt.vertexNormals(m)
+        val tn = FloatArray(m.vCount * 3); val vis = FloatArray(m.vCount)
+        val e = 1e-3f
+        for (v in 0 until m.vCount) {
+            val x = m.pos[v * 3] - c; val y = m.pos[v * 3 + 1] - c; val z = m.pos[v * 3 + 2] - c
+            fun F(px: Float, py: Float, pz: Float) = (R + bump(px, py, pz)) - sqrt(px * px + py * py + pz * pz)
+            var gx = F(x + e, y, z) - F(x - e, y, z); var gy = F(x, y + e, z) - F(x, y - e, z); var gz = F(x, y, z + e) - F(x, y, z - e)
+            val gl = sqrt(gx * gx + gy * gy + gz * gz); gx /= -gl; gy /= -gl; gz /= -gl
+            // stesso verso delle normali della mesh (nell'app lo sceglie l'allineamento)
+            val s = if (nor[v * 3] * x + nor[v * 3 + 1] * y + nor[v * 3 + 2] * z >= 0) 1f else -1f
+            tn[v * 3] = s * gx; tn[v * 3 + 1] = s * gy; tn[v * 3 + 2] = s * gz
+            vis[v] = if (x > 0.2f * R) 1f else 0f
+        }
+        val rep = Sculpt.normalDetail(m, nor, Sculpt.adjacency(m), BooleanArray(m.vCount), NormalSample(tn, vis, 1f, 0), 1f, 3f)
+        assertTrue(rep.note, rep.used)
+        closed(m)
+        var sxy = 0.0; var sxx = 0.0; var syy = 0.0
+        for (v in 0 until m.vCount) if (vis[v] > 0) {
+            val x = m.pos[v * 3] - c; val y = m.pos[v * 3 + 1] - c; val z = m.pos[v * 3 + 2] - c
+            val dd = (sqrt(x * x + y * y + z * z) - R).toDouble(); val b = bump(x, y, z).toDouble()
+            sxy += dd * b; sxx += dd * dd; syy += b * b
+        }
+        val corr = sxy / sqrt(sxx * syy); val amp = sxy / syy
+        assertTrue("correlazione col rilievo vero $corr", corr > 0.8)
+        assertTrue("ampiezza ricostruita $amp del rilievo vero", amp > 0.5)
+    }
+
     @Test
     fun shadingRecoversBumpsInTheRightDirectionAndSize() {
         // prima versione: correlazione 0,69, ampiezza 0,11 (vertici che inseguivano le normali a piccoli passi)
