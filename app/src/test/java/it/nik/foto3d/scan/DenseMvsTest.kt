@@ -19,22 +19,30 @@ class DenseMvsTest {
         val fu = Fusion(n, size / n, floatArrayOf(-size / 2, -size / 2, -size / 2))
         val out = DenseMvs.run(fu, scene.views(room = true), guide = null)
         val m = SurfaceNets.build(fu.finalFieldInPlace(), n)
-        val err = ArrayList<Float>()
+        // la parte che le camere vedono (sopra l'equatore: la camera più bassa è a -10°); sotto il volume resta
+        // pieno per scelta, come nello scanner con la profondità
+        val errUp = ArrayList<Float>(); var inner = 0
         for (v in 0 until m.vCount) {
             val x = fu.min[0] + (m.pos[v * 3] + 0.5f) * fu.voxel
             val y = fu.min[1] + (m.pos[v * 3 + 1] + 0.5f) * fu.voxel
             val z = fu.min[2] + (m.pos[v * 3 + 2] + 0.5f) * fu.voxel
-            err.add(abs(sqrt(x * x + y * y + z * z) - scene.rTrue(x, y, z)))
+            val r = sqrt(x * x + y * y + z * z); val rt = scene.rTrue(x, y, z)
+            if (y >= 0f) errUp.add(abs(r - rt))
+            if (rt - r > 0.006f) inner++     // superficie scavata dentro l'oggetto
         }
-        err.sort()
-        val med = if (err.isEmpty()) 1f else err[err.size / 2]
-        val near = err.count { it < 0.004f }.toFloat() / err.size.coerceAtLeast(1)
-        val msg = "mappe ${out.maps}/${out.tried}, vertici ${m.vCount}, errore mediano %.2f mm, entro 4 mm %.0f%%".format(med * 1000, near * 100)
+        errUp.sort()
+        val med = if (errUp.isEmpty()) 1f else errUp[errUp.size / 2]
+        val near = errUp.count { it < 0.004f }.toFloat() / errUp.size.coerceAtLeast(1)
+        val innerShare = inner.toFloat() / m.vCount.coerceAtLeast(1)
+        val msg = "mappe ${out.maps}/${out.tried}, vertici ${m.vCount}, parte vista: errore mediano %.2f mm, entro 4 mm %.0f%%, scavato dentro %.1f%%"
+            .format(med * 1000, near * 100, innerShare * 100)
         println("Fotogrammetria densa: $msg")
+        assertTrue(msg, out.mode == DenseMvs.Mode.PHOTOS_ONLY)
         assertTrue(msg, out.maps >= 16)
-        assertTrue(msg, m.vCount > 2000)
-        assertTrue(msg, med < 0.002f)
-        assertTrue(msg, near > 0.7f)
+        assertTrue(msg, errUp.size > 3000)
+        assertTrue(msg, med < 0.0015f)
+        assertTrue(msg, near > 0.75f)
+        assertTrue(msg, innerShare < 0.05f)
     }
 
     @Test
