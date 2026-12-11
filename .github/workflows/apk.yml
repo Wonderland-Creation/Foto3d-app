@@ -453,7 +453,7 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           a=$(gh release view "$TAG_AIUTI" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)
-          if echo "$a" | grep -qx sapiens_normal_0.3b.onnx && echo "$a" | grep -qx moge2_vits_normal.onnx; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
+          if echo "$a" | grep -qx sapiens_normal_0.3b.onnx; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
       - uses: actions/setup-python@v5
         if: steps.c.outputs.fatto == 'no'
         with: { python-version: "3.11" }
@@ -464,7 +464,8 @@ jobs:
           {
             mkdir -p nr && cd nr
             curl -fL --retry 4 -o sapiens_normal_0.3b.onnx https://huggingface.co/onnx-community/sapiens-normal-0.3b/resolve/main/onnx/model.onnx
-            curl -fL --retry 4 -o moge2_vits_normal.onnx https://huggingface.co/Heliosoph/moge-2-vits-normal-onnx/resolve/main/model.onnx
+            # MoGe-2 è facoltativa: se il download non riesce (pagina che chiede l'accesso) si va avanti con Sapiens
+            curl -fL --retry 4 -o moge2_vits_normal.onnx https://huggingface.co/Heliosoph/moge-2-vits-normal-onnx/resolve/main/model.onnx || rm -f moge2_vits_normal.onnx
             gh release download "$TAG_AIUTI" --repo "$GITHUB_REPOSITORY" -p meta.json
             pip install numpy onnxruntime==1.20.1
             python - <<'PY'
@@ -536,7 +537,10 @@ jobs:
                       break
               results.sort(reverse=True)
               assert results and results[0][0] > 0.3, (key, results)
-              sc, nk, oname = results[0]
+              # a parità (entro 0,01) vince la normalizzazione ufficiale del modello: sulle foto vere conta
+              pref = {"sapiens": "sapiens255", "moge": "imagenet"}.get(key)
+              top = results[0][0]
+              sc, nk, oname = next((r for r in results if r[1] == pref and r[0] >= top - 0.01), results[0])
               mean, std, s255 = norms[nk]
               return {"file": f, "input": ins[0].name, "output": oname, "layout": "nchw" if nchw else "nhwc", "h": int(H), "w": int(W),
                       "mean": mean, "std": std, "scale255": s255, "extra": extra, "sphere_agreement": sc, "license": lic}
@@ -548,12 +552,14 @@ jobs:
               ("sapiens", "sapiens_normal_0.3b.onnx", 1024, 768, "Meta Sapiens normal 0.3B, CC-BY-NC 4.0 (uso non commerciale), ONNX di onnx-community"),
               ("moge", "moge2_vits_normal.onnx", 672, 504, "Microsoft MoGe-2 ViT-S normal, MIT, ONNX di Heliosoph"),
           ]:
+              if not os.path.exists(f):
+                  print("::warning title=Normali " + key + "::modello non scaricato, salto", flush=True); continue
               try:
                   meta["normals"][key] = probe(key, f, H0, W0, lic)
                   meta["files"][f] = os.path.getsize(f); meta["licenses"]["normals_" + key] = lic; ok += 1
               except Exception as e:
                   print("::warning title=Normali " + key + "::" + repr(e)[:300], flush=True)
-                  os.remove(f)
+                  if os.path.exists(f): os.remove(f)
           assert ok > 0, "nessuna rete delle normali funziona"
           json.dump(meta, open("meta.json", "w"), indent=1)
           print(json.dumps(meta["normals"], indent=1))
