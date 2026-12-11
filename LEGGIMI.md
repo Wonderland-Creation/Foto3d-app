@@ -153,7 +153,11 @@ Dalla schermata iniziale: **Scanner 3D · gira attorno all'oggetto**.
    foto vicine lo vedono alla stessa profondità. Poi tutto si fonde nel volume.
    - **Telefoni senza profondità di ARCore** (o profondità che non arriva): la forma viene tutta dalle foto.
      Si cerca anche oltre il cubo, così lo sfondo con trama (tavolo, pavimento) svuota lo spazio attorno
-     all'oggetto. Servono un oggetto con trama, uno sfondo non uniforme e tante foto da angolazioni vicine.
+     all'oggetto. Un voxel diventa vuoto solo se lo dicono almeno 4 foto: un falso abbinamento da solo non
+     scava gallerie. Quello che nessuna foto vede (sotto l'oggetto) resta pieno fino al piano, quindi il
+     modello esce chiuso. Servono un oggetto con trama, uno sfondo non uniforme e tante foto da angolazioni vicine.
+     Prova sintetica (32 foto, senza profondità): nel prototipo la parte vista ha 0,6 mm di errore mediano e
+     l'85% entro 4 mm; il test richiede meno di 1,5 mm e almeno il 75%.
    - **Con la profondità**: si cerca solo a ±4 voxel dalla superficie nota, a doppia risoluzione. È dettaglio
      misurato che si aggiunge alla forma.
 7. **Dettaglio dal confronto fra le foto** (automatico, non serve scaricare niente): è la fotogrammetria vera.
