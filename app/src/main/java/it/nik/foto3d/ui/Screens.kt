@@ -937,6 +937,21 @@ private fun SettingsScreen(vm: AppViewModel) {
                     "16 bit".takeIf { vm.sgHasQ16 }, "piena precisione".takeIf { vm.sgHasFull }).joinToString(" · ")
             }, fontWeight = FontWeight.SemiBold)
             Hint("Motore molto più preciso di TripoSR (VAST-AI, licenza MIT). Si scarica una volta, poi funziona senza rete.")
+            Text("Qualità", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("bozza" to "Bozza", "normale" to "Normale", "alta" to "Alta", "massima" to "Massima").forEach { (k, l) ->
+                    FilterChip(vm.sgPreset == k, { vm.applySgPreset(k) }, label = { Text(l) })
+                }
+            }
+            Hint(when (vm.sgPreset) {
+                "bozza" -> "Per provare la foto: 512 gettoni, 10 passi, 4 bit. Pochi minuti, dettagli grossolani."
+                "normale" -> "1024 gettoni, 20 passi, 8 bit, griglia 257. Una sola variante."
+                "alta" -> "Consigliata. 2048 gettoni (la finezza con cui TripoSG è addestrato), 30 passi, 8 bit, griglia 385, " +
+                    "3 varianti: tiene la forma la cui sagoma combacia meglio con la foto. Circa 3-4 volte il tempo di «Normale»."
+                "massima" -> "2048 gettoni, 50 passi (come l'originale) con guida piena, 16 bit, griglia 513, 5 varianti. " +
+                    "Molto lenta: lasciala lavorare in secondo piano."
+                else -> "Personalizzata: hai cambiato a mano una delle voci qui sotto."
+            })
             Text("Precisione del motore", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("q4" to "Veloce · 4 bit", "q8" to "Alta · 8 bit", "q16" to "Molto alta · 16 bit", "fp32" to "Massima · 32 bit").forEach { (k, l) ->
@@ -996,6 +1011,14 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Text("Guida solo nei primi passi (più veloce)")
             }
             Hint("La guida «con e senza foto» serve dove si decide la forma; negli ultimi passi si salta: quasi metà del calcolo in meno.")
+            Text("Varianti (semi diversi)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1 to "×1", 3 to "×3", 5 to "×5").forEach { (k, l) ->
+                    FilterChip(vm.sgVariants == k, { vm.updateSgVariants(k) }, label = { Text(l) })
+                }
+            }
+            Hint("Ogni variante fa solo il primo 30% dei passi, poi si confronta la sua sagoma con la foto: prosegue solo la " +
+                "migliore. ×3 costa circa il 60% di tempo in più di ×1. Il confronto finisce nelle note del modello.")
             Text("Griglia della superficie", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(257 to "257", 385 to "385", 513 to "513").filter { it.first <= vm.sgMaxRes }.forEach { (k, l) ->

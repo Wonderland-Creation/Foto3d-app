@@ -189,9 +189,61 @@ class TripoSgEngine private constructor(ctx: Context) {
         val x = if (start != null && start.size == tokens * c) start.copyOf() else FloatArray(tokens * c) { rnd.nextGaussian().toFloat() }
         val from = if (start != null && start.size == tokens * c) startStep.coerceIn(0, steps) else 0
         val sig = sigmas(steps)
+        withStepper(cond, tokens, steps, tier, cfgFrac) { step ->
+            val n = x.size
+            val ve = FloatArray(n)  // velocità usata al passo (con la guida già applicata)
+            for (i in from until steps) {
+                step(x, i, ve)
+                checkpoint?.invoke(i + 1, x)
+                // anteprima: dove arriverebbe la forma proseguendo dritti fino alla fine (stima del pulito)
+                if (preview != null && i + 1 < steps && (i + 1) % previewEvery.coerceAtLeast(1) == 0) {
+                    val rest = stepSign * sig[i + 1]
+                    preview(i + 1, FloatArray(n) { x[it] + rest * ve[it] })
+                }
+                progress(i + 1, steps)
+            }
+        }
+        return x
+    }
+
+    /** Una variante dopo i primi passi: latente a metà strada (per proseguire) e stima della forma finale. */
+    class Partial(val seed: Long, val x: FloatArray, val clean: FloatArray)
+
+    /**
+     * «Varianti ×N»: con il trasformatore caricato una volta sola, ogni seme fa i primi [stopAt] passi (dove si decide
+     * la forma) e restituisce latente e stima della forma finale. Chi vince riparte con sample(start = x,
+     * startStep = stopAt): stessi passi, stesso risultato che avrebbe dato una generazione intera con quel seme.
+     */
+    fun screen(cond: Cond, tokens: Int, steps: Int, seeds: List<Long>, stopAt: Int, tier: Tier, cfgFrac: Float = 1f,
+               progress: (Int, Int) -> Unit): List<Partial> {
+        val c = channels
+        val sig = sigmas(steps)
+        val k = stopAt.coerceIn(1, steps)
+        val out = ArrayList<Partial>()
+        withStepper(cond, tokens, steps, tier, cfgFrac) { step ->
+            seeds.forEachIndexed { v, seed ->
+                val rnd = Random(seed)
+                val x = FloatArray(tokens * c) { rnd.nextGaussian().toFloat() }
+                val ve = FloatArray(x.size)
+                for (i in 0 until k) { step(x, i, ve); progress(v * k + i + 1, seeds.size * k) }
+                val rest = stepSign * sig[k]
+                out.add(Partial(seed, x, FloatArray(x.size) { x[it] + rest * ve[it] }))
+            }
+        }
+        return out
+    }
+
+    /**
+     * Apre il trasformatore e passa a [block] la funzione «un passo»: step(x, i, ve) aggiorna x sul posto e lascia in
+     * ve la velocità usata. cfgFrac: la guida «con/senza immagine» (due valutazioni) si fa solo nella prima parte dei
+     * passi, dove si decide la forma. Se il trasformatore accetta batch 2, con e senza immagine vanno in una chiamata.
+     */
+    private fun withStepper(cond: Cond, tokens: Int, steps: Int, tier: Tier, cfgFrac: Float,
+                            block: ((FloatArray, Int, FloatArray) -> Unit) -> Unit) {
+        val c = channels
+        val sig = sigmas(steps)
         val nCfg = kotlin.math.ceil(steps * cfgFrac.coerceIn(0.05f, 1f)).toInt().coerceIn(1, steps)
         val t0 = if (has(tier)) tier else listOf(Tier.Q16, Tier.Q8, Tier.Q4, Tier.FP32_LEAN).first { has(it) }
-        val name = t0.file
         // la versione veloce nuova e la piena precisione nuova accettano batch 2 (meta.json lo dice);
         // in modalità snella due chiamate da 1: le attivazioni del passo si dimezzano
         val batch2 = meta?.optBoolean("batch_dynamic", false) == true && !t0.lean
@@ -201,7 +253,7 @@ class TripoSgEngine private constructor(ctx: Context) {
         val shapeX = longArrayOf(1, tokens.toLong(), c.toLong())
         val shapeX2 = longArrayOf(2, tokens.toLong(), c.toLong())
         val g = guidance
-        session(name, t0.lean) { ses ->
+        session(t0.file, t0.lean) { ses ->
             fun runT(lat: FloatArray, ls: LongArray, ts: FloatArray, cnd: OnnxTensor): FloatArray =
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(lat), ls).use { tx ->
                     OnnxTensor.createTensor(env, FloatBuffer.wrap(ts), longArrayOf(ts.size.toLong())).use { tt ->
@@ -211,9 +263,8 @@ class TripoSgEngine private constructor(ctx: Context) {
             OnnxTensor.createTensor(env, FloatBuffer.wrap(cond.data), cond.shape).use { tc ->
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(FloatArray(half)), cond.shape).use { tu ->
                     OnnxTensor.createTensor(env, FloatBuffer.wrap(cond2), shape2).use { tc2 ->
-                        val n = x.size
-                        val ve = FloatArray(n)  // velocità usata al passo (con la guida già applicata)
-                        for (i in from until steps) {
+                        block { x, i, ve ->
+                            val n = x.size
                             val t = sig[i] * 1000f
                             val dt = stepSign * (sig[i] - sig[i + 1])
                             if (i < nCfg) {
@@ -231,19 +282,23 @@ class TripoSgEngine private constructor(ctx: Context) {
                                 System.arraycopy(v, 0, ve, 0, n)
                             }
                             for (k in 0 until n) x[k] += dt * ve[k]
-                            checkpoint?.invoke(i + 1, x)
-                            // anteprima: dove arriverebbe la forma proseguendo dritti fino alla fine (stima del pulito)
-                            if (preview != null && i + 1 < steps && (i + 1) % previewEvery.coerceAtLeast(1) == 0) {
-                                val rest = stepSign * sig[i + 1]
-                                preview(i + 1, FloatArray(n) { x[it] + rest * ve[it] })
-                            }
-                            progress(i + 1, steps)
                         }
                     }
                 }
             }
         }
-        return x
+    }
+
+    /** Occupazione res³ di un latente (positivo = dentro), coordinate dell'app: serve al confronto delle varianti. */
+    fun occupancy(latent: FloatArray, res: Int = 49): FloatArray {
+        val b = bounds
+        val step = 2f * b / (res - 1)
+        val pts = FloatArray(res * res * res * 3)
+        var q = 0
+        for (k in 0 until res) for (j in 0 until res) for (i in 0 until res) {
+            pts[q++] = -b + i * step; pts[q++] = -b + j * step; pts[q++] = -b + k * step
+        }
+        return Query(memory(latent)).use { it.values(pts) }
     }
 
     private fun floats(t: OnnxTensor): FloatArray { val fb = t.floatBuffer; return FloatArray(fb.remaining()).also { fb.get(it) } }
