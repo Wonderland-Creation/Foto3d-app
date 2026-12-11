@@ -2248,7 +2248,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     mlog.mark("carico ${tier.name} (${wMb} MB di pesi)")
                     // «Varianti ×N»: più semi fanno i primi passi, vince la sagoma più fedele alla foto, solo lei prosegue
                     var useSeed = seed; var useStart = start; var useStartStep = startStep
-                    if (ck == null && sgVariants > 1 && steps >= 4) {
+                    // nell'originale un seme solo, come TripoSG: le varianti costavano 5×15 passi (≈3 ore su CPU) per scegliere a occhio
+                    if (ck == null && sgVariants > 1 && steps >= 4 && !pureTripoSG) {
                         val nv = sgVariants
                         val stopAt = SeedScreen.screenSteps(steps)
                         val tScr = System.currentTimeMillis()
