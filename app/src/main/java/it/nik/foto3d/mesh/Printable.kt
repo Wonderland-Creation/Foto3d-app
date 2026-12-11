@@ -113,6 +113,11 @@ object Printable {
         shadeExclude: Boolean = true,
         /** Dettaglio dalla foto: passate di riduzione del rumore (0 = spento). */
         shadeDenoise: Int = 0,
+        /** Rilievo dalle normali stimate dalla rete: (punti nel modello, normali della mesh) → normali volute, o null. */
+        normalFn: ((FloatArray, FloatArray) -> NormalSample?)? = null,
+        normalStrength: Float = 1f,
+        /** spostamento massimo del rilievo dalle normali, in mm sul pezzo stampato */
+        normalMaxMm: Float = 1.2f,
     ): PrintResult {
         val warnings = ArrayList<String>()
         val g = FloatArray(field.size) { field[it] - thr }
@@ -178,6 +183,35 @@ object Printable {
                 .onFailure { warnings.add("Scalpello saltato: ${it.message}"); taubin(mesh, 1, fixed, p.up.axis) }
             else taubin(mesh, 1, fixed, p.up.axis)
         } else taubin(mesh, 6, fixed, p.up.axis)
+
+        // 6b. rilievo dalle normali della rete (ponte delle normali): dettaglio vero di viso, pieghe, capelli
+        if (normalFn != null) runCatching {
+            progress("Rilievo dalle normali della foto…", 0.73f)
+            val nor = Sculpt.vertexNormals(mesh)
+            val toW: (Float) -> Float = { c -> -radius + 2f * radius * c / (n - 1) }
+            val ns = normalFn(FloatArray(mesh.pos.size) { toW(mesh.pos[it]) }, nor)
+            when {
+                ns == null -> warnings.add("Rilievo dalle normali saltato: foto non allineata al modello.")
+                ns.agreement < 0.5f -> warnings.add("Rilievo dalle normali saltato: le normali della rete non vanno d'accordo con la forma " +
+                    "(accordo ${(ns.agreement * 100).roundToInt()}%).")
+                else -> {
+                    val adj = Sculpt.adjacency(mesh)
+                    val maxCells = (normalMaxMm / mmPerCell).coerceIn(1.5f, 8f)
+                    val rep = Sculpt.normalDetail(mesh, nor, adj, fixed, ns, normalStrength, maxCells)
+                    // la base resta piana: nessun vertice sotto il piano di taglio
+                    if (!baseLevel.isNaN()) {
+                        val a = p.up.axis
+                        for (v in 0 until mesh.vCount) {
+                            if (p.up.sign > 0 && mesh.pos[v * 3 + a] < baseLevel) mesh.pos[v * 3 + a] = baseLevel
+                            if (p.up.sign < 0 && mesh.pos[v * 3 + a] > baseLevel) mesh.pos[v * 3 + a] = baseLevel
+                        }
+                    }
+                    warnings.add(if (rep.used) "Rilievo dalle normali della foto (IA) su ${rep.vertices} punti, accordo con la forma " +
+                        "${(ns.agreement * 100).roundToInt()}%" + String.format(java.util.Locale.ITALIAN, ", rilievo medio %.2f mm.", rep.relief * mmPerCell)
+                        else "Rilievo dalle normali saltato: ${rep.note}.")
+                }
+            }
+        }.onFailure { warnings.add("Rilievo dalle normali saltato: ${it.message}") }
 
         // 7. colori (coordinate modello)
         val world = FloatArray(mesh.pos.size) { -radius + 2f * radius * mesh.pos[it] / (n - 1) }

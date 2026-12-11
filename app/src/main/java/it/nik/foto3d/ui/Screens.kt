@@ -1140,6 +1140,18 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint("La forma esce dal motore e resta così: niente ritocchi alla foto, profondità, testa adattata, mani, " +
                 "scalpello o rifilo. Restano colori, misura e chiusura per la stampa. Spegnilo per provare le passate in più.")
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.normalRelief, { vm.updateNormalRelief(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Rilievo dalle normali (IA)")
+            }
+            Hint("Una rete stima dalla foto le normali della superficie (Sapiens per le persone, MoGe-2 per gli oggetti), " +
+                "ogni viso anche da solo ad alta risoluzione; la mesh si scolpisce finché coincidono: occhi, labbra, " +
+                "pieghe e capelli veri. La forma d'insieme resta quella del motore. Serve scaricare gli aiuti.")
+            if (vm.normalRelief) {
+                Text("Forza del rilievo: ${(vm.normalStrength * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
+                Slider(vm.normalStrength, { vm.updateNormalStrength(it) }, valueRange = 0.2f..1f)
+            }
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.refineSurface, { vm.updateRefine(it) })
                 Spacer(Modifier.width(10.dp))
                 Text("Rifinitura sulla superficie vera")

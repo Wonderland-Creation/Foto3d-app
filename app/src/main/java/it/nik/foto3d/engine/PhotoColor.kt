@@ -355,6 +355,92 @@ class PhotoColor(
         return ShadeSample(lum, vis, chroma)
     }
 
+    /** La foto principale a piena risoluzione (pixel, lato) e il riquadro del soggetto in quei pixel, per le normali. */
+    class MainImage(val px: IntArray, val w: Int, val h: Int, val box: FloatArray, val scale: Float, val prep: Segmenter.Prepared)
+
+    fun mainImage(): MainImage? {
+        val ph = views.firstOrNull { it.isMain } ?: return null
+        val pr = ph.prep; val size = pr.size
+        var u0 = size; var v0 = size; var u1 = -1; var v1 = -1
+        for (v in 0 until size) for (u in 0 until size) if (pr.mask[v * size + u] > 0.5f) {
+            if (u < u0) u0 = u; if (u > u1) u1 = u; if (v < v0) v0 = v; if (v > v1) v1 = v
+        }
+        if (u1 < 0) return null
+        val pad = 0.04f * max(u1 - u0, v1 - v0)
+        val box = floatArrayOf(pr.toPhotoX(u0 - pad) * ph.scale, pr.toPhotoY(v0 - pad) * ph.scale,
+            pr.toPhotoX(u1 + 1 + pad) * ph.scale, pr.toPhotoY(v1 + 1 + pad) * ph.scale)
+        return MainImage(ph.px, ph.w, ph.h, box, ph.scale, pr)
+    }
+
+    /**
+     * Normali volute per i punti [world] (coordinate del modello) dalla mappa della rete: per ogni punto visibile
+     * dalla foto principale la normale stimata, portata negli assi del modello. Assi e versi della rete non sono
+     * noti a priori: fra le 48 combinazioni (permutazioni con segno) si tiene quella che va più d'accordo con le
+     * normali attuali della mesh [meshNor]; se nessuna va d'accordo (accordo medio sotto 0,5) le normali non si usano.
+     * Torna null se la foto non è allineata.
+     */
+    fun normalTargets(world: FloatArray, meshNor: FloatArray, nm: NormalEngine.NormalMap): it.nik.foto3d.mesh.NormalSample? {
+        val ph = views.firstOrNull { it.isMain } ?: return null
+        val f = fits[ph] ?: return null
+        if (f.iou < 0.7f) return null
+        val n = world.size / 3
+        val size = ph.prep.size
+        val g = 256
+        val cell = IntArray(n)
+        val front = FloatArray(g * g) { -Float.MAX_VALUE }
+        for (v in 0 until n) {
+            val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])
+            val gu = (u / size * g).toInt(); val gv = (vv / size * g).toInt()
+            cell[v] = if (gu in 0 until g && gv in 0 until g) gv * g + gu else -1
+            if (cell[v] >= 0) front[cell[v]] = max(front[cell[v]], f.depth(world[v * 3], world[v * 3 + 1]))
+        }
+        val vis = FloatArray(n); val raw = FloatArray(n * 3)
+        val s = FloatArray(3)
+        for (v in 0 until n) {
+            if (cell[v] < 0) continue
+            val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])
+            val a = ph.prep.mask[vv.toInt().coerceIn(0, size - 1) * size + u.toInt().coerceIn(0, size - 1)]
+            val d = front[cell[v]] - f.depth(world[v * 3], world[v * 3 + 1])
+            val t = (1f - d / tolerance).coerceIn(0f, 1f)
+            val inside = ((a - 0.6f) * 2.5f).coerceIn(0f, 1f)
+            val w = t * t * (3 - 2 * t) * inside
+            if (w <= 0f) continue
+            if (!nm.sample(ph.prep.toPhotoX(u) * ph.scale, ph.prep.toPhotoY(vv) * ph.scale, s)) continue
+            vis[v] = w; raw[v * 3] = s[0]; raw[v * 3 + 1] = s[1]; raw[v * 3 + 2] = s[2]
+        }
+        // assi della foto nel modello: destra (u cresce), giù (v cresce), verso la fotocamera (profondità cresce)
+        val hl = kotlin.math.sqrt(f.hx * f.hx + f.hy * f.hy).coerceAtLeast(1e-6f)
+        val dl = kotlin.math.sqrt(f.dx * f.dx + f.dy * f.dy).coerceAtLeast(1e-6f)
+        val su = if (f.au >= 0f) 1f else -1f; val sv = if (f.av >= 0f) 1f else -1f
+        val B = arrayOf(floatArrayOf(su * f.hx / hl, su * f.hy / hl, 0f), floatArrayOf(0f, 0f, sv), floatArrayOf(f.dx / dl, f.dy / dl, 0f))
+        val perms = listOf(intArrayOf(0, 1, 2), intArrayOf(0, 2, 1), intArrayOf(1, 0, 2), intArrayOf(1, 2, 0), intArrayOf(2, 0, 1), intArrayOf(2, 1, 0))
+        var best = -2.0; var bp = perms[0]; var bs = intArrayOf(1, 1, 1)
+        for (pm in perms) for (sg in 0 until 8) {
+            val sgn = intArrayOf(if (sg and 1 != 0) -1 else 1, if (sg and 2 != 0) -1 else 1, if (sg and 4 != 0) -1 else 1)
+            var acc = 0.0; var wt = 0.0
+            for (v in 0 until n) {
+                val w = vis[v]; if (w <= 0f) continue
+                var dot = 0f
+                for (i in 0..2) {
+                    val c = sgn[i] * raw[v * 3 + pm[i]]
+                    dot += c * (B[i][0] * meshNor[v * 3] + B[i][1] * meshNor[v * 3 + 1] + B[i][2] * meshNor[v * 3 + 2])
+                }
+                acc += w * dot; wt += w
+            }
+            if (wt > 0 && acc / wt > best) { best = acc / wt; bp = pm; bs = sgn }
+        }
+        val used = vis.count { it > 0f }
+        val tn = FloatArray(n * 3)
+        for (v in 0 until n) {
+            if (vis[v] <= 0f) { tn[v * 3] = meshNor[v * 3]; tn[v * 3 + 1] = meshNor[v * 3 + 1]; tn[v * 3 + 2] = meshNor[v * 3 + 2]; continue }
+            var x = 0f; var y = 0f; var z = 0f
+            for (i in 0..2) { val c = bs[i] * raw[v * 3 + bp[i]]; x += c * B[i][0]; y += c * B[i][1]; z += c * B[i][2] }
+            val l = kotlin.math.sqrt(x * x + y * y + z * z).coerceAtLeast(1e-6f)
+            tn[v * 3] = x / l; tn[v * 3 + 1] = y / l; tn[v * 3 + 2] = z / l
+        }
+        return it.nik.foto3d.mesh.NormalSample(tn, vis, best.toFloat(), used)
+    }
+
     /**
      * Dove cade ogni punto nella foto principale, per i capelli a parte: x, y nell'immagine [image] (la foto
      * principale ridotta a lato ≤ [maxSide]), visibilità 0..1 e «quanto sta dietro» 0..1 (0 = il punto più

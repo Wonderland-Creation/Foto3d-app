@@ -29,6 +29,9 @@ import kotlin.math.tanh
 /** Dalla foto, per ogni punto: luminosità 0..1, visibilità 0..1, cromaticità (r, g) indipendente dalla luce o null. */
 class ShadeSample(val lum: FloatArray, val vis: FloatArray, val chroma: FloatArray? = null)
 
+/** Normali volute per vertice (assi del modello, unitarie), visibilità 0..1, accordo medio con la mesh e punti usati. */
+class NormalSample(val tn: FloatArray, val vis: FloatArray, val agreement: Float, val used: Int)
+
 object Sculpt {
 
     class Adjacency(val vStart: IntArray, val vNb: IntArray, val fStart: IntArray, val vFace: IntArray)
@@ -356,6 +359,60 @@ object Sculpt {
             rel += abs(dd)
         }
         return ShadeReport(true, cnt, lLen, "", (rel / cnt).toFloat(), edgeVerts)
+    }
+
+    /**
+     * «Ponte delle normali» (Unique3D, Hi3DGen): la superficie si sposta lungo la sua normale finché le normali
+     * coincidono con quelle stimate dalla rete sulla foto. Integrazione ai minimi quadrati in tutte le direzioni del
+     * piano di ogni triangolo (la rete dà la normale intera, non solo la pendenza lungo la luce come le ombre); la
+     * parte lenta dello spostamento si toglie (λ ≈ [lowWave] archi): la forma d'insieme resta quella del motore, si
+     * aggiunge il dettaglio. Limite morbido maxDisp (celle).
+     */
+    fun normalDetail(m: Mesh, nor: FloatArray, adj: Adjacency, fixed: BooleanArray, ns: NormalSample,
+                     strength: Float, maxDisp: Float, lowWave: Float = 90f): ShadeReport {
+        val nv = m.vCount
+        val use = BooleanArray(nv) { ns.vis[it] > 0.3f && !fixed[it] }
+        val cnt = use.count { it }
+        if (cnt < 500) return ShadeReport(false, cnt, 0f, "poche parti visibili nella foto")
+        // normale voluta = attuale + strength·(stimata − attuale): con strength < 1 il rilievo è più morbido
+        val tn = FloatArray(nv * 3)
+        for (v in 0 until nv) {
+            val k = if (use[v]) strength * ns.vis[v] else 0f
+            var x = nor[v * 3] + k * (ns.tn[v * 3] - nor[v * 3])
+            var y = nor[v * 3 + 1] + k * (ns.tn[v * 3 + 1] - nor[v * 3 + 1])
+            var z = nor[v * 3 + 2] + k * (ns.tn[v * 3 + 2] - nor[v * 3 + 2])
+            val l = sqrt(x * x + y * y + z * z).coerceAtLeast(1e-6f); x /= l; y /= l; z /= l
+            tn[v * 3] = x; tn[v * 3 + 1] = y; tn[v * 3 + 2] = z
+        }
+        val conf = FloatArray(nv) { if (use[it]) ns.vis[it] else 0f }
+        val h = integrate(m, nor, tn, use, adj, conf, null)
+        val mu = (2 * Math.PI / lowWave).let { (it * it).toFloat() }
+        val hLow = screenedSmooth(h, use, adj, null, mu)
+        var rel = 0.0
+        for (v in 0 until nv) {
+            if (!use[v]) continue
+            val dd = maxDisp * tanh((h[v] - hLow[v]) / maxDisp)
+            m.pos[v * 3] += dd * nor[v * 3]; m.pos[v * 3 + 1] += dd * nor[v * 3 + 1]; m.pos[v * 3 + 2] += dd * nor[v * 3 + 2]
+            rel += abs(dd)
+        }
+        return ShadeReport(true, cnt, ns.agreement, "", (rel / cnt).toFloat())
+    }
+
+    /** Normali per vertice dai triangoli (pesate per area), unitarie. */
+    fun vertexNormals(m: Mesh): FloatArray {
+        val nor = FloatArray(m.pos.size)
+        for (t in 0 until m.tCount) {
+            val a = m.idx[t * 3]; val b = m.idx[t * 3 + 1]; val c = m.idx[t * 3 + 2]
+            val e1x = m.pos[b * 3] - m.pos[a * 3]; val e1y = m.pos[b * 3 + 1] - m.pos[a * 3 + 1]; val e1z = m.pos[b * 3 + 2] - m.pos[a * 3 + 2]
+            val e2x = m.pos[c * 3] - m.pos[a * 3]; val e2y = m.pos[c * 3 + 1] - m.pos[a * 3 + 1]; val e2z = m.pos[c * 3 + 2] - m.pos[a * 3 + 2]
+            val nx = e1y * e2z - e1z * e2y; val ny = e1z * e2x - e1x * e2z; val nz = e1x * e2y - e1y * e2x
+            for (v in intArrayOf(a, b, c)) { nor[v * 3] += nx; nor[v * 3 + 1] += ny; nor[v * 3 + 2] += nz }
+        }
+        for (v in 0 until m.vCount) {
+            val l = sqrt(nor[v * 3] * nor[v * 3] + nor[v * 3 + 1] * nor[v * 3 + 1] + nor[v * 3 + 2] * nor[v * 3 + 2])
+            if (l > 1e-12f) { nor[v * 3] /= l; nor[v * 3 + 1] /= l; nor[v * 3 + 2] /= l }
+        }
+        return nor
     }
 
     /**

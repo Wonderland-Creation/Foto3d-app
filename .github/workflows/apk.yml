@@ -439,6 +439,138 @@ jobs:
           # prima il modello, poi meta.json (che dice all'app che c'è)
           gh release upload "$TAG_AIUTI" isnet_general_use.onnx hair_segmenter.tflite --repo "$GITHUB_REPOSITORY" --clobber
           gh release upload "$TAG_AIUTI" meta.json --repo "$GITHUB_REPOSITORY" --clobber
+  normali:
+    # reti delle normali (solo la prima volta): Meta Sapiens normal 0.3B (persone, CC-BY-NC 4.0, ONNX di
+    # onnx-community) e Microsoft MoGe-2 ViT-S normal (oggetti, MIT). Ognuna si prova su una sfera finta: fra le
+    # normalizzazioni possibili dell'ingresso si tiene quella le cui normali somigliano di più a quelle vere della
+    # sfera. Si aggiungono alla release degli aiuti; l'app le scarica con «Riscarica / aggiorna gli aiuti».
+    needs: scontorno
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - name: Le normali ci sono già?
+        id: c
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          a=$(gh release view "$TAG_AIUTI" --repo "$GITHUB_REPOSITORY" --json assets -q '.assets[].name' 2>/dev/null || true)
+          if echo "$a" | grep -qx sapiens_normal_0.3b.onnx && echo "$a" | grep -qx moge2_vits_normal.onnx; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
+      - uses: actions/setup-python@v5
+        if: steps.c.outputs.fatto == 'no'
+        with: { python-version: "3.11" }
+      - name: Scarica e prova le reti delle normali
+        if: steps.c.outputs.fatto == 'no'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          {
+            mkdir -p nr && cd nr
+            curl -fL --retry 4 -o sapiens_normal_0.3b.onnx https://huggingface.co/onnx-community/sapiens-normal-0.3b/resolve/main/onnx/model.onnx
+            curl -fL --retry 4 -o moge2_vits_normal.onnx https://huggingface.co/Heliosoph/moge-2-vits-normal-onnx/resolve/main/model.onnx
+            gh release download "$TAG_AIUTI" --repo "$GITHUB_REPOSITORY" -p meta.json
+            pip install numpy onnxruntime==1.20.1
+            python - <<'PY'
+          import itertools, json, os, numpy as np, onnxruntime as ort
+
+          def sphere(H, W):
+              yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+              R = min(H, W) * 0.38
+              x = (xx - W / 2) / R; y = (yy - H / 2) / R; r2 = x * x + y * y
+              inside = r2 < 1
+              z = np.sqrt(np.clip(1 - r2, 0, 1))
+              n = np.stack([x, y, z], -1)  # destra, giù, verso chi guarda
+              L = np.array([-0.4, -0.5, 0.77]); L /= np.linalg.norm(L)
+              sh = np.clip(n @ L, 0, 1) * 0.85 + 0.12
+              img = np.full((H, W, 3), 0.35, np.float32)
+              img[inside] = (sh[inside][:, None] * np.array([0.85, 0.7, 0.6]))
+              return img, n, inside
+
+          def score(pred, n, inside):
+              p = pred[inside]; t = n[inside]
+              p = p / np.maximum(np.linalg.norm(p, axis=1, keepdims=True), 1e-6)
+              best = -2
+              for perm in itertools.permutations(range(3)):
+                  for sg in itertools.product([1, -1], repeat=3):
+                      q = p[:, perm] * np.array(sg)
+                      best = max(best, float((q * t).sum(1).mean()))
+              return best
+
+          norms = {
+              "sapiens255": ([123.5, 116.5, 103.5], [58.5, 57.0, 57.5], True),
+              "imagenet": ([0.485, 0.456, 0.406], [0.229, 0.224, 0.225], False),
+              "raw01": ([0.0, 0.0, 0.0], [1.0, 1.0, 1.0], False),
+          }
+
+          def probe(key, f, H0, W0, lic):
+              s = ort.InferenceSession(f, providers=["CPUExecutionProvider"])
+              ins = s.get_inputs(); outs = s.get_outputs()
+              print(key, "ingressi", [(i.name, i.shape, i.type) for i in ins], "uscite", [(o.name, o.shape) for o in outs], flush=True)
+              shp = ins[0].shape
+              nchw = not (len(shp) == 4 and shp[-1] == 3)
+              H = shp[2] if nchw and isinstance(shp[2], int) else (shp[1] if not nchw and isinstance(shp[1], int) else H0)
+              W = shp[3] if nchw and isinstance(shp[3], int) else (shp[2] if not nchw and isinstance(shp[2], int) else W0)
+              extra = {}
+              for i in ins[1:]:
+                  assert "int" in i.type, ("ingresso in più non intero", i.name, i.type)
+                  extra[i.name] = 1800 if "token" in i.name.lower() else 1
+              img, n, inside = sphere(H, W)
+              results = []
+              for nk, (mean, std, s255) in norms.items():
+                  x = ((img * (255 if s255 else 1)) - np.array(mean, np.float32)) / np.array(std, np.float32)
+                  x = (x.transpose(2, 0, 1)[None] if nchw else x[None]).astype(np.float32)
+                  feeds = {ins[0].name: x}
+                  for k, v in extra.items(): feeds[k] = np.array(v, dtype=np.int64)
+                  res = s.run(None, feeds)
+                  cand = sorted(range(len(outs)), key=lambda i: 0 if "normal" in outs[i].name.lower() else 1)
+                  for oi in cand:
+                      o = np.asarray(res[oi], np.float32)
+                      if o.ndim == 4 and o.shape[1] == 3: o = o[0].transpose(1, 2, 0)
+                      elif o.ndim == 4 and o.shape[-1] == 3: o = o[0]
+                      elif o.ndim == 3 and o.shape[-1] == 3: pass
+                      else: continue
+                      if o.shape[:2] != (H, W):
+                          yi = (np.arange(H) * o.shape[0] // H); xi = (np.arange(W) * o.shape[1] // W)
+                          o = o[yi][:, xi]
+                      if not np.isfinite(o).all(): continue
+                      sc = score(o, n, inside)
+                      print(key, nk, "uscita", outs[oi].name, np.asarray(res[oi]).shape, "accordo sfera", round(sc, 3), flush=True)
+                      results.append((sc, nk, outs[oi].name))
+                      break
+              results.sort(reverse=True)
+              assert results and results[0][0] > 0.3, (key, results)
+              sc, nk, oname = results[0]
+              mean, std, s255 = norms[nk]
+              return {"file": f, "input": ins[0].name, "output": oname, "layout": "nchw" if nchw else "nhwc", "h": int(H), "w": int(W),
+                      "mean": mean, "std": std, "scale255": s255, "extra": extra, "sphere_agreement": sc, "license": lic}
+
+          meta = json.load(open("meta.json"))
+          meta.setdefault("normals", {}); meta.setdefault("files", {}); meta.setdefault("licenses", {})
+          ok = 0
+          for key, f, H0, W0, lic in [
+              ("sapiens", "sapiens_normal_0.3b.onnx", 1024, 768, "Meta Sapiens normal 0.3B, CC-BY-NC 4.0 (uso non commerciale), ONNX di onnx-community"),
+              ("moge", "moge2_vits_normal.onnx", 672, 504, "Microsoft MoGe-2 ViT-S normal, MIT, ONNX di Heliosoph"),
+          ]:
+              try:
+                  meta["normals"][key] = probe(key, f, H0, W0, lic)
+                  meta["files"][f] = os.path.getsize(f); meta["licenses"]["normals_" + key] = lic; ok += 1
+              except Exception as e:
+                  print("::warning title=Normali " + key + "::" + repr(e)[:300], flush=True)
+                  os.remove(f)
+          assert ok > 0, "nessuna rete delle normali funziona"
+          json.dump(meta, open("meta.json", "w"), indent=1)
+          print(json.dumps(meta["normals"], indent=1))
+          PY
+          } 2>&1 | tee -a log.txt || { echo "::error title=Reti delle normali::$(tail -n 25 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Registro delle reti delle normali
+        if: ${{ always() && steps.c.outputs.fatto == 'no' }}
+        uses: actions/upload-artifact@v4
+        with: { name: registro-normali, path: log.txt, if-no-files-found: ignore }
+      - name: Aggiungi le normali agli aiuti
+        if: steps.c.outputs.fatto == 'no'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd nr
+          # prima le reti, poi meta.json (che dice all'app che ci sono)
+          for f in sapiens_normal_0.3b.onnx moge2_vits_normal.onnx; do [ -f "$f" ] && gh release upload "$TAG_AIUTI" "$f" --repo "$GITHUB_REPOSITORY" --clobber; done
+          gh release upload "$TAG_AIUTI" meta.json --repo "$GITHUB_REPOSITORY" --clobber
   testa:
     # testa deformabile v2 (solo la prima volta): corrispondenze testa ↔ punti del viso trovate da MediaPipe sulle
     # immagini della testa MakeHuman (CC0). Piccola (~1-2 MB): l'app la scarica da sola.

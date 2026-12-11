@@ -32,6 +32,7 @@ import it.nik.foto3d.engine.SeedScreen
 import it.nik.foto3d.engine.HairSegmenter
 import it.nik.foto3d.engine.HairSplit
 import it.nik.foto3d.engine.PhotoColor
+import it.nik.foto3d.engine.NormalEngine
 import it.nik.foto3d.engine.Domain
 import it.nik.foto3d.engine.GuideRunner
 import it.nik.foto3d.engine.HandParts
@@ -970,8 +971,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 c.download("/meta.json", mf)
                 val meta = JSONObject(mf.readText())
                 val sizes = meta.optJSONObject("files") ?: JSONObject()
-                val list = listOf("depth_anything_v2_small.onnx", "face_landmarker.task", "hand_landmarker.task",
-                    OfflineSegmenter.FILE, HairSegmenter.FILE).filter { sizes.has(it) }
+                // reti delle normali (meta.json → normals): Sapiens per le persone, MoGe-2 per gli oggetti
+                val normalFiles = meta.optJSONObject("normals")?.let { nn -> nn.keys().asSequence().mapNotNull { nn.optJSONObject(it)?.optString("file") }.toList() } ?: emptyList()
+                val list = (listOf("depth_anything_v2_small.onnx", "face_landmarker.task", "hand_landmarker.task",
+                    OfflineSegmenter.FILE, HairSegmenter.FILE) + normalFiles).filter { sizes.has(it) }
                 val total = list.sumOf { sizes.optLong(it) }.coerceAtLeast(1)
                 var done = 0L
                 for (name in list) {
@@ -2429,6 +2432,50 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * della sagoma, profondità, testa, mani, scalpello, dettaglio dalle ombre). Restano colori dalla foto, misura e
      * chiusura per la stampa. Predefinito: su foto vere le passate in più peggioravano la forma del motore.
      */
+    /**
+     * Rilievo dalle normali (IA): normali della superficie stimate dalla foto da una rete (Sapiens per le persone,
+     * MoGe-2 per gli oggetti), il viso anche da solo ad alta risoluzione; la mesh si scolpisce finché le normali
+     * coincidono. Come Unique3D / Hi3DGen / PSHuman. Vale anche con «TripoSG originale» (aggiunge solo dettaglio).
+     */
+    var normalRelief by mutableStateOf(prefs.getBoolean("normalRelief", true))
+        private set
+    fun updateNormalRelief(on: Boolean) { normalRelief = on; prefs.edit().putBoolean("normalRelief", on).apply() }
+    /** Forza del rilievo dalle normali (0,3 morbido … 1 pieno). */
+    var normalStrength by mutableStateOf(prefs.getFloat("normalStrength", 1f))
+        private set
+    fun updateNormalStrength(v: Float) { normalStrength = v.coerceIn(0.2f, 1f); prefs.edit().putFloat("normalStrength", normalStrength).apply() }
+
+    /**
+     * Mappa delle normali della foto principale (figura intera + ogni viso a parte) e la funzione che dà le normali
+     * volute ai punti della mesh. null (con la nota) se mancano i modelli o la foto non è allineata.
+     */
+    private fun normalFnFor(pc: PhotoColor, report: JSONObject, notes: MutableList<String>, show: (String) -> Unit):
+            ((FloatArray, FloatArray) -> it.nik.foto3d.mesh.NormalSample?)? {
+        val ne = NormalEngine(depthEng.dir)
+        if (ne.installed.isEmpty()) { notes.add("Rilievo dalle normali: in Opzioni tocca «Riscarica / aggiorna gli aiuti» per installare le reti delle normali."); return null }
+        val mi = pc.mainImage() ?: return null
+        // visi nella foto principale (punti di MediaPipe su una copia ridotta), riquadri in pixel della foto grande
+        val faces = runCatching {
+            if (!depthEng.hasLandmarks) emptyList() else {
+                val big = Bitmap.createBitmap(mi.px, mi.w, mi.h, Bitmap.Config.ARGB_8888)
+                val k = minOf(1f, 1600f / maxOf(mi.w, mi.h))
+                val small = if (k < 1f) Bitmap.createScaledBitmap(big, (mi.w * k).toInt(), (mi.h * k).toInt(), true) else big
+                Landmarks(ctx, depthEng.faceTask, depthEng.handTask).faces(small, 6).map { p ->
+                    val b = Landmarks.box(p, 1f)
+                    NormalEngine.square(floatArrayOf(b[0] / k, b[1] / k, b[2] / k, b[3] / k), 1.6f)
+                }.filter { b -> (b[0] + b[2]) / 2 in mi.box[0]..mi.box[2] && (b[1] + b[3]) / 2 in mi.box[1]..mi.box[3] }
+            }
+        }.getOrDefault(emptyList())
+        val spec = ne.pick(human = faces.isNotEmpty()) ?: return null
+        val t0 = System.currentTimeMillis()
+        val nm = ne.estimate(spec, mi.px, mi.w, mi.h, mi.box, faces, show)
+        report.put("normali", JSONObject().put("modello", spec.key).put("visi", faces.size).put("mappa", "${nm.w}×${nm.h}")
+            .put("secondi", (System.currentTimeMillis() - t0) / 1000.0).put("licenza", spec.license))
+        notes.add("Normali dalla foto con ${if (spec.key == "sapiens") "Sapiens (persone)" else "MoGe-2"}" +
+            (if (faces.isNotEmpty()) ", ${faces.size} vis${if (faces.size == 1) "o" else "i"} anche da sol${if (faces.size == 1) "o" else "i"} ad alta risoluzione" else "") + ".")
+        return { w, nor -> pc.normalTargets(w, nor, nm) }
+    }
+
     var pureTripoSG by mutableStateOf(prefs.getBoolean("pureSG", true))
         private set
     fun updatePureTripoSG(on: Boolean) { pureTripoSG = on; prefs.edit().putBoolean("pureSG", on).apply() }
@@ -2675,6 +2722,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Unit
         }.onFailure { notesExtra.add("Guida della forma non riuscita: ${it.message}"); report.put("errore_guida", it.message ?: "") }
         report.put("secondi_guida", (System.currentTimeMillis() - tGuide) / 1000.0)
+        val nFn = if (normalRelief && pc != null) runCatching {
+            normalFnFor(pc, report, notesExtra) { s -> showP(s, 0f) }
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException) throw it
+            notesExtra.add("Rilievo dalle normali saltato: ${it.message}"); report.put("errore_normali", it.message ?: "")
+        }.getOrNull() else null
         val res = Printable.build(
             grid, n, thr, r,
             PrintParams(p.dimMm, p.dimAxis, p.flatBase, p.cutMm, p.up),
@@ -2687,6 +2740,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             shadeFn = if (photoDetail > 0f && pc != null && !pure) { w -> runCatching { pc.shading(w) }.getOrNull() } else null,
             shadeStrength = photoDetail / 0.6f,
             shadeExclude = shadeExclude, shadeDenoise = denoisePasses(store.dir(id)),
+            normalFn = nFn, normalStrength = normalStrength,
             progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
         )
         val dir = store.dir(id)
