@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       configurazioni:
-        description: "Configurazioni (alta_vecchia, alta_ufficiale, fp32_ufficiale, q4_ufficiale o livello:passi:guida:gettoni)"
+        description: "Configurazioni (alta_vecchia, alta_ufficiale, fp32_ufficiale, q4_ufficiale, livello:passi:guida:gettoni; «+dg» = rifinita con DetailGen3D)"
         default: "alta_vecchia,alta_ufficiale,fp32_ufficiale"
       oggetti:
         description: "Oggetti (vuoto = tutti)"
@@ -58,6 +58,13 @@ jobs:
         with: { python-version: "3.11" }
       - name: Programmi
         run: pip install bpy==5.0.1 onnxruntime==1.32.0 numpy scipy scikit-image pillow
+      - name: DetailGen3D (solo se richiesto con «+dg»)
+        if: contains(github.event.inputs.configurazioni, '+dg')
+        run: |
+          pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install diffusers==0.32.2 transformers==4.46.3 accelerate==1.1.1 "huggingface_hub<0.27" einops omegaconf jaxtyping typeguard trimesh
+          git clone -q --depth 1 https://github.com/VAST-AI-Research/DetailGen3D
+          echo "FOTO3D_DG_CODICE=$PWD/DetailGen3D" >> "$GITHUB_ENV"
       - name: Modelli veri del banco
         run: |
           mkdir -p modelli

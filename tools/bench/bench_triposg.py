@@ -15,6 +15,8 @@ Configurazioni (FOTO3D_BENCH_CONF, separate da virgola), nome = livello:passi:gu
   alta_ufficiale = q8n:50:1:2048    (la nuova «Alta», impostazioni ufficiali; q8 se l'8 bit veloce non c'è)
   fp32_ufficiale = fp32:50:1:2048   (il motore originale a piena precisione: il tetto raggiungibile senza modifiche)
 
+  <conf>+dg      = la forma di <conf> rifinita con DetailGen3D (mesh + foto → dettaglio), vedi detailgen3d_refine.py
+
 Uso: python bench_triposg.py <cartella TripoSG> <cartella dei rendering> <cartella risultati> [oggetto]
 """
 import gc
@@ -260,6 +262,31 @@ def main(sgdir: Path, renders: Path, outdir: Path, only: str | None):
         cond = eng.encode(pv)
         results[o] = {}
         for cname in confs:
+            if cname.endswith("+dg"):
+                # rifinitura DetailGen3D sulla forma di un'altra configurazione già calcolata in questo giro
+                base = cname[:-3]
+                src = outdir / f"{o}__{base.replace(':', '_')}.ply"
+                if not src.exists():
+                    log(f"{o} · {cname}: manca la forma di {base} (mettila prima nell'elenco), salto")
+                    continue
+                tag = cname.replace(":", "_").replace("+", "_")
+                dst = outdir / f"{o}__{tag}.ply"
+                import subprocess
+                t1 = time.time()
+                r = subprocess.run([sys.executable, str(Path(__file__).resolve().parent / "detailgen3d_refine.py"),
+                                    os.environ.get("FOTO3D_DG_CODICE", "DetailGen3D"), str(src),
+                                    str(renders / o / "foto.png"), str(dst)])
+                if r.returncode != 0 or not dst.exists():
+                    log(f"{o} · {cname}: rifinitura non riuscita")
+                    continue
+                from detailgen3d_refine import read_ply
+                v, f = read_ply(dst)
+                m = metrics(v, f, gt["v"], gt["f"])
+                m.update({"livello": "detailgen3d", "base": base, "secondi_motore": round(time.time() - t1, 1), "facce": int(len(f))})
+                results[o][cname] = m
+                log(f"{o} · {cname}: {m}")
+                (outdir / f"risultati_{only or 'tutti'}.json").write_text(json.dumps(results, indent=1))
+                continue
             spec = PRESETS.get(cname, cname)
             tier, steps, cfg, tok = spec.split(":")
             if tier == "q8n" and not eng.has("q8n"):
