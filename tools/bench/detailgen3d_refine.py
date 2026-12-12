@@ -115,12 +115,20 @@ def main(code: Path, mesh_in: Path, photo: Path, out: Path):
         P, grid, bbox = generate_dense_grid_points(bbox_min=lo, bbox_max=hi, octree_depth=depth, indexing="ij")
         P = torch.from_numpy(P).float()
         sdf = np.empty(len(P), np.float32)
-        # blocchi piccoli: l'attenzione incrociata punti×latenti a 131 072 punti chiede ~17 GB e fa morire il runner
+        # il decoder del VAE rifà 15 blocchi sui latenti a ogni chiamata: si fanno una volta sola (kv) e poi si
+        # interroga la griglia a blocchi (vae.decode a blocchi rifaceva tutto 2000 volte → ore)
+        vae = pipe.vae
+        z = vae.post_quant(lat2)
+        kv = z
+        for b in vae.decoder.blocks[:-1]:
+            kv = b(kv)
+        log("latenti decodificati")
         blk = int(os.environ.get("FOTO3D_DG_BLOCCO", "8192"))
         for s0 in range(0, len(P), blk):
-            sdf[s0:s0 + blk] = pipe.vae.decode(lat2, sampled_points=P[None, s0:s0 + blk]).sample.reshape(-1).numpy()
+            q = vae.embedder(P[None, s0:s0 + blk])
+            sdf[s0:s0 + blk] = vae.decoder(z, q, kv)[0].reshape(-1).numpy()
             if s0 % (blk * 256) == 0:
-                log(f"decodifica {s0 * 100 // len(P)}%")
+                log(f"griglia {s0 * 100 // len(P)}%")
         log(f"decodifica {grid} · {time.time() - t1:.0f} s")
     vv, ff, _, _ = measure.marching_cubes(sdf.reshape(grid), 0, method="lewiner")
     vv = vv / np.array(grid) * bbox + lo
