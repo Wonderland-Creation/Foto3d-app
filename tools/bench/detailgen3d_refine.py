@@ -114,7 +114,6 @@ def main(code: Path, mesh_in: Path, photo: Path, out: Path):
         lo, hi = np.array([-1.005] * 3), np.array([1.005] * 3)
         P, grid, bbox = generate_dense_grid_points(bbox_min=lo, bbox_max=hi, octree_depth=depth, indexing="ij")
         P = torch.from_numpy(P).float()
-        sdf = np.empty(len(P), np.float32)
         # il decoder del VAE rifà 15 blocchi sui latenti a ogni chiamata: si fanno una volta sola (kv) e poi si
         # interroga la griglia a blocchi (vae.decode a blocchi rifaceva tutto 2000 volte → ore)
         vae = pipe.vae
@@ -124,11 +123,39 @@ def main(code: Path, mesh_in: Path, photo: Path, out: Path):
             kv = b(kv)
         log("latenti decodificati")
         blk = int(os.environ.get("FOTO3D_DG_BLOCCO", "8192"))
-        for s0 in range(0, len(P), blk):
-            q = vae.embedder(P[None, s0:s0 + blk])
-            sdf[s0:s0 + blk] = vae.decoder(z, q, kv)[0].reshape(-1).numpy()
-            if s0 % (blk * 256) == 0:
-                log(f"griglia {s0 * 100 // len(P)}%")
+
+        def ask(pts):
+            o = np.empty(len(pts), np.float32)
+            for s0 in range(0, len(pts), blk):
+                q = vae.embedder(torch.from_numpy(pts[s0:s0 + blk])[None])
+                o[s0:s0 + blk] = vae.decoder(z, q, kv)[0].reshape(-1).numpy()
+            return o
+
+        # banda stretta: griglia grossa 65³, poi la griglia fine solo vicino al cambio di segno (come nell'app)
+        from scipy import ndimage
+        n = grid[0]
+        k = (n - 1) // 64
+        ax = np.linspace(lo[0], hi[0], 65, dtype=np.float32)
+        G = np.stack(np.meshgrid(ax, ax, ax, indexing="ij"), -1).reshape(-1, 3)
+        cg = ask(G).reshape(65, 65, 65)
+        pos = cg > 0
+        edge = np.zeros_like(pos)
+        for a in range(3):
+            d = np.diff(pos, axis=a)
+            sl0 = [slice(None)] * 3; sl0[a] = slice(0, -1)
+            sl1 = [slice(None)] * 3; sl1[a] = slice(1, None)
+            edge[tuple(sl0)] |= d
+            edge[tuple(sl1)] |= d
+        edge = ndimage.binary_dilation(edge, iterations=2)
+        up = np.repeat(np.repeat(np.repeat(edge, k, 0), k, 1), k, 2)
+        up = up[:n, :n, :n]
+        fine = ndimage.zoom(cg, n / 65, order=1)  # agli angoli: grossa i ↔ fine k·i
+        idx = np.flatnonzero(up.reshape(-1))
+        log(f"griglia grossa fatta, banda {len(idx) * 100 // up.size}% della fine")
+        Pn = P.numpy()
+        f2 = fine.reshape(-1).copy()
+        f2[idx] = ask(Pn[idx])
+        sdf = f2
         log(f"decodifica {grid} · {time.time() - t1:.0f} s")
     vv, ff, _, _ = measure.marching_cubes(sdf.reshape(grid), 0, method="lewiner")
     vv = vv / np.array(grid) * bbox + lo
