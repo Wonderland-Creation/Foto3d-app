@@ -1,0 +1,121 @@
+# Banco di prova della fedeltà: TripoSG su foto di busti e statue veri (rese con Blender), confrontato con la mesh
+# vera. Ogni oggetto gira in parallelo su un server suo; alla fine la tabella va nel riepilogo del giro e i numeri
+# nella release «banco», così il giro dopo mostra di quanto è migliorato o peggiorato.
+# Si lancia a mano da Actions → «Banco di prova» → Run workflow (scegliendo le configurazioni).
+name: Banco di prova
+on:
+  workflow_dispatch:
+    inputs:
+      configurazioni:
+        description: "Configurazioni (alta_vecchia, alta_ufficiale, fp32_ufficiale, q4_ufficiale o livello:passi:guida:gettoni)"
+        default: "alta_vecchia,alta_ufficiale,fp32_ufficiale"
+      oggetti:
+        description: "Oggetti (vuoto = tutti)"
+        default: ""
+permissions:
+  contents: write
+concurrency:
+  group: banco
+  cancel-in-progress: false
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+env:
+  TAG_SG: triposg-v1
+jobs:
+  elenco:
+    runs-on: ubuntu-latest
+    outputs:
+      oggetti: ${{ steps.o.outputs.oggetti }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: o
+        env: { SCELTI: "${{ github.event.inputs.oggetti }}" }
+        run: |
+          python3 - <<'EOF' >> "$GITHUB_OUTPUT"
+          import json, os
+          tutti = [o["nome"] for o in json.load(open("tools/bench/oggetti.json"))["oggetti"]]
+          s = [x.strip() for x in os.environ.get("SCELTI", "").split(",") if x.strip()]
+          print("oggetti=" + json.dumps([o for o in tutti if not s or o in s]))
+          EOF
+  misura:
+    needs: elenco
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      matrix:
+        oggetto: ${{ fromJSON(needs.elenco.outputs.oggetti) }}
+    steps:
+      - uses: actions/checkout@v5
+      - name: Spazio e memoria
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          df -h / ; free -g
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Programmi
+        run: pip install bpy==5.0.1 onnxruntime==1.32.0 numpy scipy scikit-image pillow
+      - name: Modelli veri del banco
+        run: |
+          mkdir -p modelli
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/alecjacobson/common-3d-test-models c3d
+          (cd c3d && git sparse-checkout set data)
+          cp c3d/data/*.obj modelli/
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/mrdoob/three.js threejs
+          (cd threejs && git sparse-checkout set examples/models/gltf/LeePerrySmith)
+          cp threejs/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb modelli/
+      - name: Foto di prova (Blender)
+        run: python tools/bench/render.py modelli rese "${{ matrix.oggetto }}"
+      - name: TripoSG dalla release
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p sg && cd sg
+          gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p meta.json -p image_encoder.onnx -p vae_latents.onnx -p vae_query.onnx
+          C="${{ github.event.inputs.configurazioni }}"
+          want() { echo "$C" | grep -qE "$1"; }
+          if want "fp32"; then
+            gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_fp32.onnx
+            for p in $(python -c "import json;print(' '.join(json.load(open('meta.json'))['transformer_fp32']['parts']))"); do
+              gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p "$p"; cat "$p" >> transformer_fp32.onnx.data && rm "$p"
+            done
+          fi
+          if want "alta_vecchia|q8:"; then gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8.onnx -p transformer_q8.onnx.data; fi
+          if want "alta_ufficiale|q8n"; then
+            gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8n.onnx -p transformer_q8n.onnx.data || \
+              gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8.onnx -p transformer_q8.onnx.data --clobber
+          fi
+          if want "q4"; then gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer.onnx -p transformer.onnx.data; fi
+          ls -la ; df -h .
+      - name: Misura
+        env: { FOTO3D_BENCH_CONF: "${{ github.event.inputs.configurazioni }}" }
+        run: |
+          { python tools/bench/bench_triposg.py sg rese risultati "${{ matrix.oggetto }}" ; } 2>&1 | tee log.txt || { echo "::error title=Banco ${{ matrix.oggetto }}::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+          cp rese/"${{ matrix.oggetto }}"/foto.png risultati/"${{ matrix.oggetto }}__foto.png"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "banco-${{ matrix.oggetto }}", path: "risultati\nlog.txt", if-no-files-found: ignore }
+  riepilogo:
+    needs: misura
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v4
+        with: { path: tutti, pattern: "banco-*" }
+      - name: Tabella e confronto col giro precedente
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release download banco --repo "$GITHUB_REPOSITORY" -p risultati.json -O precedente.json 2>/dev/null || true
+          python3 tools/bench/riepilogo.py tutti finale precedente.json
+          cat finale/riepilogo.md >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        with: { name: banco-riepilogo, path: finale }
+      - name: Salva i numeri per il prossimo confronto
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view banco --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create banco --repo "$GITHUB_REPOSITORY" --title "Banco di prova (numeri)" --notes "Risultati dell'ultimo banco di prova della fedeltà (workflow «Banco di prova»)." --prerelease
+          gh release upload banco finale/risultati.json finale/riepilogo.md --repo "$GITHUB_REPOSITORY" --clobber

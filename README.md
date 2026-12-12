@@ -56,3 +56,11 @@ componenti di terzi (fonte, licenza, se si può ridistribuire) in [NOTICE.md](NO
 Il progetto Android è alla radice del repository (`app/`, `tools/`, `gradle/`): niente più zip da caricare.
 Ogni ramo si compila e si prova da solo con «Verifica ramo» (APK di prova negli artefatti, più i test JVM in
 `app/src/test`); `main` crea e pubblica l'APK con «Crea app Foto3D». Dettagli tecnici in [LEGGIMI.md](LEGGIMI.md).
+
+## Banco di prova della fedeltà
+Ogni modifica al motore si misura, non si giudica a occhio. Il workflow **«Banco di prova»** (Actions → Run
+workflow) rende con Blender foto di busti e statue veri (Max Planck, Nefertiti, Igea, Bimba, Lucy, Buddha, Armadillo,
+testa Lee Perry-Smith), fa generare TripoSG con le configurazioni scelte e confronta ogni forma con la mesh vera:
+Chamfer (distanza media), F-score a 0,5% / 1% / 2% del lato (quanta superficie è entro quella distanza) e coerenza
+delle normali. La tabella va nel riepilogo del giro; i numeri restano nella release `banco`, così il giro dopo mostra
+di quanto si è migliorato o peggiorato. Codice in `tools/bench/`.

@@ -1,0 +1,77 @@
+{
+ "nota": "Banco di prova: busti e statue (common-3d-test-models di Alec Jacobson, modelli di ricerca classici) e una testa scansionata (Lee Perry-Smith, three.js, CC-BY 3.0). Si scaricano al momento, non si ridistribuiscono.",
+ "oggetti": [
+  {
+   "nome": "max-planck",
+   "file": "max-planck.obj",
+   "ruota": [
+    0,
+    0,
+    180
+   ]
+  },
+  {
+   "nome": "nefertiti",
+   "file": "nefertiti.obj",
+   "ruota": [
+    -90,
+    0,
+    0
+   ]
+  },
+  {
+   "nome": "igea",
+   "file": "igea.obj",
+   "ruota": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "nome": "bimba",
+   "file": "bimba.obj",
+   "ruota": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "nome": "lucy",
+   "file": "lucy.obj",
+   "ruota": [
+    -90,
+    0,
+    180
+   ]
+  },
+  {
+   "nome": "happy",
+   "file": "happy.obj",
+   "ruota": [
+    0,
+    0,
+    0
+   ]
+  },
+  {
+   "nome": "armadillo",
+   "file": "armadillo.obj",
+   "ruota": [
+    0,
+    0,
+    180
+   ]
+  },
+  {
+   "nome": "lee-perry-smith",
+   "file": "LeePerrySmith.glb",
+   "ruota": [
+    0,
+    0,
+    0
+   ]
+  }
+ ]
+}
