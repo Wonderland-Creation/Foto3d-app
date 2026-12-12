@@ -1140,6 +1140,14 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint("La forma esce dal motore e resta così: niente ritocchi alla foto, profondità, testa adattata, mani, " +
                 "scalpello o rifilo. Restano colori, misura e chiusura per la stampa. Spegnilo per provare le passate in più.")
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.sgFaces, { vm.updateSgFaces(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Volti rifatti nelle foto di gruppo")
+            }
+            Hint("TripoSG legge la foto a 224 pixel: in una foto di gruppo ogni viso è largo una trentina di pixel ed esce " +
+                "sfocato. Con questa opzione ogni viso piccolo si ritaglia dalla foto, si genera a parte e si rimette al suo " +
+                "posto. Costa un passaggio in più per ogni viso (3 persone = circa 4 volte il tempo). Su un ritratto non fa niente.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.normalRelief, { vm.updateNormalRelief(it) })
                 Spacer(Modifier.width(10.dp))
                 Text("Rilievo dalle normali (IA)")
