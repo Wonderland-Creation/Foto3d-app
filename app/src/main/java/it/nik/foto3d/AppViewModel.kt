@@ -742,10 +742,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             when (p) {
                 "bozza" -> { updateSgTokens(512); updateSgSteps(10); updateSgShortCfg(true); updateSgPrec("q4"); updateSgRes(257); updateSgVariants(1) }
-                "normale" -> { updateSgTokens(2048); updateSgSteps(30); updateSgShortCfg(true); updateSgPrec("q8"); updateSgRes(385); updateSgVariants(1) }
-                // «Alta» = le impostazioni ufficiali di TripoSG (2048 gettoni, 50 passi, guida su tutti i passi): sono
-                // quelle con cui il modello è addestrato e valutato. Prima erano 30 passi con guida solo nel 60%.
-                "alta" -> { updateSgTokens(2048); updateSgSteps(50); updateSgShortCfg(false); updateSgPrec("q8"); updateSgRes(385); updateSgVariants(3) }
+                "normale" -> { updateSgTokens(1024); updateSgSteps(20); updateSgShortCfg(true); updateSgPrec("q8"); updateSgRes(257); updateSgVariants(1) }
+                // «Alta» = 2048 gettoni, 30 passi, guida nel 60% dei passi. Misurato sul banco di prova (8 statue, run
+                // 48953668394): F-score 1% medio 56.2 contro 55.6 delle impostazioni ufficiali (50 passi, guida piena)
+                // e 55.9 del modello a 32 bit: stessa fedeltà a metà tempo, quindi niente 50 passi.
+                "alta" -> { updateSgTokens(2048); updateSgSteps(30); updateSgShortCfg(true); updateSgPrec("q8"); updateSgRes(385); updateSgVariants(3) }
                 "massima" -> { updateSgTokens(2048); updateSgSteps(50); updateSgShortCfg(false); updateSgPrec("q16"); updateSgRes(513); updateSgVariants(5) }
                 else -> return
             }
@@ -756,10 +757,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // una volta sola: chi aveva i valori veloci di prima passa ad «Alta» (poi decide lui)
         if (!prefs.contains("sgPreset")) applySgPreset("alta")
-        // una volta sola: chi era su «Alta» (30 passi, guida corta) passa alla nuova «Alta» ufficiale
-        if (!prefs.getBoolean("sgPresetUfficiale", false)) {
-            if (sgPreset == "alta") applySgPreset("alta")
-            prefs.edit().putBoolean("sgPresetUfficiale", true).apply()
+        // una volta sola: chi ha avuto «Alta» a 50 passi (versione di stamattina) torna a 30 passi, misurati uguali
+        if (!prefs.getBoolean("sgPresetBanco", false)) {
+            if (sgPreset == "alta" || sgPreset == "normale") applySgPreset(sgPreset)
+            prefs.edit().putBoolean("sgPresetBanco", true).apply()
         }
     }
     private val sgUrl: String get() = BuildConfig.MODEL_URL.replace("/modello-v1", "/triposg-v1")
