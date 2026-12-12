@@ -45,8 +45,8 @@ jobs:
         run: |
           ls -la base base/* || true
           O="${{ github.event.inputs.oggetto }}"
-          PLY=$(ls base/risultati/${O}__alta.ply base/${O}__alta.ply 2>/dev/null | head -1)
-          FOTO=$(ls base/risultati/${O}__foto.png base/${O}__foto.png 2>/dev/null | head -1)
+          PLY=$(ls base/risultati/${O}__alta.ply base/${O}__alta.ply 2>/dev/null | head -1 || true)
+          FOTO=$(ls base/risultati/${O}__foto.png base/${O}__foto.png 2>/dev/null | head -1 || true)
           echo "forma: $PLY  foto: $FOTO"
           free -m
           ( while true; do echo "[mem $(date +%T)] $(free -m | awk '/Mem/{print "usata "$3" MB, libera "$7" MB"}')"; sleep 20; done ) &
