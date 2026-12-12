@@ -37,6 +37,7 @@ import it.nik.foto3d.engine.Domain
 import it.nik.foto3d.engine.GuideRunner
 import it.nik.foto3d.engine.HandParts
 import it.nik.foto3d.engine.HeadFit
+import it.nik.foto3d.engine.FaceGraft
 import it.nik.foto3d.engine.Landmarks
 import it.nik.foto3d.engine.Likeness
 import it.nik.foto3d.engine.ShapeGuide
@@ -2342,13 +2343,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     ckBin.delete(); ckJson.delete()
                 }
                 val n = sgRes
-                withContext(Dispatchers.Main) { step(id, "Superficie…") }
                 // la «memoria» del decoder si calcola una volta e serve sia alla griglia sia alla rifinitura
                 sg.Query(sg.memory(lat)).use { q ->
-                    val grid = sgGrid(id, q, n)
-                    TripoEngine.saveFloats(File(dir, "grid.bin"), grid)
-                    File(dir, "grid.json").writeText(JSONObject().put("n", n).put("engine", "triposg").toString())
-                    finishSg(id, q, grid, n, ((System.currentTimeMillis() - t0) / 1000).toInt())
+                    // secondo passaggio sui volti piccoli (foto di gruppo): se non riesce, si va avanti senza
+                    val heads = runCatching { sgFacePass(id, dir, lat, q) }.getOrElse { e ->
+                        if (e is Stop.Stopped) throw e
+                        runCatching { File(dir, "volti.txt").writeText("secondo passaggio non riuscito: ${e.javaClass.simpleName}: ${e.message}") }
+                        emptyList()
+                    }
+                    try {
+                        val field: TripoSgEngine.Field = if (heads.isEmpty()) q else FaceGraft.Fused(q, heads, sg.bounds)
+                        withContext(Dispatchers.Main) { step(id, if (heads.isEmpty()) "Superficie…" else "Superficie con ${heads.size} volti rifatti…") }
+                        val grid = sgGrid(id, field, n)
+                        TripoEngine.saveFloats(File(dir, "grid.bin"), grid)
+                        File(dir, "grid.json").writeText(JSONObject().put("n", n).put("engine", "triposg").put("volti", heads.size).toString())
+                        finishSg(id, field, grid, n, ((System.currentTimeMillis() - t0) / 1000).toInt())
+                    } finally { heads.forEach { runCatching { it.q.close() } } }
                 }
                 if (autoParts) withContext(Dispatchers.Main) { refineParts(id, head = true, hands = true, auto = true) }
             } catch (e: Throwable) {
@@ -2359,10 +2369,84 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun sgGrid(id: String, q: TripoSgEngine.Query, n: Int): FloatArray =
+    /**
+     * Volti rifatti (vedi FaceGraft): nelle foto di gruppo ogni viso è ~30 pixel dei 224 che TripoSG legge, quindi
+     * esce sfocato. Ogni viso piccolo si ritaglia dalla foto, si genera a parte con le stesse impostazioni e si
+     * mette al suo posto nella forma intera. Le teste restano aperte (Query) per la fusione: le chiude chi chiama.
+     */
+    private suspend fun sgFacePass(id: String, dir: File, lat: FloatArray, q: TripoSgEngine.Query): List<FaceGraft.Head> {
+        if (!sgFaces || !depthEng.hasLandmarks) return emptyList()
+        val input = File(dir, "input_0.jpg"); if (!input.exists()) return emptyList()
+        val photo = Segmenter.decode(input, 1536)
+        val prep = sgPrepare(photo)
+        if (!prep.segmented) return emptyList()
+        val faces = FaceGraft.detect(Landmarks(ctx, depthEng.faceTask, depthEng.handTask), photo)
+        val pick = FaceGraft.worthIt(faces, maxOf(prep.cw, prep.ch).toFloat())
+        if (pick.isEmpty()) { runCatching { File(dir, "volti.txt").writeText("volti trovati: ${faces.size}, nessuno da rifare (già grandi o troppo piccoli)") }; return emptyList() }
+        val meta = JSONObject(File(dir, "latent.json").readText())
+        val steps = meta.getInt("steps"); val tokens = meta.getInt("tokens"); val cfg = meta.getDouble("cfg").toFloat()
+        val tier = sgPickTier(meta.optString("prec", sgPrec)).first
+        val b = sg.bounds; val gn = 97
+        withContext(Dispatchers.Main) { step(id, "Volti: ${pick.size} da rifare, preparo il confronto…") }
+        val gPts = FaceGraft.surfacePoints(q.values(gridPoints(gn, b)), gn, b)
+        val gFrame = FaceGraft.frame(gPts, prep.x0.toFloat(), prep.y0.toFloat(), prep.cw.toFloat(), prep.ch.toFloat())
+        val heads = ArrayList<FaceGraft.Head>(); val notes = ArrayList<String>()
+        notes.add("volti trovati: ${faces.size}, rifatti: ${pick.size}")
+        try {
+            for ((m, i) in pick.withIndex()) {
+                Stop.check()
+                val (crop, at) = FaceGraft.crop(prep.fg, faces, i)
+                val hp = sgFromForeground(crop)
+                runCatching { File(dir, "diagnosi").mkdirs(); File(dir, "diagnosi/volto_$i.png").outputStream().use { hp.preview.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+                val f = File(dir, "volto_$i.bin")
+                val hl = if (f.exists()) TripoEngine.loadFloats(f) else {
+                    withContext(Dispatchers.Main) { step(id, "Volto ${m + 1} di ${pick.size}: lettura del ritaglio…") }
+                    val cond = sg.encode(sg.pixels(hp.input, 256))
+                    val tS = System.currentTimeMillis()
+                    sg.sample(cond, tokens, steps, 1234L + i, tier, cfg) { k, tot ->
+                        Stop.check()
+                        val per = (System.currentTimeMillis() - tS) / 1000 / k.coerceAtLeast(1)
+                        viewModelScope.launch(Dispatchers.Main) {
+                            jobs[id]?.let { update(it.copy(step = "Volto ${m + 1} di ${pick.size}: passo $k di $tot · mancano ~${fmtTime(((tot - k) * per).toInt())}"), true) }
+                            progress[id] = k.toFloat() / tot
+                        }
+                    }.also { TripoEngine.saveFloats(f, it) }
+                }
+                val hq = sg.Query(sg.memory(hl))
+                val hPts = FaceGraft.surfacePoints(hq.values(gridPoints(gn, b)), gn, b)
+                val hFrame = FaceGraft.frame(hPts, hp.x0.toFloat(), hp.y0.toFloat(), hp.cw.toFloat(), hp.ch.toFloat())
+                val head = FaceGraft.place(hq, gPts, gFrame, hPts, hFrame, faces[i], at[0], at[1])
+                if (head == null) { hq.close(); notes.add("volto ${m + 1}: non combacia con la forma, lasciato com'era") }
+                else { heads.add(head); notes.add("volto ${m + 1}: ${head.note}") }
+            }
+        } catch (e: Throwable) { heads.forEach { runCatching { it.q.close() } }; throw e }
+        runCatching { File(dir, "volti.txt").writeText(notes.joinToString("\n")) }
+        return heads
+    }
+
+    /** Punti di una griglia n³ sul cubo [-b, b]³, indice i + n·(j + n·k), (X, Y, Z) = (i, j, k). */
+    private fun gridPoints(n: Int, b: Float): FloatArray {
+        val st = 2f * b / (n - 1); val p = FloatArray(n * n * n * 3); var c = 0
+        for (k in 0 until n) for (j in 0 until n) for (i in 0 until n) { p[c++] = -b + i * st; p[c++] = -b + j * st; p[c++] = -b + k * st }
+        return p
+    }
+
+    /** Preparazione della foto per TripoSG, uguale per la forma intera e per i volti. */
+    private fun sgPrepare(photo: Bitmap): Segmenter.Prepared = withPre { Segmenter.prepare(photo, 256, 1f / 1.2f, bg = 255) }
+    private fun sgFromForeground(fg: Bitmap): Segmenter.Prepared = withPre { Segmenter.fromForeground(fg, 256, 1f / 1.2f, 255) }
+    private fun <T> withPre(block: () -> T): T = if (!pureTripoSG) block() else synchronized(Preprocess) {
+        val was = Preprocess.enabled
+        Preprocess.enabled = false
+        try { block() } finally { Preprocess.enabled = was }
+    }
+
+    var sgFaces by mutableStateOf(prefs.getBoolean("sgFaces", true))
+    fun updateSgFaces(v: Boolean) { sgFaces = v; prefs.edit().putBoolean("sgFaces", v).apply() }
+
+    private fun sgGrid(id: String, q: TripoSgEngine.Field, n: Int): FloatArray =
         sg.grid(q, n) { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } }
 
-    private suspend fun finishSg(id: String, q: TripoSgEngine.Query, grid: FloatArray, n: Int, genSeconds: Int?) {
+    private suspend fun finishSg(id: String, q: TripoSgEngine.Field, grid: FloatArray, n: Int, genSeconds: Int?) {
         finishModel(id, grid, n, 0f, sg.bounds, base = null, dens = { pts -> q.values(pts) }, genSeconds = genSeconds, sgMode = true)
     }
 

@@ -329,15 +329,18 @@ class TripoSgEngine private constructor(ctx: Context) {
         }
     }
 
+    /** Un campo da cui estrarre la superficie: valori nei punti (coordinate dell'app), positivo = dentro. */
+    interface Field { fun values(pts: FloatArray, progress: (Float) -> Unit = {}): FloatArray }
+
     /** Interroga molti punti (coordinate dell'app) con una sola sessione aperta. Valori: positivo = dentro. */
-    inner class Query(private val mem: Memory) : AutoCloseable {
+    inner class Query(private val mem: Memory) : AutoCloseable, Field {
         private val ses = env.createSession(f("vae_query.onnx").path, options())
         private val memT = mem.data.indices.map { OnnxTensor.createTensor(env, FloatBuffer.wrap(mem.data[it]), mem.shapes[it]) }
         private val sign = if (insidePositive) 1f else -1f
         // l'attenzione su 2048 «gettoni» costa memoria per punto: blocchi moderati
         private val chunk = 8192
 
-        fun values(pts: FloatArray, progress: (Float) -> Unit = {}): FloatArray {
+        override fun values(pts: FloatArray, progress: (Float) -> Unit): FloatArray {
             val n = pts.size / 3
             val out = FloatArray(n)
             var s = 0
@@ -365,7 +368,7 @@ class TripoSgEngine private constructor(ctx: Context) {
      * Prima ogni S-esimo punto (S = 4 o 2), poi a metà passo solo nelle celle vicine alla superficie;
      * il resto si riempie per interpolazione (lontano dalla superficie conta solo il segno).
      */
-    fun grid(q: Query, n: Int, progress: (String, Float) -> Unit): FloatArray {
+    fun grid(q: Field, n: Int, progress: (String, Float) -> Unit): FloatArray {
         require((n - 1) % 8 == 0) { "griglia $n: serve 8·m + 1" }
         val b = bounds
         val step = 2f * b / (n - 1)
