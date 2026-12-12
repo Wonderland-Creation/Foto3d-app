@@ -324,6 +324,67 @@ jobs:
           # il grafo dopo i pezzi (è lui che dice «16 bit pubblicato»), meta.json per ultimo
           gh release upload "$TAG_SG" transformer_q16.onnx --repo "$GITHUB_REPOSITORY" --clobber
           gh release upload "$TAG_SG" meta.json --repo "$GITHUB_REPOSITORY" --clobber
+  triposg_q8n:
+    # TripoSG a 8 bit «veloce» (MatMulNBits, calcolo davvero a 8 bit con i nuclei ARM i8mm/SME2 di ONNX Runtime 1.32).
+    # Gira su un server ARM per misurare la velocità vera su ARM: piena precisione, vecchio 8 bit, 4 bit e nuovo 8 bit,
+    # stessa foto e stesso rumore. Si pubblica solo se la forma resta fedele e non è più lento. Solo la prima volta.
+    needs: triposg_q16
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v5
+      - name: L'8 bit veloce c'è già?
+        id: c
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          if ! gh release view "$TAG_SG" --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1; then echo "fatto=si" >> "$GITHUB_OUTPUT"; echo "TripoSG non ancora pubblicato: salto"; exit 0; fi
+          gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p meta.json -O meta_check.json
+          if python3 -c "import json,sys;sys.exit(0 if 'transformer_q8n' in json.load(open('meta_check.json')) else 1)"; then echo "fatto=si" >> "$GITHUB_OUTPUT"; else echo "fatto=no" >> "$GITHUB_OUTPUT"; fi
+      - name: Spazio e memoria per un modello grande
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          df -h / ; free -g ; lscpu | grep -iE "model name|flags" | head -3
+      - name: Prepara il progetto
+        if: steps.c.outputs.fatto == 'no'
+        run: |
+          echo "P=$PWD" >> "$GITHUB_ENV"
+      - uses: actions/setup-python@v5
+        if: steps.c.outputs.fatto == 'no'
+        with: { python-version: "3.11" }
+      - name: Scarica piena precisione, 8 bit e 4 bit
+        if: steps.c.outputs.fatto == 'no'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          pip install onnx==1.23.2 onnxruntime==1.32.0 onnx-ir==1.2.0 numpy pillow
+          mkdir -p sg && cd sg
+          gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p meta.json -p image_encoder.onnx -p vae_latents.onnx -p vae_query.onnx -p prova_input.png -p transformer_fp32.onnx
+          for p in $(python -c "import json;print(' '.join(json.load(open('meta.json'))['transformer_fp32']['parts']))"); do
+            gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p "$p"
+            cat "$p" >> transformer_fp32.onnx.data && rm "$p"
+          done
+          gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8.onnx -p transformer_q8.onnx.data || true
+          gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer.onnx -p transformer.onnx.data || true
+          ls -la ; df -h .
+      - name: Converte all'8 bit veloce e misura forma e velocità su ARM
+        if: steps.c.outputs.fatto == 'no'
+        env: { FOTO3D_Q8N_TOKENS: "2048", FOTO3D_Q8N_STEPS: "15" }
+        run: |
+          { python "$P/tools/quantize_triposg_q8n.py" "$PWD/sg" ; } 2>&1 | tee -a log.txt || { echo "::error title=TripoSG 8 bit veloce::$(grep -v -i warning log.txt | grep -v INFO | tail -n 20 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Registro e misure
+        if: always() && steps.c.outputs.fatto == 'no'
+        uses: actions/upload-artifact@v4
+        with: { name: misure-triposg-8bit-veloce, path: "log.txt\nsg/misure_q8n.json", if-no-files-found: ignore }
+      - name: Aggiunge l'8 bit veloce alla release
+        if: steps.c.outputs.fatto == 'no'
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd sg
+          gh release upload "$TAG_SG" transformer_q8n.onnx transformer_q8n.onnx.data misure_q8n.json --repo "$GITHUB_REPOSITORY" --clobber
+          # meta.json per ultimo: l'app vede l'8 bit veloce solo quando i file ci sono già
+          gh release upload "$TAG_SG" meta.json --repo "$GITHUB_REPOSITORY" --clobber
   aiuti:
     # aiuti per la forma (solo la prima volta): Depth Anything V2 Small (profondità da una foto) e MediaPipe
     # (punti di viso e mani), tutti Apache 2.0. Si controlla che il modello di profondità giri prima di pubblicarlo.

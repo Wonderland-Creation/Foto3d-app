@@ -77,7 +77,7 @@ dependencies {
     testImplementation("junit:junit:4.13.2")
 
     // IA sul telefono
-    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.20.0")
+    implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")
     // scontorno soggetto on-device (Google Play services, gratuito, offline dopo il primo download)
     implementation("com.google.android.gms:play-services-mlkit-subject-segmentation:16.0.0-beta1")
     // punti del corpo (testa, mani) per rifare viso e mani a parte: modello incluso nell'app, offline

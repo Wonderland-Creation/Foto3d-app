@@ -32,7 +32,13 @@ class TripoSgEngine private constructor(ctx: Context) {
     val hasFull: Boolean get() = f("transformer_fp32.onnx").exists() && f("transformer_fp32.onnx.data").exists()
     val hasFast: Boolean get() = f("transformer.onnx").exists() && f("transformer.onnx.data").exists()
     /** Trasformatore a 8 bit (pesi int8 per canale): fedeltà quasi uguale alla piena precisione con ~1/4 della memoria. */
-    val hasQ8: Boolean get() = f("transformer_q8.onnx").exists() && f("transformer_q8.onnx.data").exists()
+    val hasQ8: Boolean get() = hasQ8n || (f("transformer_q8.onnx").exists() && f("transformer_q8.onnx.data").exists())
+    /**
+     * 8 bit «veloce»: stessi pesi int8 ma in MatMulNBits (blocchi da 32, calcolo a 8 bit, accuracy_level 4). ONNX
+     * Runtime ≥ 1.2x lo esegue con i nuclei ARM i8mm/SME2 (KleidiAI) senza riportare i pesi a 32 bit a ogni passo,
+     * mentre il vecchio 8 bit (DequantizeLinear + MatMul) calcola comunque a 32 bit. Se c'è, il livello Q8 usa questo.
+     */
+    val hasQ8n: Boolean get() = f("transformer_q8n.onnx").exists() && f("transformer_q8n.onnx.data").exists()
     /** Trasformatore a 16 bit (pesi int16 per canale): forma quasi identica alla piena precisione con ~metà memoria. */
     val hasQ16: Boolean get() = f("transformer_q16.onnx").exists() && f("transformer_q16.onnx.data").exists()
     val ready: Boolean get() = meta != null && f("image_encoder.onnx").exists() && f("vae_latents.onnx").exists() &&
@@ -56,7 +62,10 @@ class TripoSgEngine private constructor(ctx: Context) {
     fun has(t: Tier) = when (t) { Tier.FP32, Tier.FP32_LEAN -> hasFull; Tier.Q16 -> hasQ16; Tier.Q8 -> hasQ8; Tier.Q4 -> hasFast }
 
     /** MB dei pesi di un livello (grafo + dati). */
-    fun weightsMb(t: Tier): Long = (f(t.file).length() + f(t.file + ".data").length()) / 1_000_000
+    fun weightsMb(t: Tier): Long = (f(fileOf(t)).length() + f(fileOf(t) + ".data").length()) / 1_000_000
+
+    /** File da caricare per un livello: per l'8 bit, quello veloce (MatMulNBits) se è stato scaricato. */
+    fun fileOf(t: Tier): String = if (t == Tier.Q8 && hasQ8n) "transformer_q8n.onnx" else t.file
 
     val bounds: Float get() = meta?.optDouble("bounds", 1.005)?.toFloat() ?: 1.005f
     private val stepSign: Float get() = meta?.optDouble("step_sign", 1.0)?.toFloat() ?: 1f
@@ -253,7 +262,7 @@ class TripoSgEngine private constructor(ctx: Context) {
         val shapeX = longArrayOf(1, tokens.toLong(), c.toLong())
         val shapeX2 = longArrayOf(2, tokens.toLong(), c.toLong())
         val g = guidance
-        session(t0.file, t0.lean) { ses ->
+        session(fileOf(t0), t0.lean) { ses ->
             fun runT(lat: FloatArray, ls: LongArray, ts: FloatArray, cnd: OnnxTensor): FloatArray =
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(lat), ls).use { tx ->
                     OnnxTensor.createTensor(env, FloatBuffer.wrap(ts), longArrayOf(ts.size.toLong())).use { tt ->

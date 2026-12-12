@@ -945,9 +945,9 @@ private fun SettingsScreen(vm: AppViewModel) {
             }
             Hint(when (vm.sgPreset) {
                 "bozza" -> "Per provare la foto: 512 gettoni, 10 passi, 4 bit. Pochi minuti, dettagli grossolani."
-                "normale" -> "1024 gettoni, 20 passi, 8 bit, griglia 257. Una sola variante."
-                "alta" -> "Consigliata. 2048 gettoni (la finezza con cui TripoSG è addestrato), 30 passi, 8 bit, griglia 385, " +
-                    "3 varianti: tiene la forma la cui sagoma combacia meglio con la foto. Circa 3-4 volte il tempo di «Normale»."
+                "normale" -> "2048 gettoni, 30 passi con guida nel 60% dei passi, 8 bit, griglia 385. Circa metà tempo di «Alta»."
+                "alta" -> "Consigliata. Le impostazioni ufficiali di TripoSG: 2048 gettoni, 50 passi con guida su tutti i passi, " +
+                    "8 bit, griglia 385. Con «TripoSG originale» la forma esce dal motore così com'è."
                 "massima" -> "2048 gettoni, 50 passi (come l'originale) con guida piena, 16 bit, griglia 513, 5 varianti. " +
                     "Molto lenta: lasciala lavorare in secondo piano."
                 else -> "Personalizzata: hai cambiato a mano una delle voci qui sotto."

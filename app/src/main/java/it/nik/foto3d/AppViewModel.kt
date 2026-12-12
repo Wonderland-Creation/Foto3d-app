@@ -742,8 +742,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         try {
             when (p) {
                 "bozza" -> { updateSgTokens(512); updateSgSteps(10); updateSgShortCfg(true); updateSgPrec("q4"); updateSgRes(257); updateSgVariants(1) }
-                "normale" -> { updateSgTokens(1024); updateSgSteps(20); updateSgShortCfg(true); updateSgPrec("q8"); updateSgRes(257); updateSgVariants(1) }
-                "alta" -> { updateSgTokens(2048); updateSgSteps(30); updateSgShortCfg(true); updateSgPrec("q8"); updateSgRes(385); updateSgVariants(3) }
+                "normale" -> { updateSgTokens(2048); updateSgSteps(30); updateSgShortCfg(true); updateSgPrec("q8"); updateSgRes(385); updateSgVariants(1) }
+                // «Alta» = le impostazioni ufficiali di TripoSG (2048 gettoni, 50 passi, guida su tutti i passi): sono
+                // quelle con cui il modello è addestrato e valutato. Prima erano 30 passi con guida solo nel 60%.
+                "alta" -> { updateSgTokens(2048); updateSgSteps(50); updateSgShortCfg(false); updateSgPrec("q8"); updateSgRes(385); updateSgVariants(3) }
                 "massima" -> { updateSgTokens(2048); updateSgSteps(50); updateSgShortCfg(false); updateSgPrec("q16"); updateSgRes(513); updateSgVariants(5) }
                 else -> return
             }
@@ -754,6 +756,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     init {
         // una volta sola: chi aveva i valori veloci di prima passa ad «Alta» (poi decide lui)
         if (!prefs.contains("sgPreset")) applySgPreset("alta")
+        // una volta sola: chi era su «Alta» (30 passi, guida corta) passa alla nuova «Alta» ufficiale
+        if (!prefs.getBoolean("sgPresetUfficiale", false)) {
+            if (sgPreset == "alta") applySgPreset("alta")
+            prefs.edit().putBoolean("sgPresetUfficiale", true).apply()
+        }
     }
     private val sgUrl: String get() = BuildConfig.MODEL_URL.replace("/modello-v1", "/triposg-v1")
 
@@ -772,7 +779,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // stessa conversione già installata? allora i file completi non si riscaricano; se è nuova, tutto da capo
                 val same = sg.meta?.optLong("version", -1L) == meta.optLong("version", -2L)
                 val fp = meta.optJSONObject("transformer_fp32")
-                val q8 = meta.optJSONObject("transformer_q8")
+                // l'8 bit veloce (MatMulNBits) sostituisce il vecchio 8 bit quando la release lo ha: stessa fedeltà, calcolo a 8 bit
+                val q8 = meta.optJSONObject("transformer_q8n") ?: meta.optJSONObject("transformer_q8")
+                val q8f = if (meta.has("transformer_q8n")) listOf("transformer_q8n.onnx", "transformer_q8n.onnx.data")
+                          else listOf("transformer_q8.onnx", "transformer_q8.onnx.data")
                 val q16 = meta.optJSONObject("transformer_q16")
                 val useFull = prec == "fp32" && fp != null
                 val useQ16 = prec == "q16" && q16 != null
@@ -784,15 +794,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     useFull -> {
                         list.add("transformer_fp32.onnx")
                         // l'8 bit insieme alla piena precisione: è il ripiego automatico se la memoria non basta
-                        if (q8 != null) list.addAll(listOf("transformer_q8.onnx", "transformer_q8.onnx.data"))
+                        if (q8 != null) list.addAll(q8f)
                     }
                     useQ16 -> {
                         list.add("transformer_q16.onnx")
                         // l'8 bit insieme al 16 bit: è il ripiego automatico se la memoria non basta
-                        if (q8 != null) list.addAll(listOf("transformer_q8.onnx", "transformer_q8.onnx.data"))
+                        if (q8 != null) list.addAll(q8f)
                     }
-                    prec == "q8" && q8 != null -> list.addAll(listOf("transformer_q8.onnx", "transformer_q8.onnx.data"))
-                    prec == "q16" && q8 != null -> list.addAll(listOf("transformer_q8.onnx", "transformer_q8.onnx.data"))
+                    prec == "q8" && q8 != null -> list.addAll(q8f)
+                    prec == "q16" && q8 != null -> list.addAll(q8f)
                     else -> list.addAll(listOf("transformer.onnx", "transformer.onnx.data"))
                 }
                 if (prec == "q8" && q8 == null) withContext(Dispatchers.Main) {
@@ -846,6 +856,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (useQ16) joinParts(q16!!.optString("data", "transformer_q16.onnx.data"), parts16, "Scarico il trasformatore a 16 bit")
                 File(sg.dir, "meta.json").delete()
                 mf.renameTo(File(sg.dir, "meta.json"))
+                // c'è l'8 bit veloce: il vecchio 8 bit (stessi pesi, calcolo a 32 bit) occupa solo spazio
+                if (sg.hasQ8n) listOf("transformer_q8.onnx", "transformer_q8.onnx.data").forEach { File(sg.dir, it).delete() }
                 withContext(Dispatchers.Main) {
                     sgReady = sg.ready; sgHasFull = sg.hasFull; sgHasQ8 = sg.hasQ8; sgHasQ16 = sg.hasQ16; sgDl = null
                     sgMsg = if (sg.ready) "TripoSG installato ✓" else "Download incompleto: riprova."
