@@ -14,8 +14,11 @@ e dallo stesso rumore:
   - forma contro la piena precisione (IoU dei volumi, 1 = identiche) per il nuovo 8 bit e, se presenti, per il
     vecchio 8 bit e per il 4 bit;
   - secondi per passo di ognuno.
-Si pubblica solo se la forma resta fedele (FOTO3D_Q8N_MIN_IOU, default 0.95) e se il calcolo non è più lento del
-vecchio 8 bit.
+Si provano più varianti (blocchi da 32 o 16, ingressi a 8 o a 32 bit) e si tiene la più fedele fra quelle non più lente
+del vecchio 8 bit. Si pubblica solo se è più fedele del vecchio 8 bit, cioè di quello che l'app usa oggi (senza vecchio
+8 bit: sopra FOTO3D_Q8N_MIN_IOU, default 0.95).
+Prima misura (12 passi, guida piena, 2048 gettoni, ARM 4 core, ORT 1.32): piena precisione 67,2 s/passo; blocchi 32
+ingressi 8 bit 37,7 s/passo forma 93,1%; vecchio 8 bit 37,7 s/passo forma 87,5%; 4 bit 70,9 s/passo forma 72,9%.
 
 Uso (lo lancia GitHub, job «triposg_q8n»):
   python quantize_triposg_q8n.py <cartella con meta.json, transformer_fp32.onnx(.data), image_encoder.onnx,
@@ -136,7 +139,20 @@ def main(d: Path):
     misure["fp32"] = {"s_passo": round(per_ref, 2), "iou": 1.0}
     log(f"piena precisione: {per_ref:.2f} s/passo · volume {F_ref.mean() * 100:.2f}% della griglia")
 
-    # ---- nuovo 8 bit: MatMulNBits a blocchi, calcolo a 8 bit
+    # ---- vecchio 8 bit (quello che l'app usa oggi): è il termine di paragone per pubblicare
+    old = None
+    if (d / "transformer_q8.onnx").exists() and (d / "transformer_q8.onnx.data").exists():
+        xx, pp = loop(d / "transformer_q8.onnx")
+        old = {"s_passo": round(pp, 2), "iou": round(iou(field(xx), F_ref), 4)}
+        misure["q8_vecchio"] = old
+        log(f"vecchio 8 bit: forma al {old['iou'] * 100:.1f}% · {pp:.2f} s/passo")
+    if os.environ.get("FOTO3D_Q8N_MISURA_Q4") == "1" and (d / "transformer.onnx.data").exists():
+        xx, pp = loop(d / "transformer.onnx")
+        misure["q4"] = {"s_passo": round(pp, 2), "iou": round(iou(field(xx), F_ref), 4)}
+        log(f"4 bit: forma al {misure['q4']['iou'] * 100:.1f}% · {pp:.2f} s/passo")
+
+    # ---- nuovo 8 bit: MatMulNBits. Si provano più varianti e si tiene la più fedele che non è più lenta del vecchio.
+    #      accuracy_level 4 = anche gli ingressi a 8 bit (nuclei int8, il più veloce); 1 = ingressi a 32 bit (più fedele)
     from onnxruntime.quantization.matmul_nbits_quantizer import DefaultWeightOnlyQuantConfig, MatMulNBitsQuantizer
     gr = onnx.load(str(d / "transformer_fp32.onnx"), load_external_data=False).graph
     keep = ("proj_in", "proj_out", "time_", "norm_out")
@@ -144,49 +160,62 @@ def main(d: Path):
     del gr
     log(f"{len(excl)} moltiplicazioni piccole (ingresso, uscita, tempo) restano a piena precisione")
     out = d / "transformer_q8n.onnx"
-    for f in d.glob("transformer_q8n.onnx*"):
-        f.unlink()
-    cfg = DefaultWeightOnlyQuantConfig(block_size=BLOCK, is_symmetric=True, accuracy_level=4, bits=8)
-    q = MatMulNBitsQuantizer(onnx.load(str(d / "transformer_fp32.onnx")), bits=8, block_size=BLOCK, is_symmetric=True,
-                             accuracy_level=4, nodes_to_exclude=excl, algo_config=cfg)
-    q.process()
-    mdl = q.model.model if hasattr(q.model, "model") else q.model
-    n_nb = sum(1 for nd in mdl.graph.node if nd.op_type == "MatMulNBits")
-    onnx.save_model(mdl, str(out), save_as_external_data=True, all_tensors_to_one_file=True,
-                    location="transformer_q8n.onnx.data", size_threshold=1024)
-    del q, mdl
-    gc.collect()
-    log(f"8 bit veloce: {n_nb} moltiplicazioni MatMulNBits (8 bit, blocchi da {BLOCK}, accuracy_level 4)")
-    if n_nb == 0:
-        raise RuntimeError("nessuna MatMulNBits nel grafo: quantizzazione non applicata")
-
-    x8, per8 = loop(out)
-    sc8 = iou(field(x8), F_ref)
-    misure["q8n"] = {"s_passo": round(per8, 2), "iou": round(sc8, 4)}
-    log(f"8 bit veloce: forma al {sc8 * 100:.1f}% della piena precisione · {per8:.2f} s/passo")
-
-    # ---- confronto con gli altri livelli già pubblicati (se scaricati)
-    for key, name in (("q8_vecchio", "transformer_q8.onnx"), ("q4", "transformer.onnx")):
-        if (d / name).exists() and (d / (name + ".data")).exists():
-            try:
-                xx, pp = loop(d / name)
-                ss = iou(field(xx), F_ref)
-                misure[key] = {"s_passo": round(pp, 2), "iou": round(ss, 4)}
-                log(f"{key}: forma al {ss * 100:.1f}% · {pp:.2f} s/passo")
-            except Exception as e:
-                log(f"{key}: non misurato ({e})")
+    cands = [tuple(int(x) for x in c.split("/")) for c in os.environ.get("FOTO3D_Q8N_VARIANTI", "32/4,16/4,32/1").split(",")]
+    best = None
+    for blk, acc in cands:
+        tmp = d / f"cand_{blk}_{acc}.onnx"
+        cfg = DefaultWeightOnlyQuantConfig(block_size=blk, is_symmetric=True, accuracy_level=acc, bits=8)
+        q = MatMulNBitsQuantizer(onnx.load(str(d / "transformer_fp32.onnx")), bits=8, block_size=blk, is_symmetric=True,
+                                 accuracy_level=acc, nodes_to_exclude=excl, algo_config=cfg)
+        q.process()
+        mdl = q.model.model if hasattr(q.model, "model") else q.model
+        n_nb = sum(1 for nd in mdl.graph.node if nd.op_type == "MatMulNBits")
+        onnx.save_model(mdl, str(tmp), save_as_external_data=True, all_tensors_to_one_file=True,
+                        location=tmp.name + ".data", size_threshold=1024)
+        del q, mdl
+        gc.collect()
+        if n_nb == 0:
+            raise RuntimeError("nessuna MatMulNBits nel grafo: quantizzazione non applicata")
+        x8, per8 = loop(tmp)
+        sc8 = iou(field(x8), F_ref)
+        key = f"q8n_b{blk}_a{acc}"
+        misure[key] = {"s_passo": round(per8, 2), "iou": round(sc8, 4)}
+        log(f"{key}: {n_nb} MatMulNBits · forma al {sc8 * 100:.1f}% · {per8:.2f} s/passo")
+        fast_enough = old is None or per8 <= old["s_passo"] * 1.05
+        if fast_enough and (best is None or sc8 > best[2]):
+            if best is not None:
+                for f in d.glob(best[3].name + "*"):
+                    f.unlink()
+            best = (blk, acc, sc8, tmp, per8)
+        else:
+            for f in d.glob(tmp.name + "*"):
+                f.unlink()
     (d / "misure_q8n.json").write_text(json.dumps(misure, indent=1))
 
-    if sc8 < MIN_IOU:
+    if best is None:
+        raise RuntimeError(f"nessuna variante dell'8 bit veloce è veloce quanto il vecchio: non pubblico ({misure})")
+    blk, acc, sc8, tmp, per8 = best
+    # si pubblica se è più fedele di quello che l'app usa oggi (o, senza vecchio 8 bit, sopra la soglia assoluta)
+    if old is not None and sc8 <= old["iou"]:
+        raise RuntimeError(f"8 bit veloce non più fedele del vecchio ({sc8:.4f} contro {old['iou']}): non pubblico")
+    if old is None and sc8 < MIN_IOU:
         raise RuntimeError(f"8 bit veloce non abbastanza fedele ({sc8:.4f} < {MIN_IOU}): non pubblico")
-    old = misure.get("q8_vecchio")
-    if old and per8 > old["s_passo"] * 1.05:
-        raise RuntimeError(f"8 bit veloce più lento del vecchio ({per8:.2f} contro {old['s_passo']} s/passo): non pubblico")
+    for f in d.glob("transformer_q8n.onnx*"):
+        f.unlink()
+    # il grafo punta al suo file di dati per nome: si riscrive col nome definitivo
+    m = onnx.load(str(tmp))
+    onnx.save_model(m, str(out), save_as_external_data=True, all_tensors_to_one_file=True,
+                    location="transformer_q8n.onnx.data", size_threshold=1024)
+    del m
+    for f in d.glob(tmp.name + "*"):
+        f.unlink()
+    BLOCK = blk
+    log(f"scelta: blocchi da {blk}, accuracy_level {acc} · forma {sc8 * 100:.1f}% · {per8:.2f} s/passo")
 
     data = Path(str(out) + ".data")
     if data.stat().st_size > 1_990_000_000:
         raise RuntimeError(f"dati 8 bit troppo grandi per una release: {data.stat().st_size}")
-    meta["transformer_q8n"] = {"mode": "matmulnbits", "bits": 8, "block_size": BLOCK, "accuracy_level": 4,
+    meta["transformer_q8n"] = {"mode": "matmulnbits", "bits": 8, "block_size": BLOCK, "accuracy_level": acc,
                                "iou_vs_fp32": round(sc8, 4), "graph": out.name, "data": data.name,
                                "seconds_per_step_arm": round(per8, 2), "seconds_per_step_arm_fp32": round(per_ref, 2),
                                "misure": misure}
