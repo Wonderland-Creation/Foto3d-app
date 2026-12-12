@@ -12,6 +12,7 @@ Per ogni oggetto reso da render.py (foto + mesh vera) e per ogni configurazione 
 
 Configurazioni (FOTO3D_BENCH_CONF, separate da virgola), nome = livello:passi:guida:gettoni
   alta_vecchia   = q8:30:0.6:2048   (l'«Alta» di prima)
+  alta           = q8n:30:0.6:2048  (l'«Alta» dell'app: 30 passi, 8 bit veloce)
   alta_ufficiale = q8n:50:1:2048    (la nuova «Alta», impostazioni ufficiali; q8 se l'8 bit veloce non c'è)
   fp32_ufficiale = fp32:50:1:2048   (il motore originale a piena precisione: il tetto raggiungibile senza modifiche)
 
@@ -32,6 +33,7 @@ import numpy as np
 T0 = time.time()
 PRESETS = {
     "alta_vecchia": "q8:30:0.6:2048",
+    "alta": "q8n:30:0.6:2048",
     "alta_ufficiale": "q8n:50:1:2048",
     "fp32_ufficiale": "fp32:50:1:2048",
     "q4_ufficiale": "q4:50:1:2048",
