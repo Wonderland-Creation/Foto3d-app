@@ -67,7 +67,7 @@ def main(code: Path, mesh_in: Path, photo: Path, out: Path):
     torch.set_num_threads(os.cpu_count() or 4)
     steps = int(os.environ.get("FOTO3D_DG_PASSI", "50"))
     guide = float(os.environ.get("FOTO3D_DG_GUIDA", "10"))
-    noise = float(os.environ.get("FOTO3D_DG_RUMORE", "0"))
+    noise = int(os.environ.get("FOTO3D_DG_RUMORE", "0"))  # passo del programmatore: intero (indice dei timestep)
     depth = int(os.environ.get("FOTO3D_DG_PROFONDITA", "8"))
 
     wd = Path(os.environ.get("FOTO3D_DG_PESI", "pesi_detailgen3d"))
