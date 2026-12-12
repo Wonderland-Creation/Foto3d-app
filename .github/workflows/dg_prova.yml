@@ -1,0 +1,63 @@
+# Prova veloce della sola rifinitura DetailGen3D, sulle forme «alta» già calcolate da un giro del banco
+# (artefatti banco-<oggetto> di quel giro): niente TripoSG da rifare, ~15 minuti invece di ~1 ora.
+# Il processo gira in un recinto di memoria (systemd-run MemoryMax): se esagera muore lui, non il server,
+# e la traccia della memoria resta nel log.
+name: Prova DetailGen3D
+on:
+  workflow_dispatch:
+    inputs:
+      giro:
+        description: "Numero del giro del banco da cui prendere le forme"
+        default: "48978631381"
+      oggetto:
+        description: "Oggetto"
+        default: "happy"
+      variabili:
+        description: "Variabili extra (es. FOTO3D_DG_PASSI=20 FOTO3D_DG_PROFONDITA=7)"
+        default: ""
+permissions:
+  contents: read
+  actions: read
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+jobs:
+  prova:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Programmi
+        run: |
+          pip install numpy scipy scikit-image pillow psutil
+          pip install torch==2.5.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install diffusers==0.32.2 transformers==4.46.3 accelerate==1.1.1 "huggingface_hub<0.27" einops omegaconf jaxtyping typeguard trimesh
+          git clone -q --depth 1 https://github.com/VAST-AI-Research/DetailGen3D
+      - uses: actions/download-artifact@v4
+        with:
+          name: banco-${{ github.event.inputs.oggetto }}
+          path: base
+          run-id: ${{ github.event.inputs.giro }}
+          github-token: ${{ github.token }}
+      - name: Rifinitura (recinto 12 GB, senza swap)
+        run: |
+          ls -la base base/* || true
+          O="${{ github.event.inputs.oggetto }}"
+          PLY=$(ls base/risultati/${O}__alta.ply base/${O}__alta.ply 2>/dev/null | head -1)
+          FOTO=$(ls base/risultati/${O}__foto.png base/${O}__foto.png 2>/dev/null | head -1)
+          echo "forma: $PLY  foto: $FOTO"
+          free -m
+          ( while true; do echo "[mem $(date +%T)] $(free -m | awk '/Mem/{print "usata "$3" MB, libera "$7" MB"}')"; sleep 20; done ) &
+          set +e
+          sudo systemd-run --scope -q -p MemoryMax=12G -p MemorySwapMax=0 --uid=$(id -u) --gid=$(id -g) \
+            env PATH="$PATH" HOME="$HOME" PYTHONUNBUFFERED=1 PYTHONFAULTHANDLER=1 ${{ github.event.inputs.variabili }} \
+            python tools/bench/detailgen3d_refine.py DetailGen3D "$PLY" "$FOTO" "uscita/${O}__alta_dg.ply" 2>&1 | tee log.txt
+          rc=${PIPESTATUS[0]}
+          echo "codice di uscita: $rc"
+          dmesg 2>/dev/null | grep -i -E "oom|killed" | tail -5 || sudo dmesg | grep -i -E "oom|killed" | tail -5 || true
+          exit $rc
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: "dg-${{ github.event.inputs.oggetto }}", path: "uscita\nlog.txt", if-no-files-found: ignore }

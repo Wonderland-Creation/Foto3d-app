@@ -19,7 +19,9 @@ T0 = time.time()
 
 
 def log(m):
-    print(f"[dg3d {int(time.time() - T0)}s] {m}", flush=True)
+    import resource
+    picco = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss // 1024
+    print(f"[dg3d {int(time.time() - T0)}s · picco {picco} MB] {m}", flush=True)
 
 
 def read_ply(p):
@@ -74,6 +76,7 @@ def main(code: Path, mesh_in: Path, photo: Path, out: Path):
     snapshot_download(repo_id="VAST-AI/DetailGen3D", local_dir=str(wd))
     pipe = DetailGen3DPipeline.from_pretrained(str(wd)).to("cpu", dtype=torch.float32)
     log("DetailGen3D caricato")
+    out.parent.mkdir(parents=True, exist_ok=True)
 
     # mesh grezza come nello script ufficiale: centrata, lato 1,9, 20 480 punti con normale
     v, f = read_ply(mesh_in)
@@ -103,6 +106,7 @@ def main(code: Path, mesh_in: Path, photo: Path, out: Path):
 
     with torch.no_grad():
         lat = pipe.vae.encode(surface).latent_dist.sample(generator=torch.Generator().manual_seed(0))
+        log(f"latente della forma grezza {tuple(lat.shape)}")
         t1 = time.time()
         lat2 = pipe(image, latents=lat, noise_aug_level=noise, generator=torch.Generator().manual_seed(42),
                     guidance_scale=guide, num_inference_steps=steps, output_type="latent").samples
