@@ -80,6 +80,20 @@ sezione, misura tra due punti, colori dei filamenti e viste rapide.
 - Da altre app: «Apri con → Foto3D» o «Condividi → Foto3D» su un file 3D. Le foto condivise invece
   vanno, come prima, in «Nuovo».
 
+### Scheda «Scolpisci» (scalpello a mano)
+Un dito scolpisce, due dita girano e ingrandiscono la vista (anche a scalpello acceso: il tratto appena
+iniziato dal primo dito si toglie da solo quando appoggi il secondo). Sul PC: tasto sinistro scolpisce,
+destro gira, rotella ingrandisce.
+- **Leviga, Spiana, Definisci, Pizzica, Gonfia, Scava** come prima.
+- **Argilla**: riporta materiale a strati piatti (piano un po' sopra la superficie che spinge su solo ciò che
+  sta sotto): volumi puliti senza le bolle di «Gonfia».
+- **Sposta**: afferra la zona sotto il dito e la trascina parallela allo schermo; ogni movimento riparte dalle
+  posizioni iniziali, quindi niente deriva. La Forza non conta.
+- **Proteggi / Libera**: dipingi un velo arancione sulle zone da non toccare; tutti i pennelli le saltano.
+  «Inverti protezione» per lavorare solo lì, «Togli protezione» per azzerare.
+- **Simmetria** destra/sinistra vale per tutti, anche Sposta e la protezione.
+- **Annulla / Ripeti** (40 passi), anche per la protezione.
+
 ## Come lavora il motore del telefono
 Foto → scontorno ML Kit → ritaglio quadrato su sfondo grigio (come TripoSR) → encoder ONNX (triplane) → campionamento della densità su una griglia n³ → rimozione frammenti e riempimento cavità → taglio piano della base → superficie con Surface Nets (chiusa per costruzione) → levigatura Taubin con base bloccata → colori dal decoder → rotazione Z-su, scala in mm, centratura → STL + 3MF.
 

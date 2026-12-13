@@ -211,8 +211,16 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
       <button class="chip" data-tool="pizzica">Pizzica</button>
       <button class="chip" data-tool="gonfia">Gonfia</button>
       <button class="chip" data-tool="scava">Scava</button>
+      <button class="chip" data-tool="argilla">Argilla</button>
+      <button class="chip" data-tool="sposta">Sposta</button>
+      <button class="chip" data-tool="proteggi">Proteggi</button>
+      <button class="chip" data-tool="libera">Libera</button>
     </div>
     <p class="hint" id="sc-tool-hint"></p>
+    <div class="row">
+      <button class="btn" id="sc-mask-inv" disabled>Inverti protezione</button>
+      <button class="btn" id="sc-mask-clear" disabled>Togli protezione</button>
+    </div>
     <div>
       <label for="sc-rad" class="hint">Raggio: <b id="sc-radv">–</b> mm</label>
       <input id="sc-rad" type="range" min="1" max="100" value="25">
@@ -227,10 +235,11 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
     </div>
     <div class="row">
       <button class="btn" id="sc-undo" disabled>↶ Annulla</button>
+      <button class="btn" id="sc-redo" disabled>↷ Ripeti</button>
       <button class="btn" id="sc-save" disabled>Salva STL</button>
       <button class="btn" id="sc-reset" disabled>Torna all'originale</button>
     </div>
-    <p class="hint" id="sc-msg">Attiva «Scolpisci» e passa il dito sul modello. Per girare la vista spegni «Scolpisci» (la vista resta ferma mentre scolpisci).</p>
+    <p class="hint" id="sc-msg">Attiva «Scolpisci» e passa un dito sul modello. Con due dita giri e ingrandisci la vista anche mentre scolpisci.</p>
   </div>
   <div class="pane" id="p-fix" hidden>
     <p class="hint">Dipingi col dito la zona da sistemare (es. una zampa «pelosa», grumi, spine), poi scegli il ritocco.
@@ -682,7 +691,8 @@ function parseOff(t) {
 async function setModel(obj, info = {}) {
   if (typeof sculpt !== 'undefined') {   // modello nuovo: lo scalpello riparte da capo
     if (sculpt.on) setSculptOn(false);
-    sculpt.geo = null; sculpt.mesh = null; sculpt.undo = []; sculpt.stroke = null;
+    sculpt.geo = null; sculpt.mesh = null; sculpt.undo = []; sculpt.redo = []; sculpt.stroke = null;
+    sculpt.mask = null; if (sculpt.maskMesh) { sculpt.maskMesh.material.dispose(); sculpt.maskMesh = null }
     if (typeof scButtons === 'function') scButtons();
   }
   if (model) { pivot.remove(model); disposeTree(model) }
@@ -716,7 +726,7 @@ async function setModel(obj, info = {}) {
   // file enormi: versione leggera automatica sul telefono
   const big = single && tris > LIGHT_ABOVE();
   // le normali del modello completo si calcolano solo se si mostra (sui file enormi parte la vista leggera)
-  model.traverse(o => { if (o.isMesh && !(big && o === single) && !o.geometry.attributes.normal) o.geometry.computeVertexNormals() });
+  model.traverse(o => { if (o.isMesh && !o.userData.scMask && !(big && o === single) && !o.geometry.attributes.normal) o.geometry.computeVertexNormals() });
   $('#t-light').disabled = !single;
   state.light = false;
   $('#t-light').classList.remove('on');
@@ -788,7 +798,7 @@ function applyMaterial() {
   material.flatShading = state.flat;
   material.needsUpdate = true;
   model.traverse(o => {
-    if (!o.isMesh) return;
+    if (!o.isMesh || o.userData.scMask) return;   // il velo della protezione tiene il suo materiale
     if (state.origColors && originalMats.get(o)) {
       o.material = originalMats.get(o);
       for (const m of [].concat(o.material)) { m.side = THREE.DoubleSide; m.clippingPlanes = [clip]; m.wireframe = state.wire; m.needsUpdate = true }
@@ -1130,10 +1140,18 @@ const TOOL_HINTS = {
   pizzica: 'Pizzica: stringe la superficie verso la linea che tracci: spigoli e pieghe più netti.',
   gonfia: 'Gonfia: aggiunge materiale lungo la superficie (guance, muscoli, bordi troppo sottili).',
   scava: 'Scava: toglie materiale (occhi, narici, solchi).',
+  argilla: 'Argilla: riporta materiale a strati piatti, come spatolare la creta: volumi puliti (zigomi, sopracciglia, piani del viso).',
+  sposta: 'Sposta: afferra la zona sotto il dito e la trascina (mento, orecchie, naso). La Forza non conta: segue il dito.',
+  proteggi: 'Proteggi: dipingi in arancione le zone da non toccare (occhi, scritte, bordi buoni). Gli altri pennelli le saltano.',
+  libera: 'Libera: cancella la protezione dove passi il dito.',
 };
+const SC_MASK_TOOLS = {proteggi: 1, libera: 1};
 var sculpt = {on: false, tool: 'leviga', sym: false, mesh: null, geo: null, pos: null, nrm: null, idx: null, col: null,
-  vfS: null, vf: null, nbS: null, nb: null, orig: null, undo: [], stroke: null, last: null, dabs: 0,
-  cell: 0, cellKeys: null, cellStart: null, cellVerts: null, mark: null, token: 1, symX: 0, unit: 1};
+  vfS: null, vf: null, nbS: null, nb: null, orig: null, undo: [], redo: [], stroke: null, last: null, dabs: 0,
+  cell: 0, cellKeys: null, cellStart: null, cellVerts: null, mark: null, token: 1, symX: 0, unit: 1,
+  mask: null, maskMesh: null};
+// comandi della vista «normali»: mentre scolpisci un dito scolpisce e due dita girano/ingrandiscono
+const ORBIT_DEFAULT = {one: controls.touches.ONE, two: controls.touches.TWO, left: controls.mouseButtons.LEFT};
 const scCursor = new THREE.Mesh(new THREE.SphereGeometry(1, 20, 14),
   new THREE.MeshBasicMaterial({color: 0xe07b1c, transparent: true, opacity: 0.22, depthWrite: false}));
 scCursor.visible = false; scCursor.renderOrder = 5; scene.add(scCursor);
@@ -1215,7 +1233,9 @@ async function scPrepare() {
   nbS[nv] = m;
   Object.assign(sculpt, {mesh: model, geo: g, pos: g.attributes.position.array, nrm: g.attributes.normal.array, idx,
     col: g.attributes.color || null, vfS, vf, nbS, nb: tmp.slice(0, m), orig: g.attributes.position.array.slice(),
-    undo: [], mark: new Int32Array(nv), token: 1, unit: unitScale(), cell: 0});
+    undo: [], redo: [], mark: new Int32Array(nv), token: 1, unit: unitScale(), cell: 0});
+  if (sculpt.maskMesh) { sculpt.maskMesh.parent?.remove(sculpt.maskMesh); sculpt.maskMesh.material.dispose() }
+  sculpt.mask = null; sculpt.maskMesh = null;
   const bb = new THREE.Box3().setFromBufferAttribute(g.attributes.position);
   sculpt.symX = (bb.min.x + bb.max.x) / 2;
   scButtons();
@@ -1264,8 +1284,54 @@ function scGather(x, y, z, r, outV, outW) {
 }
 
 function scRemember(vs) {
-  const st = sculpt.stroke, p = sculpt.pos, mk = sculpt.mark, tk = st.token;
-  for (const v of vs) if (mk[v] !== tk) { mk[v] = tk; st.v.push(v); st.p.push(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]) }
+  const st = sculpt.stroke, p = sculpt.pos, mk = sculpt.mark, tk = st.token, m = sculpt.mask;
+  for (const v of vs) if (mk[v] !== tk) {
+    mk[v] = tk; st.v.push(v); st.p.push(p[v * 3], p[v * 3 + 1], p[v * 3 + 2]);
+    if (m) st.m.push(m[v]);
+  }
+}
+
+/* --- protezione (maschera): 0 = libero, 1 = protetto. Si vede come velo arancione sopra il modello:
+   una seconda mesh che usa gli STESSI vertici (si muove insieme) con un colore RGBA suo. */
+function scMaskEnsure() {
+  if (sculpt.mask) return;
+  const g = sculpt.geo, nv = g.attributes.position.count;
+  sculpt.mask = new Float32Array(nv);
+  const og = new THREE.BufferGeometry();
+  og.setAttribute('position', g.attributes.position);
+  og.setIndex(g.index);
+  const c = new Float32Array(nv * 4);
+  for (let v = 0; v < nv; v++) { c[v * 4] = 0.95; c[v * 4 + 1] = 0.45; c[v * 4 + 2] = 0.05 }
+  og.setAttribute('color', new THREE.BufferAttribute(c, 4));
+  const mm = new THREE.Mesh(og, new THREE.MeshBasicMaterial({vertexColors: true, transparent: true, depthWrite: false,
+    polygonOffset: true, polygonOffsetFactor: -2, polygonOffsetUnits: -2, side: THREE.DoubleSide, clippingPlanes: [clip]}));
+  mm.userData.scMask = true;
+  mm.raycast = () => {};   // il velo non si tocca: i raggi vanno al modello
+  mm.renderOrder = 2;
+  sculpt.mesh.add(mm);
+  sculpt.maskMesh = mm;
+}
+function scMaskShow(vs) {
+  if (!sculpt.maskMesh) return;
+  const a = sculpt.maskMesh.geometry.attributes.color, c = a.array, m = sculpt.mask;
+  if (vs) for (const v of vs) c[v * 4 + 3] = m[v] * 0.6;
+  else for (let v = 0; v < m.length; v++) c[v * 4 + 3] = m[v] * 0.6;
+  a.needsUpdate = true;
+}
+function scMaskAny() { const m = sculpt.mask; if (!m) return false; for (let i = 0; i < m.length; i++) if (m[i] > 0) return true; return false }
+
+/** Annulla/Ripeti: rimette posizioni (e protezione) dei vertici dell'operazione, restituendo lo stato di prima. */
+function scSwap(u) {
+  const p = sculpt.pos, m = sculpt.mask;
+  const back = {v: u.v, p: new Float32Array(u.p.length), m: u.m ? new Float32Array(u.m.length) : null};
+  for (let i = 0; i < u.v.length; i++) {
+    const v = u.v[i];
+    back.p[i * 3] = p[v * 3]; back.p[i * 3 + 1] = p[v * 3 + 1]; back.p[i * 3 + 2] = p[v * 3 + 2];
+    p[v * 3] = u.p[i * 3]; p[v * 3 + 1] = u.p[i * 3 + 1]; p[v * 3 + 2] = u.p[i * 3 + 2];
+    if (u.m && m) { back.m[i] = m[v]; m[v] = u.m[i] }
+  }
+  if (u.m) scMaskShow();
+  return back;
 }
 
 /** Normali ricalcolate solo dove la superficie si è mossa. */
@@ -1290,11 +1356,21 @@ function scDab(x, y, z, nx, ny, nz) {
   const V = [], W = [];
   scGather(x, y, z, r, V, W);
   if (!V.length) return;
+  const tool = sculpt.tool;
+  if (SC_MASK_TOOLS[tool]) {
+    scMaskEnsure(); scRemember(V);
+    const m = sculpt.mask, s = (tool === 'proteggi' ? 1.5 : -1.5) * k;
+    for (let i = 0; i < V.length; i++) m[V[i]] = Math.max(0, Math.min(1, m[V[i]] + s * W[i]));
+    scMaskShow(V);
+    sculpt.dabs++;
+    return;
+  }
+  const mask = sculpt.mask;
+  if (mask) for (let i = 0; i < V.length; i++) W[i] *= 1 - mask[V[i]];   // le zone protette non si muovono
   scRemember(V);
   const {pos: p, nrm: n, nbS, nb} = sculpt;
   const D = new Float32Array(V.length * 3);
-  const tool = sculpt.tool;
-  if (tool === 'spiana') {
+  if (tool === 'spiana' || tool === 'argilla') {
     // piano medio della zona: centro e normale pesati
     let cx = 0, cy = 0, cz = 0, ax = 0, ay = 0, az = 0, sw = 0;
     for (let i = 0; i < V.length; i++) {
@@ -1302,10 +1378,14 @@ function scDab(x, y, z, nx, ny, nz) {
       cx += p[v * 3] * w; cy += p[v * 3 + 1] * w; cz += p[v * 3 + 2] * w;
       ax += n[v * 3] * w; ay += n[v * 3 + 1] * w; az += n[v * 3 + 2] * w; sw += w;
     }
+    if (sw < 1e-9) return;   // zona tutta protetta
     cx /= sw; cy /= sw; cz /= sw;
     const al = Math.hypot(ax, ay, az) || 1; ax /= al; ay /= al; az /= al;
+    // argilla: il piano sta un po' sopra la superficie e spinge su solo ciò che c'è sotto (strato piatto di creta)
+    const lift = tool === 'argilla' ? r * 0.1 : 0;
     for (let i = 0; i < V.length; i++) {
-      const v = V[i], d = (p[v * 3] - cx) * ax + (p[v * 3 + 1] - cy) * ay + (p[v * 3 + 2] - cz) * az;
+      const v = V[i], d = (p[v * 3] - cx) * ax + (p[v * 3 + 1] - cy) * ay + (p[v * 3 + 2] - cz) * az - lift;
+      if (lift && d > 0) continue;
       const f = -k * W[i] * 0.5 * d;
       D[i * 3] = ax * f; D[i * 3 + 1] = ay * f; D[i * 3 + 2] = az * f;
     }
@@ -1368,6 +1448,68 @@ function scHit(e) {
   return {world: hit.point, x: l.x, y: l.y, z: l.z, nx: hit.face.normal.x, ny: hit.face.normal.y, nz: hit.face.normal.z};
 }
 
+/* --- Sposta: al primo tocco si «afferrano» i vertici sotto il dito (con il peso morbido e la protezione);
+   poi seguono il dito su un piano parallelo allo schermo. Ogni movimento riparte dalle posizioni iniziali,
+   così non si accumulano errori. Con la simmetria si afferra anche la zona speculare (spostamento X ribaltato). */
+function scGrabStart(e) {
+  const h = scHit(e); if (!h) return false;
+  const r = scRadiusMM() / sculpt.unit, mask = sculpt.mask;
+  const pick = (x, y, z) => {
+    const V = [], W = []; scGather(x, y, z, r, V, W);
+    if (mask) for (let i = 0; i < V.length; i++) W[i] *= 1 - mask[V[i]];
+    return [V, W];
+  };
+  const at = new Map(), V = [], W1 = [], W2 = [];
+  const add = ([vs, ws], side) => {
+    for (let i = 0; i < vs.length; i++) {
+      let j = at.get(vs[i]);
+      if (j === undefined) { j = V.length; at.set(vs[i], j); V.push(vs[i]); W1.push(0); W2.push(0) }
+      (side ? W2 : W1)[j] = ws[i];
+    }
+  };
+  add(pick(h.x, h.y, h.z), 0);
+  if (sculpt.sym) add(pick(2 * sculpt.symX - h.x, h.y, h.z), 1);
+  if (!V.length) return false;
+  scRemember(V);
+  const p = sculpt.pos, P0 = new Float32Array(V.length * 3);
+  for (let i = 0; i < V.length; i++) { const v = V[i]; P0[i * 3] = p[v * 3]; P0[i * 3 + 1] = p[v * 3 + 1]; P0[i * 3 + 2] = p[v * 3 + 2] }
+  const nrm = camera.getWorldDirection(new THREE.Vector3());
+  let lo = Infinity, hi = -1; for (const v of V) { if (v < lo) lo = v; if (v > hi) hi = v }
+  sculpt.stroke.grab = {V, W1: Float32Array.from(W1), W2: Float32Array.from(W2), P0, lo, hi,
+    plane: new THREE.Plane().setFromNormalAndCoplanarPoint(nrm, h.world), start: model.worldToLocal(h.world.clone())};
+  scCursor.position.copy(h.world); scCursor.scale.setScalar(scRadiusMM()); scCursor.visible = true;
+  return true;
+}
+function scGrabMove(e) {
+  const gb = sculpt.stroke.grab; if (!gb) return;
+  const rc = renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX - rc.left) / rc.width * 2 - 1, -(e.clientY - rc.top) / rc.height * 2 + 1), camera);
+  const w = ray.ray.intersectPlane(gb.plane, new THREE.Vector3()); if (!w) return;
+  scCursor.position.copy(w);
+  const l = model.worldToLocal(w.clone()), dx = l.x - gb.start.x, dy = l.y - gb.start.y, dz = l.z - gb.start.z;
+  const {V, W1, W2, P0} = gb, p = sculpt.pos;
+  for (let i = 0; i < V.length; i++) {
+    const v = V[i], a = W1[i], b = W2[i];
+    p[v * 3] = P0[i * 3] + dx * (a - b); p[v * 3 + 1] = P0[i * 3 + 1] + dy * (a + b); p[v * 3 + 2] = P0[i * 3 + 2] + dz * (a + b);
+  }
+  scNormals(V);
+  const g = sculpt.geo, gp = g.attributes.position, gn = g.attributes.normal;
+  if (gp.addUpdateRange) { gp.addUpdateRange(gb.lo * 3, (gb.hi - gb.lo + 1) * 3); gn.addUpdateRange(gb.lo * 3, (gb.hi - gb.lo + 1) * 3) }
+  gp.needsUpdate = true; gn.needsUpdate = true;
+}
+
+/** Secondo dito appoggiato: il tratto appena iniziato non era voluto (si sta girando la vista) → si toglie. */
+function scCancelStroke() {
+  const st = sculpt.stroke; sculpt.stroke = null; sculpt.last = null; scCursor.visible = false;
+  if (!st || !st.v.length) return;
+  scSwap({v: st.v, p: st.p, m: st.m.length ? st.m : null});
+  scNormals(st.v);
+  const g = sculpt.geo, gp = g.attributes.position, gn = g.attributes.normal;
+  if (gp.clearUpdateRanges) { gp.clearUpdateRanges(); gn.clearUpdateRanges() }
+  gp.needsUpdate = true; gn.needsUpdate = true;
+  if (g.boundsTree) g.boundsTree.refit();
+}
+
 function scStrokeAt(e) {
   const h = scHit(e); if (!h) return;
   scCursor.position.copy(h.world); scCursor.scale.setScalar(scRadiusMM()); scCursor.visible = true;
@@ -1389,28 +1531,36 @@ function scStrokeAt(e) {
     if (sculpt.sym) scDab(2 * sculpt.symX - q.x, q.y, q.z, -q.nx, q.ny, q.nz);
   }
   sculpt.last = h;
-  if (sculpt.dabs % 6 === 0 && model.geometry.boundsTree) model.geometry.boundsTree.refit();
+  if (!sculpt.stroke?.maskOnly && sculpt.dabs % 6 === 0 && model.geometry.boundsTree) model.geometry.boundsTree.refit();
 }
 
 function scEndStroke() {
   const st = sculpt.stroke; sculpt.stroke = null; sculpt.last = null; scCursor.visible = false;
   if (!st || !st.v.length) return;
-  sculpt.undo.push({v: Int32Array.from(st.v), p: Float32Array.from(st.p)});
+  sculpt.undo.push({v: Int32Array.from(st.v), p: Float32Array.from(st.p), m: st.m.length ? Float32Array.from(st.m) : null});
   if (sculpt.undo.length > 40) sculpt.undo.shift();
-  if (model.geometry.boundsTree) model.geometry.boundsTree.refit();
-  scBuildGrid();
+  sculpt.redo = [];
+  if (!st.maskOnly) {   // la protezione non muove i vertici: niente da riallineare
+    if (model.geometry.boundsTree) model.geometry.boundsTree.refit();
+    scBuildGrid();
+  }
   scButtons();
 }
 
 function scButtons() {
   $('#sc-undo').disabled = !sculpt.undo.length;
+  $('#sc-redo').disabled = !sculpt.redo.length;
   $('#sc-save').disabled = !sculpt.geo;
   $('#sc-reset').disabled = !sculpt.geo;
+  const anyMask = scMaskAny();
+  $('#sc-mask-inv').disabled = !sculpt.geo;
+  $('#sc-mask-clear').disabled = !anyMask;
 }
 
 function scAfterBulk() {
   const g = sculpt.geo;
   g.computeVertexNormals(); sculpt.nrm = g.attributes.normal.array;
+  if (g.attributes.position.clearUpdateRanges) g.attributes.position.clearUpdateRanges();
   g.attributes.position.needsUpdate = true;
   if (g.boundsTree) g.boundsTree.refit();
   scBuildGrid(); scButtons();
@@ -1420,23 +1570,33 @@ async function setSculptOn(on) {
   if (on && !(await scPrepare())) on = false;
   sculpt.on = on;
   $('#sc-on').classList.toggle('on', on);
-  $('#sc-on').textContent = on ? '✎ Scolpisci (attivo · vista ferma)' : '✎ Scolpisci';
-  controls.enabled = !on;
+  $('#sc-on').textContent = on ? '✎ Scolpisci (attivo · 2 dita = vista)' : '✎ Scolpisci';
   if (on) {
     state.measure = false; $('#t-measure').classList.remove('on');
     if (state.paint) $('#f-paint').click();
     scBuildGrid();
   } else scCursor.visible = false;
+  // un dito (o tasto sinistro) scolpisce; due dita girano e ingrandiscono, rotella e tasto destro restano alla vista
+  controls.enabled = true;
+  controls.touches.ONE = on ? -1 : ORBIT_DEFAULT.one;
+  controls.touches.TWO = on ? THREE.TOUCH.DOLLY_ROTATE : ORBIT_DEFAULT.two;
+  controls.mouseButtons.LEFT = on ? -1 : ORBIT_DEFAULT.left;
 }
 
 renderer.domElement.addEventListener('pointerdown', e => {
-  if (!sculpt.on || !e.isPrimary) return;
+  if (!sculpt.on) return;
+  if (!e.isPrimary) { if (sculpt.stroke) scCancelStroke(); return }   // secondo dito: si muove la vista
+  if (e.pointerType === 'mouse' && e.button !== 0) return;
   renderer.domElement.setPointerCapture(e.pointerId);
-  sculpt.stroke = {v: [], p: [], token: ++sculpt.token};
+  sculpt.stroke = {v: [], p: [], m: [], token: ++sculpt.token, maskOnly: !!SC_MASK_TOOLS[sculpt.tool]};
   sculpt.last = null;
-  scStrokeAt(e);
+  if (sculpt.tool === 'sposta') { if (!scGrabStart(e)) sculpt.stroke = null }
+  else scStrokeAt(e);
 });
-renderer.domElement.addEventListener('pointermove', e => { if (sculpt.on && sculpt.stroke && e.isPrimary) scStrokeAt(e) });
+renderer.domElement.addEventListener('pointermove', e => {
+  if (!sculpt.on || !sculpt.stroke || !e.isPrimary) return;
+  if (sculpt.stroke.grab) scGrabMove(e); else if (sculpt.tool !== 'sposta') scStrokeAt(e);
+});
 addEventListener('pointerup', () => { if (sculpt.stroke) scEndStroke() });
 addEventListener('pointercancel', () => { if (sculpt.stroke) scEndStroke() });
 
@@ -1451,9 +1611,25 @@ $('#sc-on').onclick = () => setSculptOn(!sculpt.on);
 $('#sc-sym').onclick = () => { sculpt.sym = !sculpt.sym; $('#sc-sym').classList.toggle('on', sculpt.sym) };
 $('#sc-undo').onclick = () => {
   const u = sculpt.undo.pop(); if (!u) return;
-  const p = sculpt.pos;
-  for (let i = 0; i < u.v.length; i++) { const v = u.v[i]; p[v * 3] = u.p[i * 3]; p[v * 3 + 1] = u.p[i * 3 + 1]; p[v * 3 + 2] = u.p[i * 3 + 2] }
+  sculpt.redo.push(scSwap(u));
   scAfterBulk();
+};
+$('#sc-redo').onclick = () => {
+  const u = sculpt.redo.pop(); if (!u) return;
+  sculpt.undo.push(scSwap(u));
+  scAfterBulk();
+};
+$('#sc-mask-inv').onclick = async () => {
+  if (!(await scPrepare())) return;
+  scMaskEnsure();
+  const m = sculpt.mask; for (let i = 0; i < m.length; i++) m[i] = 1 - m[i];
+  scMaskShow(); scButtons();
+  scMsg('Protezione invertita: ora si lavora solo dove era arancione. Tocca di nuovo per tornare come prima.');
+};
+$('#sc-mask-clear').onclick = () => {
+  if (!sculpt.mask) return;
+  sculpt.mask.fill(0); scMaskShow(); scButtons();
+  scMsg('Protezione tolta: tutto il modello si può scolpire.');
 };
 let resetArmed = 0;
 $('#sc-reset').onclick = () => {
@@ -1464,7 +1640,7 @@ $('#sc-reset').onclick = () => {
     return;
   }
   resetArmed = 0; $('#sc-reset').textContent = 'Torna all\'originale';
-  sculpt.pos.set(sculpt.orig); sculpt.undo = [];
+  sculpt.pos.set(sculpt.orig); sculpt.undo = []; sculpt.redo = [];
   scAfterBulk();
   scMsg('Tornato al modello di partenza.');
 };
