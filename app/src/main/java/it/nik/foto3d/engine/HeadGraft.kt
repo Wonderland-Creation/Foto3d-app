@@ -21,7 +21,8 @@ import kotlin.math.roundToInt
  *     forme, ciascuna legata ai pixel dal riquadro della sua sagoma), profondità dal davanti delle due forme;
  *  4. i due campi si fondono: dentro il ritaglio vale la testa, ai lati e in basso si sfuma sul gruppo (collo, spalle,
  *     vicini).
- * Banco: tools/bench/innesto.py, bench_innesto.py.
+ * Banco (tools/bench/innesto.py, bench_innesto.py, ritaglio come qui): errore del viso Planck 2.8 → 1.3, Lee 3.9 → 2.9,
+ * Igea 3.4 → 2.1 (% della larghezza del viso).
  *
  * Griglia dell'app: indice i + n·(j + n·k), (i, j, k) = (X verso chi scatta, Y destra della foto, Z su), positivo dentro.
  */

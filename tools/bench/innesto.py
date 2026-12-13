@@ -96,7 +96,7 @@ def sheet_core(F):
     return float(-np.median(m)) if len(m) else 1.0
 
 
-def graft(Fg, Fs, b, alpha_g, crop, alpha_s, fade=0.12, icp=True, core=None, log=print, rotate=True, query=None, band=4.0):
+def graft(Fg, Fs, b, alpha_g, crop, alpha_s, fade=0.12, icp=True, core=None, log=print, rotate=True, query=None, band=4.0, veil="offset"):
     """Fg: campo di gruppo; Fs: campo della testa; crop = (x0, y0, x1, y1) del ritaglio in pixel della foto di gruppo;
     alpha_g / alpha_s: alfa della foto di gruppo e del ritaglio. Restituisce il campo innestato e la posa."""
     n = Fg.shape[0]
@@ -163,6 +163,11 @@ def graft(Fg, Fs, b, alpha_g, crop, alpha_s, fade=0.12, icp=True, core=None, log
     P = np.stack(np.broadcast_arrays(g[ii][:, None], g[jj][:, None], g[None, :]), -1).reshape(-1, 3)
     Ps = (P - t) @ R / k
     idx = (Ps + b) / (2 * b) * (Fs.shape[0] - 1)
+    if veil == "min":
+        # il velo della testa, rimpicciolito di k, diventerebbe più sottile della griglia di gruppo: lo si allarga con
+        # un minimo sui 3×3×3 vicini (solo le superfici vere, con il loro velo negativo, si allargano; le valli
+        # deboli del campo restano fuori), poi pendenza in unità di gruppo (× k), nessuno spostamento di livello
+        Fs = ndimage.minimum_filter(Fs, size=3)
     vals = ndimage.map_coordinates(Fs, idx.T, order=1, mode="constant", cval=np.nan).reshape(len(ii), n)
     if query is not None:
         # come nell'app: vicino alla superficie della testa il decoder si interroga nel punto esatto (la griglia
@@ -175,7 +180,7 @@ def graft(Fg, Fs, b, alpha_g, crop, alpha_s, fade=0.12, icp=True, core=None, log
     # il campo è «a buccia»: ≈ g·distanza − c, negativo solo in un velo sottile attorno alla superficie. Rimpicciolita
     # di k, la testa avrebbe un velo k volte più sottile (e la griglia di gruppo non lo vedrebbe più): si riporta la
     # pendenza in unità di gruppo (× k) e si rimette la profondità c del velo che TripoSG dà alla scala del gruppo
-    vals = vals * k - core * (1 - k)
+    vals = vals * k - (core * (1 - k) if veil == "offset" else 0.0)
     w = np.repeat(W2[ii, jj][:, None], n, 1)
     out = np.isnan(vals)
     w[out] = 0

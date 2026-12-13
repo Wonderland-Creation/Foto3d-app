@@ -1156,7 +1156,7 @@ private fun SettingsScreen(vm: AppViewModel) {
             }
             Hint("In una foto con più persone ogni viso ha poche decine di pixel per il motore. Così ogni testa piccola " +
                 "si ritaglia dalla foto a piena risoluzione, TripoSG la genera da sola e la rimette al suo posto: viso " +
-                "molto più fedele (banco: errore del viso da 2,8% a 1,5%). Costa una generazione in più per persona. " +
+                "molto più fedele (banco, tre teste: errore del viso in media da 3,4% a 2,1%). Costa una generazione in più per persona. " +
                 "Serve scaricare gli aiuti (punti del viso).")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.normalRelief, { vm.updateNormalRelief(it) })

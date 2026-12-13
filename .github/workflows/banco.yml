@@ -86,12 +86,17 @@ jobs:
           if [ "${{ matrix.oggetto }}" = gruppo ] || [[ "${{ matrix.oggetto }}" == testa-* ]]; then python tools/bench/render_gruppo.py modelli rese
           else python tools/bench/render.py modelli rese "${{ matrix.oggetto }}"; fi
       - name: Ritaglio della testa dal viso trovato (come nell'app)
-        if: ${{ startsWith(matrix.oggetto, 'testa-') && github.event.inputs.ritaglio == 'viso' }}
-        env: { GH_TOKEN: "${{ github.token }}", FOTO3D_FACE_TASK: "face_landmarker.task" }
+        if: ${{ startsWith(matrix.oggetto, 'testa-') && startsWith(github.event.inputs.ritaglio, 'viso') }}
+        env: { GH_TOKEN: "${{ github.token }}", FOTO3D_FACE_TASK: "face_landmarker.task", RIT: "${{ github.event.inputs.ritaglio }}" }
         run: |
           sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
           pip install mediapipe
           gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task --clobber
+          # «viso14» = sotto il mento 1.4 larghezze di viso (spalle comprese)
+          # «viso14l26» = in più largo 2.6 larghezze di viso (non quadrato)
+          S="${RIT#viso}"; L="${S#*l}"; [ "$L" = "$S" ] && L=""; S="${S%%l*}"
+          [ -n "$S" ] && export FOTO3D_SOTTO="${S:0:1}.${S:1}"
+          [ -n "$L" ] && export FOTO3D_LARGO="${L:0:1}.${L:1}"
           python tools/bench/ritaglio_viso.py rese "${{ matrix.oggetto }}"
       - name: TripoSG dalla release
         env: { GH_TOKEN: "${{ github.token }}" }
@@ -176,10 +181,12 @@ jobs:
           O="${{ matrix.oggetto }}"
           for ply in risultati/"$O"__*.ply; do
             c=$(basename "$ply" .ply); c=${c#"$O"__}
-            if [ "${{ github.event.inputs.ritaglio }}" = viso ]; then
-              cp risultati/"$O"__"$c"__latente.npy "risultati/${O}_viso__${c}__latente.npy"
-              gh release upload banco-volti "risultati/${O}_viso__${c}__latente.npy" rese/"$O"/ritaglio.json --repo "$GITHUB_REPOSITORY" --clobber || true
-              c="${c}_viso"; cp "$ply" risultati/"$O"__"$c".ply
+            R="${{ github.event.inputs.ritaglio }}"
+            if [[ "$R" == viso* ]]; then
+              cp risultati/"$O"__"$c"__latente.npy "risultati/${O}_${R}__${c}__latente.npy"
+              cp rese/"$O"/ritaglio.json "rese/$O/${O}_${R}_ritaglio.json"
+              gh release upload banco-volti "risultati/${O}_${R}__${c}__latente.npy" "rese/$O/${O}_${R}_ritaglio.json" --repo "$GITHUB_REPOSITORY" --clobber || true
+              c="${c}_${R}"; cp "$ply" risultati/"$O"__"$c".ply
             fi
             python tools/bench/misura_testa.py rese "$O" "$ply" volti_$c
             gh release upload banco-volti volti_$c/$O.json --repo "$GITHUB_REPOSITORY" --clobber || true

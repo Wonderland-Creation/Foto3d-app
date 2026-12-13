@@ -15,7 +15,9 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import volti  # noqa: E402
 
-SOPRA, SOTTO = 0.9, 0.6
+SOPRA = float(os.environ.get("FOTO3D_SOPRA", "0.9"))
+SOTTO = float(os.environ.get("FOTO3D_SOTTO", "0.6"))
+LARGO = float(os.environ.get("FOTO3D_LARGO", "0"))  # larghezza in larghezze di viso (0 = quadrato)
 
 
 def head_box(oval, W, H):
@@ -24,8 +26,9 @@ def head_box(oval, W, H):
     y0 = float(oval[:, 1].min()) - SOPRA * w
     y1 = float(oval[:, 1].max()) + SOTTO * w
     s = y1 - y0
-    x0 = cx - s / 2
-    return [int(max(0, round(x0))), int(max(0, round(y0))), int(min(W, round(x0 + s))), int(min(H, round(y1)))]
+    wd = LARGO * w if LARGO > 0 else s
+    x0 = cx - wd / 2
+    return [int(max(0, round(x0))), int(max(0, round(y0))), int(min(W, round(x0 + wd))), int(min(H, round(y1)))]
 
 
 def main(rese: Path, name: str):
