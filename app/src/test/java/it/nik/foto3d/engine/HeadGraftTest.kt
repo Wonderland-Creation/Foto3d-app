@@ -93,7 +93,7 @@ class HeadGraftTest {
         val s = HeadGraft.sampler(g, m, 1f)
         val step = 2f / (m - 1)
         assertEquals(1f, s(floatArrayOf(-1f + 4 * step, 0f, 0f))[0], 1e-5f)
-        assertEquals(0.25f, s(floatArrayOf(-1f + 1.5f * step, 0f, 0f))[0], 1e-5f)
+        assertEquals(0.25f, s(floatArrayOf(-1f + 2.5f * step, 0f, 0f))[0], 1e-5f)
     }
 
     @Test fun headBoxFromOval() {
