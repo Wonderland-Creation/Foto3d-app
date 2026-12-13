@@ -62,3 +62,5 @@ Qui sotto ci sono idee viste in altri progetti e rifatte da zero in Foto3D. Da q
 | «Prova tutti i motori e tieni il più fedele» | stessa pipeline: più motori sullo stesso ingresso, poi si sceglie | [dreamers-laboratory/image-to-3d-pipeline](https://github.com/dreamers-laboratory/image-to-3d-pipeline) |
 | Scontorno con un modello proprio sul telefono, senza servizi esterni | app Android mobai-assist e la demo «3D on mobile» di Arm | [yapaymizeka/image-to-3d](https://huggingface.co/yapaymizeka/image-to-3d), [blog Arm](https://developer.arm.com/community/arm-community-blogs/b/mobile-graphics-and-gaming-blog/posts/can-mobile-phones-generate-a-3d-object-at-game-runtime-in-unity-here-is-what-actually-happens) |
 
+
+- MV-Adapter (Huang et al., ICCV 2025) — https://github.com/huanngzh/MV-Adapter — Apache-2.0: generazione delle sei viste (prova in tools/mv). Base Stable Diffusion 2.1 (CreativeML Open RAIL++-M). Scontorno con BiRefNet (MIT).
