@@ -124,7 +124,12 @@ jobs:
           LAT=$( (find prima risultati -name 'gruppo__*__latente.npy' 2>/dev/null || true) | head -n 1)
           echo "latente: $LAT"
           { python tools/bench/bench_volti.py sg rese/gruppo "$LAT" volti ; } 2>&1 | tee volti_log.txt
-          rm -f volti/campo.npy
+          # campo (mezza precisione) e latente nella release: servono per provare varianti senza rifare il campo
+          python -c "import numpy as np; np.save('volti/campo16.npy', np.load('volti/campo.npy').astype(np.float16))"
+          gh release view banco-volti --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create banco-volti --repo "$GITHUB_REPOSITORY" --title "Banco dei volti" --notes "Misure del rilievo dei volti sulla scena di gruppo." --prerelease
+          gh release upload banco-volti volti/campo16.npy --repo "$GITHUB_REPOSITORY" --clobber
+          rm -f volti/campo.npy volti/campo16.npy
           cp volti_log.txt volti/
           cat volti/volti.json >> "$GITHUB_STEP_SUMMARY" || true
           # i numeri e le immagini in una release (si scaricano anche senza login)
