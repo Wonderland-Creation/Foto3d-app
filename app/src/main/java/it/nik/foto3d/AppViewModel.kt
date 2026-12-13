@@ -63,6 +63,10 @@ import it.nik.foto3d.engine.WebModels
 import it.nik.foto3d.mesh.Mesh
 import it.nik.foto3d.mesh.MeshIO
 import it.nik.foto3d.mesh.MeshImprove
+import it.nik.foto3d.mesh.MeshCheck
+import it.nik.foto3d.mesh.MeshDeviation
+import it.nik.foto3d.mesh.MeshRepair
+import it.nik.foto3d.mesh.PhotoMatch
 import it.nik.foto3d.mesh.MeshRead
 import it.nik.foto3d.engine.Gltf
 import it.nik.foto3d.scan.ScanExport
@@ -3888,7 +3892,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         fixSrc = Uri.fromFile(f); fixOut = null; fixNotes = emptyList(); fixStep = ""
         fixName = "${safeName(j)}.${if (f.extension == "bin") "stl" else f.extension}"
+        // la foto del lavoro è già pronta per il confronto
+        cmpReset(store.file(id, "input_0.jpg").takeIf { it.exists() }?.let { Uri.fromFile(it) })
         screen = Screen.MeshFix
+        fixAnalyze()
     }
     var fixBusy by mutableStateOf<Float?>(null)
     var fixStep by mutableStateOf("")
@@ -3904,6 +3911,70 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 if (c.moveToFirst()) c.getString(0) else null
             }
         }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "modello"
+        cmpReset(null)
+        fixAnalyze()
+    }
+
+    // ------------------------------------------------------------------ Clean Studio: diagnosi, prima/dopo, differenze
+    /** Buchi da chiudere nella riparazione mirata (senza rifare la superficie). */
+    var fixHoles by mutableStateOf(prefs.getInt("fixHoles", MeshRepair.HOLES_SMALL))
+        private set
+    fun updateFixHoles(v: Int) { fixHoles = v; prefs.edit().putInt("fixHoles", v).apply() }
+    /** Diagnosi del file scelto e della mesh pulita. */
+    var fixCheckIn by mutableStateOf<List<String>>(emptyList())
+        private set
+    var fixCheckOut by mutableStateOf<List<String>>(emptyList())
+        private set
+    var fixProblemsIn by mutableStateOf(-1)
+        private set
+    var fixDevLines by mutableStateOf<List<String>>(emptyList())
+        private set
+    var fixAnalyzing by mutableStateOf(false)
+        private set
+    /** Visore: 0 = prima, 1 = dopo, 2 = mappa delle differenze. */
+    var fixView by mutableStateOf(0)
+    /** Cambia quando cambiano le mesh caricate (il visore si ricarica). */
+    var fixMeshVersion by mutableStateOf(0)
+        private set
+    private var fixInMesh: Mesh? = null
+    private var fixOutMesh: Mesh? = null
+    private var fixHeat: FloatArray? = null
+    val fixHasOut get() = fixOutMesh != null
+
+    /** La mesh da mostrare nel visore di Clean Studio. */
+    fun fixShown(): Mesh? {
+        fixMeshVersion  // letto: il visore si aggiorna quando cambia
+        return when (fixView) {
+            0 -> fixInMesh
+            1 -> fixOutMesh ?: fixInMesh
+            else -> fixOutMesh?.let { m -> fixHeat?.let { Mesh(m.pos, m.idx, it) } } ?: fixInMesh
+        }
+    }
+
+    /** Legge il file appena scelto e fa la diagnosi (in sottofondo). */
+    private fun fixAnalyze() {
+        val uri = fixSrc ?: return
+        val name = fixName
+        fixInMesh = null; fixOutMesh = null; fixHeat = null
+        fixCheckIn = emptyList(); fixCheckOut = emptyList(); fixDevLines = emptyList(); fixProblemsIn = -1
+        fixView = 0; fixMeshVersion++
+        fixAnalyzing = true; fixStep = "Leggo e controllo il file…"
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val m = withContext(Dispatchers.IO) { fixRead(uri, name) }
+                val r = MeshCheck.analyze(m)
+                withContext(Dispatchers.Main) {
+                    if (fixSrc != uri) return@withContext
+                    fixInMesh = m; fixCheckIn = r.lines(); fixProblemsIn = r.problems
+                    fixAnalyzing = false; fixStep = ""; fixMeshVersion++
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    fixAnalyzing = false
+                    fixStep = if (e is OutOfMemoryError) "File troppo grande per la memoria del telefono" else "Non riesco a leggere il file: ${e.message}"
+                }
+            }
+        }
     }
 
     /** Legge il file scelto (STL, OBJ, PLY, GLB/glTF in zip, 3MF). */
@@ -3935,18 +4006,23 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // fixSmooth: 0 = fedele, 1..6 = Taubin, -1/-2 = pulita tenendo gli spigoli (leggera/forte)
         val opts = MeshImprove.Options(
             res = fixRes, minIslandPct = if (fixIslands) 1f else 0f, remesh = fixRemesh, smooth = maxOf(fixSmooth, 0), sharpen = true,
-            denoise = if (fixSmooth < 0) -fixSmooth else 0, targetTris = fixTarget)
+            denoise = if (fixSmooth < 0) -fixSmooth else 0, targetTris = fixTarget, holes = fixHoles)
         fixBusy = 0f; fixStep = "Leggo il file…"; fixNotes = emptyList(); fixOut = null
         viewModelScope.launch(Dispatchers.Default) {
             try {
                 val t0 = System.currentTimeMillis()
-                val input = withContext(Dispatchers.IO) { fixRead(uri, name) }
+                val input = fixInMesh ?: withContext(Dispatchers.IO) { fixRead(uri, name) }
                 // memoria: griglia (campo + voti) e un margine per le mesh grandi
                 val needMb = opts.res.toLong() * opts.res * opts.res * 6 / 1_000_000 + input.tCount.toLong() * 60 / 1_000_000
                 awaitMemory(needMb, "") { msg -> viewModelScope.launch(Dispatchers.Main) { fixStep = msg } }
                 val res = MeshImprove.run(input, opts) { st, p ->
-                    viewModelScope.launch(Dispatchers.Main) { fixStep = st; fixBusy = p * 0.95f }
+                    viewModelScope.launch(Dispatchers.Main) { fixStep = st; fixBusy = p * 0.85f }
                 }
+                // diagnosi del risultato e quanto è cambiata la forma (mappa a colori)
+                withContext(Dispatchers.Main) { fixStep = "Misuro quanto è cambiata la forma…"; fixBusy = 0.88f }
+                val check = MeshCheck.analyze(res.mesh)
+                val dev = MeshDeviation.compare(input, res.mesh)
+                val heat = MeshDeviation.heat(dev.perVertex, dev.scale)
                 withContext(Dispatchers.Main) { fixStep = "Salvo i file…" }
                 val base = name.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N} _-]"), "_").take(40).ifBlank { "modello" } + "_migliorata"
                 val dir = File(ctx.filesDir, "migliorate/" + System.currentTimeMillis()).apply { mkdirs() }
@@ -3959,12 +4035,123 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Main) {
                     fixOut = dir; fixBusy = null
                     fixNotes = res.notes
+                    fixInMesh = input; fixOutMesh = m; fixHeat = heat
+                    fixCheckOut = check.lines(); fixDevLines = dev.lines()
+                    fixView = 1; fixMeshVersion++
                     fixStep = "Fatto in ${fmtTime(secs)}"
+                    if (cmpRes != null) cmpRefresh()
                 }
             } catch (e: Throwable) {
                 withContext(Dispatchers.Main) {
                     fixBusy = null
                     fixStep = if (e is OutOfMemoryError) "Memoria insufficiente: scegli un dettaglio più basso" else "Errore: ${e.message}"
+                }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Clean Studio: confronto con la foto
+    var cmpPhoto by mutableStateOf<Uri?>(null)
+        private set
+    var cmpBusy by mutableStateOf<Float?>(null)
+        private set
+    var cmpStep by mutableStateOf("")
+        private set
+    /** Foto (soggetto su fondo scuro), modello ombreggiato nella stessa posa, mappa delle differenze. */
+    var cmpRef by mutableStateOf<ImageBitmap?>(null)
+        private set
+    var cmpModel by mutableStateOf<ImageBitmap?>(null)
+        private set
+    var cmpDiff by mutableStateOf<ImageBitmap?>(null)
+        private set
+    var cmpLines by mutableStateOf<List<String>>(emptyList())
+        private set
+    /** Quale mesh si sovrappone: 0 = originale, 1 = pulita. */
+    var cmpWhich by mutableStateOf(1)
+        private set
+    private var cmpRes: Pair<IntArray, IntArray>? = null   // pixel del soggetto (ARGB) e lato w, h
+    private var cmpPose: PhotoMatch.Pose? = null
+
+    private fun cmpReset(photo: Uri?) {
+        cmpPhoto = photo; cmpRes = null; cmpPose = null
+        cmpRef = null; cmpModel = null; cmpDiff = null; cmpLines = emptyList(); cmpStep = ""
+    }
+
+    /** Sceglie la foto di riferimento: scontorno del soggetto e ricerca automatica della posa. */
+    fun cmpPick(uri: Uri) { cmpReset(uri); cmpRun(true) }
+
+    fun cmpUseWhich(i: Int) { if (cmpWhich == i) return; cmpWhich = i; if (cmpRes != null) cmpRefresh() }
+
+    /** Ritocco a mano della posa (gradi); [flip] gira di 180°, [nextUp] cambia l'asse che sta in alto. */
+    fun cmpNudge(dYaw: Float, dPitch: Float, nextUp: Boolean = false) {
+        val p = cmpPose ?: return
+        cmpPose = PhotoMatch.Pose(if (nextUp) (p.up + 1) % 6 else p.up, ((p.yaw + dYaw) % 360f + 360f) % 360f, (p.pitch + dPitch).coerceIn(-85f, 85f))
+        cmpRefresh()
+    }
+
+    fun cmpAuto() { if (cmpPhoto != null) { cmpPose = null; cmpRun(true) } }
+
+    private fun cmpRefresh() = cmpRun(false)
+
+    private fun cmpRun(fit: Boolean) {
+        val uri = cmpPhoto ?: return
+        val inMesh = fixInMesh ?: run { cmpStep = "Prima scegli il file 3D"; return }
+        if (cmpBusy != null) return
+        cmpBusy = 0f; cmpStep = if (cmpRes == null) "Scontorno il soggetto della foto…" else "Disegno il confronto…"
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val sub = cmpRes ?: run {
+                    val photo = if (uri.scheme == "file") Segmenter.decode(File(uri.path!!), 1280) else Segmenter.decode(ctx, uri, 1280)
+                    val all = Segmenter.subjects(photo).all ?: throw IllegalStateException("Nella foto non trovo un soggetto da confrontare")
+                    val k = 640f / maxOf(all.width, all.height)
+                    val b = if (k < 1f) Bitmap.createScaledBitmap(all, (all.width * k).toInt().coerceAtLeast(1), (all.height * k).toInt().coerceAtLeast(1), true) else all
+                    val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+                    (px to intArrayOf(b.width, b.height)).also { cmpRes = it }
+                }
+                val (px, wh) = sub
+                val w = wh[0]; val h = wh[1]
+                val out = fixOutMesh
+                var pose = cmpPose
+                if (fit || pose == null) {
+                    withContext(Dispatchers.Main) { cmpStep = "Cerco la posa in cui il modello combacia con la foto…"; cmpBusy = 0.1f }
+                    val mask = PhotoMatch.Mask(w, h, BooleanArray(w * h) { (px[it] ushr 24) > 127 })
+                    pose = PhotoMatch.fit(inMesh, mask) { p -> viewModelScope.launch(Dispatchers.Main) { cmpBusy = 0.1f + 0.75f * p } }.pose
+                    cmpPose = pose
+                }
+                withContext(Dispatchers.Main) { cmpStep = "Disegno il confronto…"; cmpBusy = 0.9f }
+                val cIn = PhotoMatch.compare(inMesh, pose, px, w, h)
+                val cOut = out?.let { PhotoMatch.compare(it, pose, px, w, h) }
+                val shown = if (cmpWhich == 1 && cOut != null) cOut else cIn
+                fun bmp(a: IntArray) = Bitmap.createBitmap(a, w, h, Bitmap.Config.ARGB_8888).asImageBitmap()
+                // foto su fondo scuro, come la mappa delle differenze
+                val ref = IntArray(w * h) {
+                    val c = px[it]; val a = (c ushr 24) / 255f
+                    fun ch(sh: Int) = (((c shr sh) and 255) * a + 34f * (1 - a)).toInt().coerceIn(0, 255)
+                    (0xFF shl 24) or (ch(16) shl 16) or (ch(8) shl 8) or ch(0)
+                }
+                fun pc(x: Float) = "%.1f%%".format(Locale.ITALY, x * 100f)
+                fun line(t: String, c: PhotoMatch.Compare) = "$t: combacia ${pc(c.iou)} · manca ${pc(c.missing)} · in più ${pc(c.extra)}"
+                val lines = ArrayList<String>()
+                lines.add(line("Originale", cIn))
+                if (cOut != null) {
+                    lines.add(line("Pulita", cOut))
+                    val d = (cOut.iou - cIn.iou) * 100f
+                    lines.add(when {
+                        d > 0.3f -> "La pulizia avvicina il modello alla foto (+%.1f punti).".format(Locale.ITALY, d)
+                        d < -0.3f -> "La pulizia allontana il modello dalla foto (%.1f punti): prova un'impostazione più fedele.".format(Locale.ITALY, d)
+                        else -> "La pulizia non cambia la sagoma rispetto alla foto."
+                    })
+                }
+                lines.add("Posa: asse ${listOf("+Z", "+Y", "−Z", "−Y", "+X", "−X")[pose.up]} in alto, giro %.0f°, inclinazione %.0f°".format(Locale.ITALY, pose.yaw, pose.pitch))
+                withContext(Dispatchers.Main) {
+                    if (cmpPhoto != uri) return@withContext
+                    cmpRef = bmp(ref); cmpModel = bmp(shown.model); cmpDiff = bmp(shown.diff)
+                    cmpLines = lines; cmpBusy = null; cmpStep = ""
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    cmpBusy = null
+                    cmpStep = if (e is OutOfMemoryError) "Memoria insufficiente per il confronto" else "Confronto non riuscito: ${e.message}"
                 }
             }
         }

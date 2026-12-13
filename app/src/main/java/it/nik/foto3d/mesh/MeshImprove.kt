@@ -36,12 +36,33 @@ object MeshImprove {
         val denoise: Int = 0,
         /** triangoli finali (semplificazione a quadriche: meno dove è piatto, di più dove c'è dettaglio); 0 = tutti */
         val targetTris: Int = 0,
+        /** solo senza [remesh]: quali buchi chiudere con le toppe ([MeshRepair.HOLES_NONE] / SMALL / ALL) */
+        val holes: Int = MeshRepair.HOLES_SMALL,
     )
 
     class Result(val mesh: Mesh, val notes: List<String>, val trianglesIn: Int, val watertight: Boolean)
 
     fun run(input: Mesh, o: Options, progress: (String, Float) -> Unit = { _, _ -> }): Result {
         val notes = ArrayList<String>()
+        if (!o.remesh) {
+            // riparazione mirata: i triangoli originali restano, si correggono solo i difetti (MeshRepair)
+            val r = MeshRepair.run(input, MeshRepair.Options(minIslandPct = o.minIslandPct, holes = o.holes)) { st, p -> progress(st, p * 0.6f) }
+            var m = r.mesh
+            notes.addAll(r.notes)
+            if (o.smooth > 0) {
+                Printable.taubin(m, o.smooth * 2, BooleanArray(m.vCount), 0)
+                notes.add("Levigata con ${o.smooth * 2} passate di Taubin (non restringe il pezzo).")
+            }
+            if (o.denoise > 0) {
+                progress("Pulisco la superficie (spigoli tenuti)…", 0.7f)
+                Denoise.run(m, if (o.denoise >= 2) Denoise.Options.STRONG else Denoise.Options.LIGHT)
+                notes.add("Pulita la superficie tenendo gli spigoli.")
+            }
+            m = decimate(m, o, notes, progress)
+            if (notes.isEmpty()) notes.add("Nessun difetto da correggere: la mesh era già a posto.")
+            progress("Fatto", 1f)
+            return Result(m, notes, input.tCount, MeshCheck.analyze(m).watertight)
+        }
         progress("Saldo i vertici…", 0.02f)
         var m = weld(input)
         val merged = input.vCount - m.vCount
@@ -52,17 +73,6 @@ object MeshImprove {
             val (k, removed) = keepIslands(m, o.minIslandPct)
             m = k
             if (removed > 0) notes.add("Tolti $removed pezzi staccati.")
-        }
-        if (!o.remesh) {
-            if (o.smooth > 0) Printable.taubin(m, o.smooth * 2, BooleanArray(m.vCount), 0)
-            if (o.denoise > 0) {
-                progress("Pulisco la superficie (spigoli tenuti)…", 0.5f)
-                Denoise.run(m, if (o.denoise >= 2) Denoise.Options.STRONG else Denoise.Options.LIGHT)
-                notes.add("Pulita la superficie tenendo gli spigoli.")
-            }
-            m = decimate(m, o, notes, progress)
-            progress("Fatto", 1f)
-            return Result(m, notes, input.tCount, false)
         }
 
         // ---- griglia: cubo attorno al pezzo con 3 celle di margine

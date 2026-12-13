@@ -200,7 +200,7 @@ private fun subtitle(s: Screen) = when (s) {
     is Screen.Compose -> "Aggiungi oggetti al modello"
     Screen.Library -> "Modelli veri da cui attingere"
     Screen.Drawing -> "Banco 2D · disegno in millimetri"
-    Screen.MeshFix -> "Pulisci, chiudi e rifai una mesh"
+    Screen.MeshFix -> "Clean Studio · diagnosi, pulizia, confronto"
 }
 
 @Composable
@@ -379,7 +379,7 @@ private fun HomeScreen(vm: AppViewModel) {
             OutlinedButton({ sctx.startActivity(android.content.Intent(sctx, it.nik.foto3d.scan.ScanActivity::class.java)) },
                 Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Scanner 3D · gira attorno all'oggetto") }
             OutlinedButton({ vm.screen = Screen.MeshFix }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
-                Text("Migliora una mesh · STL, OBJ, PLY, GLB, 3MF")
+                Text("Clean Studio · pulisci e confronta una mesh")
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -546,7 +546,7 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
         OutlinedButton({ vm.shareIntent(j.id, "stl")?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) { Text("Invia STL") }
         OutlinedButton({ vm.saveToDownloads(j.id) }, Modifier.fillMaxWidth()) { Text("Salva in Download/Foto3D") }
         OutlinedButton({ vm.openViewer(j.id) }, Modifier.fillMaxWidth()) { Text("Apri nel visore (misure, sezione, colori)") }
-        OutlinedButton({ vm.fixFromJob(j.id) }, Modifier.fillMaxWidth()) { Text("Migliora questa mesh (pulizia, triangoli)") }
+        OutlinedButton({ vm.fixFromJob(j.id) }, Modifier.fillMaxWidth()) { Text("Clean Studio · pulisci e confronta con la foto") }
         if (vm.hasDiagnostics(j.id)) OutlinedButton({ vm.shareDiagnostics(j.id)?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) {
             Text("Condividi diagnosi scontorno (zip)")
         }
