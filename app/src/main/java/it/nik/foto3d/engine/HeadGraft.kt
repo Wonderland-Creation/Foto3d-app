@@ -30,9 +30,14 @@ object HeadGraft {
     val OVAL = intArrayOf(10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377,
         152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109)
 
-    /** ritaglio della testa: sopra 0.9 larghezze di viso (capelli), sotto 0.6 (mento e collo), quadrato */
+    /**
+     * Ritaglio della testa, in larghezze di viso: sopra 0.9 (capelli), sotto 1.4 (collo e attacco delle spalle: con
+     * il collo tagliato subito sotto il mento TripoSG fa una testa vuota, «a buccia»), largo 2.6 (più largo entrerebbero
+     * pezzi dei vicini e TripoSG li prende per la persona).
+     */
     const val ABOVE = 0.9f
-    const val BELOW = 0.6f
+    const val BELOW = 1.4f
+    const val WIDTH = 2.6f
     /** sfumatura ai lati e in basso, frazione del lato del ritaglio */
     const val FADE = 0.12f
     /** solo i visi piccoli: un ritratto TripoSG lo vede già bene (frazione del lato del soggetto) */
@@ -94,7 +99,7 @@ object HeadGraft {
         return FloatArray(p.size) { q -> when (q % 3) { 0 -> x0 + p[q] * k; 1 -> y0 + p[q] * k; else -> p[q] * k } }
     }
 
-    /** riquadro della testa (x0, y0, x1, y1) in pixel della foto, dai punti del viso: come tools/bench/ritaglio_viso.py */
+    /** riquadro della testa (x0, y0, x1, y1) in pixel della foto, dai punti del viso: come tools/bench/ritaglio_viso.py (viso14l26) */
     fun headBox(pts: FloatArray, W: Int, H: Int): IntArray {
         var x0 = Float.MAX_VALUE; var x1 = -Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var y1 = -Float.MAX_VALUE
         for (q in OVAL) { val x = pts[q * 3]; val y = pts[q * 3 + 1]; x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y) }
@@ -102,9 +107,9 @@ object HeadGraft {
         val cx = (x0 + x1) / 2
         val top = y0 - ABOVE * w
         val bot = y1 + BELOW * w
-        val s = bot - top
-        val bx = cx - s / 2
-        return intArrayOf(max(0, bx.roundToInt()), max(0, top.roundToInt()), min(W, (bx + s).roundToInt()), min(H, bot.roundToInt()))
+        val wd = WIDTH * w
+        val bx = cx - wd / 2
+        return intArrayOf(max(0, bx.roundToInt()), max(0, top.roundToInt()), min(W, (bx + wd).roundToInt()), min(H, bot.roundToInt()))
     }
 
     // ------------------------------------------------------------------ dalla foto alla forma
