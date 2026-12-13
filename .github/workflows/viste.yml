@@ -6,7 +6,7 @@ name: Prova sei viste
 on:
   push:
     branches: [main]
-    paths: ["tools/mv/**", ".github/workflows/viste.yml"]
+    paths: ["tools/mv/prova_viste.py", "tools/mv/prove/**", ".github/workflows/viste.yml"]
   workflow_dispatch:
     inputs:
       passi:

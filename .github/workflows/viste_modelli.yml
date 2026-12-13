@@ -1,0 +1,54 @@
+# Converte le SEI VISTE (MV-Adapter su SD2.1, Apache-2.0) per il telefono: ONNX int8, verificato contro la pipeline
+# originale (stesso rumore), e pubblicato nella release delle immagini (immagini-v1), dove l'app lo scarica.
+# Parte da sola quando cambia tools/export_mv.py, oppure a mano da Actions → «Converte sei viste».
+name: Converte sei viste
+on:
+  push:
+    branches: [main]
+    paths: ["tools/export_mv.py", "tools/mv/mva_stub.py", ".github/workflows/viste_modelli.yml"]
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: viste-modelli
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+env:
+  TAG_IMG: immagini-v1
+  MVA_COMMIT: 4277e0018232bac82bb2c103caf0893cedb711be
+jobs:
+  converti:
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v5
+      - name: Spazio e memoria
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL /usr/local/share/boost || true
+          sudo swapoff -a || true
+          sudo fallocate -l 16G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 && sudo swapon /swapfile2
+          df -h / ; free -g ; nproc
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Programmi (CPU)
+        run: |
+          pip install -q torch==2.5.1 torchvision==0.20.1 --index-url https://download.pytorch.org/whl/cpu
+          pip install -q diffusers==0.33.1 transformers==4.51.3 peft==0.15.2 accelerate==1.6.0 huggingface_hub==0.30.2 \
+            onnx==1.17.0 onnxruntime==1.20.1 safetensors einops timm kornia omegaconf trimesh jaxtyping typeguard imageio \
+            matplotlib psutil opencv-python-headless scikit-image sentencepiece
+          git clone -q https://github.com/huanngzh/MV-Adapter.git mva && git -C mva checkout -q "$MVA_COMMIT"
+      - name: Converte e verifica
+        run: FOTO3D_MVA="$PWD/mva" FOTO3D_MV_OUT="$PWD/mv_models" python tools/export_mv.py 2>&1 | tee log.txt
+      - name: Immagini di confronto e registro
+        if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: confronto-sei-viste, path: "mv_models/confronto_*.png\nmv_models/mv.json\nlog.txt", if-no-files-found: ignore }
+      - name: Pubblica
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          cd mv_models
+          # mv.json per ultimo: l'app lo usa per sapere che tutto il resto è già su
+          gh release upload "$TAG_IMG" unet_mv.onnx unet_ref_mv.onnx vae_encoder_mv.onnx vae_decoder_mv.onnx mv_testo.bin confronto_mv_*.png --clobber --repo "$GITHUB_REPOSITORY"
+          gh release upload "$TAG_IMG" mv.json --clobber --repo "$GITHUB_REPOSITORY"
