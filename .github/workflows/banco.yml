@@ -39,7 +39,7 @@ jobs:
           import json, os
           tutti = [o["nome"] for o in json.load(open("tools/bench/oggetti.json"))["oggetti"]]
           s = [x.strip() for x in os.environ.get("SCELTI", "").split(",") if x.strip()]
-          extra = [x for x in s if x == "gruppo"]  # scena di gruppo (banco dei volti): solo se scelta
+          extra = [x for x in s if x == "gruppo" or x.startswith("testa-")]  # scena di gruppo e sue teste: solo se scelte
           print("oggetti=" + json.dumps([o for o in tutti if not s or o in s] + extra))
           EOF
   misura:
@@ -80,7 +80,7 @@ jobs:
           cp threejs/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb modelli/
       - name: Foto di prova (Blender)
         run: |
-          if [ "${{ matrix.oggetto }}" = gruppo ]; then python tools/bench/render_gruppo.py modelli rese
+          if [ "${{ matrix.oggetto }}" = gruppo ] || [[ "${{ matrix.oggetto }}" == testa-* ]]; then python tools/bench/render_gruppo.py modelli rese
           else python tools/bench/render.py modelli rese "${{ matrix.oggetto }}"; fi
       - name: TripoSG dalla release
         env: { GH_TOKEN: "${{ github.token }}" }
@@ -136,6 +136,21 @@ jobs:
           gh release view banco-volti --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
             gh release create banco-volti --repo "$GITHUB_REPOSITORY" --title "Banco dei volti" --notes "Misure del rilievo dei volti sulla scena di gruppo." --prerelease
           gh release upload banco-volti volti/volti.json volti/confronto_visi.png volti/volti_log.txt --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Banco dei volti (una testa generata da sola)
+        if: ${{ startsWith(matrix.oggetto, 'testa-') }}
+        env: { GH_TOKEN: "${{ github.token }}", FOTO3D_FACE_TASK: "face_landmarker.task" }
+        run: |
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
+          pip install mediapipe
+          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task
+          O="${{ matrix.oggetto }}"
+          for ply in risultati/"$O"__*.ply; do
+            c=$(basename "$ply" .ply); c=${c#"$O"__}
+            python tools/bench/misura_testa.py rese "$O" "$ply" volti_$c
+            gh release upload banco-volti volti_$c/$O.json --repo "$GITHUB_REPOSITORY" --clobber || true
+            cp volti_$c/$O.png "volti_$c/${O}_$c.png"; cp volti_$c/$O.json "volti_$c/${O}_$c.json"
+            gh release upload banco-volti "volti_$c/${O}_$c.png" "volti_$c/${O}_$c.json" --repo "$GITHUB_REPOSITORY" --clobber
+          done
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: "banco-${{ matrix.oggetto }}", path: "risultati\nlog.txt\nvolti", if-no-files-found: ignore }
