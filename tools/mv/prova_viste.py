@@ -11,12 +11,14 @@ sul telefono. Uso:  python prova_viste.py --mva /percorso/MV-Adapter --img foto.
 import argparse, importlib.abc, importlib.machinery, os, sys, time, types
 
 # Moduli del pacchetto MV-Adapter che servono solo alla texturizzazione (scheda video NVIDIA): finti, non usati qui.
-FINTI = ("nvdiffrast", "cvcuda", "open3d", "pymeshlab", "spandrel", "triton", "pytorch_lightning")
+FINTI = ("nvdiffrast", "cvcuda", "open3d", "pymeshlab", "spandrel", "pytorch_lightning")
+# triton NON si finge (torch lo cerca e crederebbe di averlo): si finge solo il file di MV-Adapter che lo usa.
+FINTI_MODULI = ("mvadapter.utils.mesh_utils.blend",)
 
 
 class _Finto(importlib.abc.MetaPathFinder, importlib.abc.Loader):
     def find_spec(self, name, path, target=None):
-        if name.split(".")[0] in FINTI:
+        if name.split(".")[0] in FINTI or name in FINTI_MODULI:
             return importlib.machinery.ModuleSpec(name, self, is_package=True)
         return None
 
