@@ -39,7 +39,7 @@ class HeadGraftTest {
     private fun placement(): HeadGraft.Placement {
         val gMap = HeadGraft.pixelMap(group, n, b, u(-0.5f), u(0.6f), v(0.48f), v(-0.8f))
         assertNotNull(gMap)
-        val pl = HeadGraft.place(group, n, gMap!!, head, nh, b, crop, u(0.02f), u(0.58f), v(0.48f), v(-0.08f), 1f)
+        val pl = HeadGraft.place(group, n, gMap!!, head, nh, b, crop, u(0.02f), u(0.58f), v(0.48f), v(-0.08f))
         assertNotNull(pl)
         return pl!!
     }
@@ -57,9 +57,9 @@ class HeadGraftTest {
         val pl = placement()
         val headVal: (FloatArray) -> FloatArray = { p -> FloatArray(p.size / 3) { 7f } }
         val f = HeadGraft.Field(b, HeadGraft.gridLookup(group, n, b), listOf(pl to headVal))
-        // centro della testa: peso 1, valore della testa in unità di gruppo (k·7 + velo·(1 − k), velo = 1)
+        // centro della testa: peso 1, valore della testa in unità di gruppo (k·7)
         val inside = f.values(floatArrayOf(t[0], t[1], t[2]))[0]
-        assertEquals(pl.k * 7f + (1 - pl.k), inside, 1e-4f)
+        assertEquals(pl.k * 7f, inside, 1e-4f)
         // busto, fuori dal ritaglio: resta il gruppo
         val p = floatArrayOf(0f, -0.4f, -0.5f)
         assertEquals(HeadGraft.gridLookup(group, n, b)(p)[0], f.values(p)[0], 1e-6f)
@@ -79,6 +79,21 @@ class HeadGraftTest {
         assertEquals(k, r.k, 0.02f)
         assertEquals(t[2], r.tz, 1.5f * cell)
         assertEquals(t[1], r.ty, 1.5f * cell)
+    }
+
+    @Test fun widenVeilGrowsOnlyRealSurfaces() {
+        // velo sottile (un piano dentro, 1 cella) e una valle debole (resta fuori): il massimo 3×3×3 allarga il velo a 3 celle
+        val m = 9
+        val g = FloatArray(m * m * m) { q -> val i = q % m; if (i == 4) 1f else if (i == 1) -0.5f else -3f }
+        HeadGraft.widenVeil(g, m)
+        val row = FloatArray(m) { g[it + m * (4 + m * 4)] }
+        assertEquals(1f, row[3], 0f); assertEquals(1f, row[5], 0f); assertEquals(-0.5f, row[2], 0f)
+        assertEquals(-0.5f, row[0], 0f)
+        // campionatore: nei nodi vale la griglia, fra due nodi la media
+        val s = HeadGraft.sampler(g, m, 1f)
+        val step = 2f / (m - 1)
+        assertEquals(1f, s(floatArrayOf(-1f + 4 * step, 0f, 0f))[0], 1e-5f)
+        assertEquals(0.25f, s(floatArrayOf(-1f + 1.5f * step, 0f, 0f))[0], 1e-5f)
     }
 
     @Test fun headBoxFromOval() {

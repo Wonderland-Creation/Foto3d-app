@@ -12,6 +12,12 @@ on:
       oggetti:
         description: "Oggetti (vuoto = tutti)"
         default: ""
+      volti_da_giro:
+        description: "Banco dei volti: numero di un giro già fatto sulla scena «gruppo» (riusa la sua forma, niente TripoSG)"
+        default: ""
+      ritaglio:
+        description: "Teste della scena di gruppo: ritaglio «vero» (dalla mesh vera) o «viso» (dal viso trovato, come nell'app)"
+        default: "vero"
 permissions:
   contents: write
 concurrency:
@@ -36,7 +42,7 @@ jobs:
           import json, os
           tutti = [o["nome"] for o in json.load(open("tools/bench/oggetti.json"))["oggetti"]]
           s = [x.strip() for x in os.environ.get("SCELTI", "").split(",") if x.strip()]
-          extra = [x for x in s if x == "gruppo"]  # scena di gruppo (banco dei volti): solo se scelta
+          extra = [x for x in s if x == "gruppo" or x.startswith("testa-")]  # scena di gruppo e sue teste: solo se scelte
           print("oggetti=" + json.dumps([o for o in tutti if not s or o in s] + extra))
           EOF
   misura:
@@ -77,8 +83,16 @@ jobs:
           cp threejs/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb modelli/
       - name: Foto di prova (Blender)
         run: |
-          if [ "${{ matrix.oggetto }}" = gruppo ]; then python tools/bench/render_gruppo.py modelli rese
+          if [ "${{ matrix.oggetto }}" = gruppo ] || [[ "${{ matrix.oggetto }}" == testa-* ]]; then python tools/bench/render_gruppo.py modelli rese
           else python tools/bench/render.py modelli rese "${{ matrix.oggetto }}"; fi
+      - name: Ritaglio della testa dal viso trovato (come nell'app)
+        if: ${{ startsWith(matrix.oggetto, 'testa-') && github.event.inputs.ritaglio == 'viso' }}
+        env: { GH_TOKEN: "${{ github.token }}", FOTO3D_FACE_TASK: "face_landmarker.task" }
+        run: |
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
+          pip install mediapipe
+          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task --clobber
+          python tools/bench/ritaglio_viso.py rese "${{ matrix.oggetto }}"
       - name: TripoSG dalla release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
@@ -97,16 +111,84 @@ jobs:
             gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8n.onnx -p transformer_q8n.onnx.data || \
               gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8.onnx -p transformer_q8.onnx.data --clobber
           fi
+          if want "q16"; then
+            gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q16.onnx
+            for p in $(python -c "import json;print(' '.join(json.load(open('meta.json'))['transformer_q16']['parts']))"); do
+              gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p "$p"; cat "$p" >> transformer_q16.onnx.data && rm "$p"
+            done
+          fi
           if want "q4"; then gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer.onnx -p transformer.onnx.data; fi
           ls -la ; df -h .
+      - name: Forma del giro precedente (banco dei volti)
+        if: ${{ matrix.oggetto == 'gruppo' && github.event.inputs.volti_da_giro != '' }}
+        uses: actions/download-artifact@v4
+        with: { name: banco-gruppo, path: prima, run-id: "${{ github.event.inputs.volti_da_giro }}", github-token: "${{ github.token }}" }
+      - name: Latenti delle teste di un giro precedente (per l'innesto, si provano fuori dal banco)
+        if: ${{ startsWith(matrix.oggetto, 'testa-') && github.event.inputs.volti_da_giro != '' }}
+        uses: actions/download-artifact@v4
+        with: { name: "banco-${{ matrix.oggetto }}", path: prima, run-id: "${{ github.event.inputs.volti_da_giro }}", github-token: "${{ github.token }}" }
+      - name: Latenti nella release
+        if: ${{ startsWith(matrix.oggetto, 'testa-') && github.event.inputs.volti_da_giro != '' }}
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          find prima -name '*__latente.npy' -o -name '*.ply' | tee lista.txt
+          for f in $(grep latente lista.txt); do
+            d="$f"; if [ "${{ github.event.inputs.ritaglio }}" = viso ]; then d="${f%/*}/$(basename "$f" | sed 's/__/_viso__/')"; cp "$f" "$d"; fi
+            gh release upload banco-volti "$d" --repo "$GITHUB_REPOSITORY" --clobber
+          done
       - name: Misura
+        if: ${{ !((matrix.oggetto == 'gruppo' || startsWith(matrix.oggetto, 'testa-')) && github.event.inputs.volti_da_giro != '') }}
         env: { FOTO3D_BENCH_CONF: "${{ github.event.inputs.configurazioni }}" }
         run: |
           { python tools/bench/bench_triposg.py sg rese risultati "${{ matrix.oggetto }}" ; } 2>&1 | tee log.txt || { echo "::error title=Banco ${{ matrix.oggetto }}::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
           cp rese/"${{ matrix.oggetto }}"/foto.png risultati/"${{ matrix.oggetto }}__foto.png"
+      - name: Banco dei volti (rilievo dai 478 punti di MediaPipe)
+        if: ${{ matrix.oggetto == 'gruppo' }}
+        env: { GH_TOKEN: "${{ github.token }}", FOTO3D_FACE_TASK: "face_landmarker.task" }
+        run: |
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
+          pip install mediapipe
+          # campo già calcolato da un giro precedente del banco dei volti: si riusa (12 minuti risparmiati)
+          mkdir -p volti; f=$( (find prima -name campo.npy 2>/dev/null || true) | head -n 1); [ -n "$f" ] && cp "$f" volti/ || true
+          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task --clobber
+          LAT=$( (find prima risultati -name 'gruppo__*__latente.npy' 2>/dev/null || true) | head -n 1)
+          echo "latente: $LAT"
+          { python tools/bench/bench_volti.py sg rese/gruppo "$LAT" volti ; } 2>&1 | tee volti_log.txt
+          # campo (mezza precisione) e latente nella release: servono per provare varianti senza rifare il campo
+          python -c "import numpy as np; np.save('volti/campo16.npy', np.load('volti/campo.npy').astype(np.float16))"
+          gh release view banco-volti --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create banco-volti --repo "$GITHUB_REPOSITORY" --title "Banco dei volti" --notes "Misure del rilievo dei volti sulla scena di gruppo." --prerelease
+          gh release upload banco-volti volti/campo16.npy --repo "$GITHUB_REPOSITORY" --clobber
+          rm -f volti/campo.npy volti/campo16.npy
+          cp volti_log.txt volti/
+          cat volti/volti.json >> "$GITHUB_STEP_SUMMARY" || true
+          # i numeri e le immagini in una release (si scaricano anche senza login)
+          gh release view banco-volti --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create banco-volti --repo "$GITHUB_REPOSITORY" --title "Banco dei volti" --notes "Misure del rilievo dei volti sulla scena di gruppo." --prerelease
+          gh release upload banco-volti volti/volti.json volti/confronto_visi.png volti/volti_log.txt --repo "$GITHUB_REPOSITORY" --clobber
+      - name: Banco dei volti (una testa generata da sola)
+        if: ${{ startsWith(matrix.oggetto, 'testa-') && github.event.inputs.volti_da_giro == '' }}
+        env: { GH_TOKEN: "${{ github.token }}", FOTO3D_FACE_TASK: "face_landmarker.task" }
+        run: |
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
+          pip install mediapipe
+          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task --clobber
+          O="${{ matrix.oggetto }}"
+          for ply in risultati/"$O"__*.ply; do
+            c=$(basename "$ply" .ply); c=${c#"$O"__}
+            if [ "${{ github.event.inputs.ritaglio }}" = viso ]; then
+              cp risultati/"$O"__"$c"__latente.npy "risultati/${O}_viso__${c}__latente.npy"
+              gh release upload banco-volti "risultati/${O}_viso__${c}__latente.npy" rese/"$O"/ritaglio.json --repo "$GITHUB_REPOSITORY" --clobber || true
+              c="${c}_viso"; cp "$ply" risultati/"$O"__"$c".ply
+            fi
+            python tools/bench/misura_testa.py rese "$O" "$ply" volti_$c
+            gh release upload banco-volti volti_$c/$O.json --repo "$GITHUB_REPOSITORY" --clobber || true
+            cp volti_$c/$O.png "volti_$c/${O}_$c.png"; cp volti_$c/$O.json "volti_$c/${O}_$c.json"
+            gh release upload banco-volti "volti_$c/${O}_$c.png" "volti_$c/${O}_$c.json" --repo "$GITHUB_REPOSITORY" --clobber
+          done
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "banco-${{ matrix.oggetto }}", path: "risultati\nlog.txt", if-no-files-found: ignore }
+        with: { name: "banco-${{ matrix.oggetto }}", path: "risultati\nlog.txt\nvolti", if-no-files-found: ignore }
   riepilogo:
     needs: misura
     if: ${{ !cancelled() }}

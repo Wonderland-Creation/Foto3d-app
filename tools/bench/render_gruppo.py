@@ -84,6 +84,25 @@ def main(src: Path, out: Path):
     np.savez_compressed(od / "vero.npz", v=Vt, f=F, id=I, P=P)
     print(f"[gruppo] {len(Vt)} vertici, {len(F)} triangoli", flush=True)
 
+    # una testa per volta, ritagliata dalla stessa foto (riquadro della testa + 10%): è quello che vedrebbe TripoSG
+    # se ogni persona si generasse da sola. vero.npz = solo quella testa.
+    from PIL import Image
+    im = Image.open(od / "foto.png")
+    h = np.c_[Vt, np.ones(len(Vt))] @ P.T
+    uv = h[:, :2] / h[:, 2:]
+    for k in range(len(TESTE)):
+        m = I == k
+        lo, hi = uv[m].min(0), uv[m].max(0)
+        c = (lo + hi) / 2; side = float((hi - lo).max()) * 1.2
+        box = tuple(int(round(x)) for x in (c[0] - side / 2, c[1] - side / 2, c[0] + side / 2, c[1] + side / 2))
+        dk = out / f"testa-{k}"
+        dk.mkdir(parents=True, exist_ok=True)
+        im.crop(box).save(dk / "foto.png")
+        keep = np.nonzero(m)[0]; remap = -np.ones(len(Vt), np.int64); remap[keep] = np.arange(len(keep))
+        Fk = F[np.all(m[F], 1)]
+        np.savez_compressed(dk / "vero.npz", v=Vt[keep], f=remap[Fk], box=np.array(box))
+        print(f"[gruppo] testa-{k}: ritaglio {box}", flush=True)
+
 
 if __name__ == "__main__":
     main(Path(sys.argv[1]), Path(sys.argv[2]))

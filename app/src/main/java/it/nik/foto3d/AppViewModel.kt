@@ -2664,7 +2664,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 floatArrayOf(prep.x0.toFloat(), (prep.x0 + prep.cw).toFloat(), prep.y0.toFloat(), (prep.y0 + prep.ch).toFloat())
             }
         val gMap = HeadGraft.pixelMap(grid, n, b, box[0], box[1], box[2], box[3]) ?: return false
-        val core = HeadGraft.core(grid, n)
         // superficie del gruppo per la rifinitura della posa (ICP con scala e spostamento)
         val gs = Parts.surfacePoints(grid, n, 0f, b, 120_000)
         val out = ArrayList<Float>()
@@ -2672,13 +2671,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         for ((h, hs) in heads.withIndex()) {
             Stop.check()
             withContext(Dispatchers.Main) { step(id, "Teste a parte: metto la testa ${h + 1} di ${heads.size} nella forma…") }
-            val nh = 129
-            val hg = sg.Query(sg.memory(hs.latent)).use { hq -> sg.grid(hq, nh) { _, _ -> Stop.check() } }
-            val pl0 = HeadGraft.place(grid, n, gMap, hg, nh, b, hs.crop, hs.subject[0], hs.subject[1], hs.subject[2], hs.subject[3], core)
+            val nh = HEAD_RES
+            val hg = sg.Query(sg.memory(hs.latent)).use { hq -> sg.grid(hq, nh) { _, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { progress[id] = f } } }
+            val pl0 = HeadGraft.place(grid, n, gMap, hg, nh, b, hs.crop, hs.subject[0], hs.subject[1], hs.subject[2], hs.subject[3])
             if (pl0 == null) { notes.add("testa ${h + 1}: posa non trovata"); continue }
             val pl = runCatching { HeadGraft.refine(pl0, Parts.surfacePoints(hg, nh, 0f, b, 30_000), gs, 2f * b / (n - 1)) }.getOrDefault(pl0)
             notes.add("testa ${h + 1}: posa dalla foto scala ${"%.3f".format(pl0.k)} → rifinita ${"%.3f".format(pl.k)}")
             notes.add("testa ${h + 1}: scala ${"%.3f".format(pl.k)}, posizione ${"%.3f".format(pl.tx)} ${"%.3f".format(pl.ty)} ${"%.3f".format(pl.tz)}")
+            // la griglia della testa, col velo allargato, è quella che si innesta (su disco: serve anche alla ripresa)
+            HeadGraft.widenVeil(hg, nh)
+            TripoEngine.saveFloats(File(dir, "testa_${h}_griglia.bin"), hg)
             out.add(h.toFloat()); out.addAll(pl.toFloats().toList())
         }
         runCatching { File(dir, "teste.txt").writeText(notes.joinToString("\n")) }
@@ -2690,32 +2692,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Apre le teste innestate (innesto.bin + teste.json) per il tempo di [block]; lista vuota se non ce ne sono. */
     private suspend fun <T> withGraft(dir: File, block: suspend (List<Pair<HeadGraft.Placement, (FloatArray) -> FloatArray>>) -> T): T {
         val inn = File(dir, "innesto.bin").takeIf { it.exists() && sgHeadsOn } ?: return block(emptyList())
-        val js = runCatching { JSONObject(File(dir, "teste.json").readText()) }.getOrNull() ?: return block(emptyList())
-        val files = js.optJSONArray("teste")?.let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("file") } } ?: return block(emptyList())
         val a = TripoEngine.loadFloats(inn)
-        val per = 1 + 14
-        val queries = ArrayList<TripoSgEngine.Query>()
-        try {
-            val parts = ArrayList<Pair<HeadGraft.Placement, (FloatArray) -> FloatArray>>()
-            var o = 0
-            while (o + per <= a.size) {
-                val h = a[o].toInt()
-                val pl = HeadGraft.Placement.of(a.copyOfRange(o + 1, o + per))
-                o += per
-                val f = files.getOrNull(h)?.let { File(dir, it) }?.takeIf { it.exists() } ?: continue
-                val hq = sg.Query(sg.memory(TripoEngine.loadFloats(f)))
-                queries.add(hq)
-                parts.add(pl to { p: FloatArray -> hq.values(p) })
-            }
-            return block(parts)
-        } finally { queries.forEach { runCatching { it.close() } } }
+        val per = 1 + HeadGraft.Placement.SIZE
+        val parts = ArrayList<Pair<HeadGraft.Placement, (FloatArray) -> FloatArray>>()
+        var o = 0
+        while (o + per <= a.size) {
+            val h = a[o].toInt()
+            val pl = HeadGraft.Placement.of(a.copyOfRange(o + 1, o + per))
+            o += per
+            val f = File(dir, "testa_${h}_griglia.bin").takeIf { it.exists() } ?: continue
+            val g = TripoEngine.loadFloats(f)
+            val nh = Math.cbrt(g.size.toDouble()).roundToInt()
+            if (nh * nh * nh != g.size) continue
+            parts.add(pl to HeadGraft.sampler(g, nh, sg.bounds))
+        }
+        return block(parts)
     }
 
     /** Nota del modello sulle teste generate a parte (foto di gruppo). */
     private fun headsNote(dir: File): String? = runCatching {
         if (!File(dir, "innesto.bin").exists() || !sgHeadsOn) return null
         val a = TripoEngine.loadFloats(File(dir, "innesto.bin"))
-        val k = a.size / 15
+        val k = a.size / (1 + HeadGraft.Placement.SIZE)
         if (k == 0) null else "Foto di gruppo: ${if (k == 1) "1 testa generata" else "$k teste generate"} a parte dal ritaglio a piena risoluzione " +
             "e rimess${if (k == 1) "a" else "e"} nella forma (viso più fedele; si spegne in Opzioni → «Teste a parte»)."
     }.getOrNull()
@@ -4418,6 +4416,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     companion object {
+        /** griglia di ogni testa generata a parte (8·m + 1): rimpicciolita, la sua cella sta sotto quella del gruppo */
+        const val HEAD_RES = 193
         /** Bianco PLA: non 1.0, altrimenti in luce piena il modello «brucia» e non si leggono i dettagli. */
         const val WHITE = 0.93f
         /** Prefisso del formato originale nella descrizione EXIF della copia JPEG. */

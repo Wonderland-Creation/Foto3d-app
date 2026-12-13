@@ -21,7 +21,7 @@ import kotlin.math.roundToInt
  *     forme, ciascuna legata ai pixel dal riquadro della sua sagoma), profondità dal davanti delle due forme;
  *  4. i due campi si fondono: dentro il ritaglio vale la testa, ai lati e in basso si sfuma sul gruppo (collo, spalle,
  *     vicini).
- * Banco (tools/bench/innesto.py, bench_innesto.py): errore del viso 2.8 → 1.5 % della larghezza del viso.
+ * Banco: tools/bench/innesto.py, bench_innesto.py.
  *
  * Griglia dell'app: indice i + n·(j + n·k), (i, j, k) = (X verso chi scatta, Y destra della foto, Z su), positivo dentro.
  */
@@ -154,37 +154,59 @@ object HeadGraft {
     }
 
     /**
-     * Profondità tipica del «velo»: il campo di TripoSG su queste forme è spesso una buccia (dentro la testa torna
-     * «fuori», positivo solo in un velo sottile sulla superficie). Mediana del massimo per colonna lungo X, dove il
-     * velo è sottile (fra −0.5 e 3).
+     * Velo allargato: il campo di TripoSG su certe forme è una buccia (positivo anche dentro la testa, dentro solo un
+     * velo sottile sulla superficie). Rimpicciolita di k, la testa avrebbe un velo k volte più sottile e la griglia di
+     * gruppo lo perderebbe fra un punto e l'altro: massimo sui 3×3×3 vicini (positivo = dentro), così si allargano solo le superfici vere
+     * (quelle col loro velo dentro); le valli deboli del campo restano fuori. In posto, tre passate separabili.
      */
-    fun core(g: FloatArray, n: Int): Float {
-        val vals = ArrayList<Float>()
-        for (k in 0 until n) for (j in 0 until n) {
-            val base = n * (j + n * k)
-            var m = -Float.MAX_VALUE
-            for (i in 0 until n) m = max(m, g[base + i])
-            if (m > -0.5f && m < 3f) vals.add(m)
+    fun widenVeil(g: FloatArray, n: Int) {
+        val line = FloatArray(n)
+        for (axis in 0 until 3) {
+            val st = when (axis) { 0 -> 1; 1 -> n; else -> n * n }
+            for (a in 0 until n) for (c in 0 until n) {
+                val base = when (axis) { 0 -> n * (a + n * c); 1 -> a + n * n * c; else -> a + n * c }
+                for (i in 0 until n) line[i] = g[base + i * st]
+                for (i in 0 until n) {
+                    var m = line[i]
+                    if (i > 0 && line[i - 1] > m) m = line[i - 1]
+                    if (i < n - 1 && line[i + 1] > m) m = line[i + 1]
+                    g[base + i * st] = m
+                }
+            }
         }
-        if (vals.isEmpty()) return 1f
-        vals.sort()
-        return vals[vals.size / 2]
+    }
+
+    /** valori di una griglia della testa in punti qualsiasi (trilineare; fuori dal cubo: −1, cioè fuori) */
+    fun sampler(g: FloatArray, n: Int, b: Float): (FloatArray) -> FloatArray = { pts ->
+        val sc = (n - 1) / (2f * b)
+        FloatArray(pts.size / 3) { q ->
+            val x = (pts[q * 3] + b) * sc; val y = (pts[q * 3 + 1] + b) * sc; val z = (pts[q * 3 + 2] + b) * sc
+            if (x < 0 || y < 0 || z < 0 || x > n - 1 || y > n - 1 || z > n - 1) -1f else {
+                val i = min(x.toInt(), n - 2); val j = min(y.toInt(), n - 2); val k = min(z.toInt(), n - 2)
+                val fx = x - i; val fy = y - j; val fz = z - k
+                fun v(a: Int, bb: Int, c: Int) = g[(i + a) + n * ((j + bb) + n * (k + c))]
+                val c00 = v(0, 0, 0) * (1 - fx) + v(1, 0, 0) * fx; val c10 = v(0, 1, 0) * (1 - fx) + v(1, 1, 0) * fx
+                val c01 = v(0, 0, 1) * (1 - fx) + v(1, 0, 1) * fx; val c11 = v(0, 1, 1) * (1 - fx) + v(1, 1, 1) * fx
+                val c0 = c00 * (1 - fy) + c10 * fy; val c1 = c01 * (1 - fy) + c11 * fy
+                c0 * (1 - fz) + c1 * fz
+            }
+        }
     }
 
     private fun median(a: List<Float>): Float? { if (a.isEmpty()) return null; val s = a.sorted(); return s[s.size / 2] }
 
     /**
      * Una testa messa nella forma di gruppo: p_gruppo = k·p_testa + t (stessa vista, nessuna rotazione).
-     * [crop] = ritaglio (x0, y0, x1, y1) in pixel della foto; [map] = pixel → forma di gruppo; [core] = velo del gruppo.
+     * [crop] = ritaglio (x0, y0, x1, y1) in pixel della foto; [map] = pixel → forma di gruppo.
      */
-    class Placement(val k: Float, val tx: Float, val ty: Float, val tz: Float, val crop: IntArray, val map: PixelMap, val core: Float) {
-        fun toFloats(): FloatArray = floatArrayOf(k, tx, ty, tz, crop[0].toFloat(), crop[1].toFloat(), crop[2].toFloat(), crop[3].toFloat(), core) + map.toFloats()
+    class Placement(val k: Float, val tx: Float, val ty: Float, val tz: Float, val crop: IntArray, val map: PixelMap) {
+        fun toFloats(): FloatArray = floatArrayOf(k, tx, ty, tz, crop[0].toFloat(), crop[1].toFloat(), crop[2].toFloat(), crop[3].toFloat()) + map.toFloats()
         companion object {
-            fun of(a: FloatArray) = Placement(a[0], a[1], a[2], a[3], intArrayOf(a[4].toInt(), a[5].toInt(), a[6].toInt(), a[7].toInt()),
-                PixelMap.of(a, 9), a[8])
+            const val SIZE = 13
+            fun of(a: FloatArray) = Placement(a[0], a[1], a[2], a[3], intArrayOf(a[4].toInt(), a[5].toInt(), a[6].toInt(), a[7].toInt()), PixelMap.of(a, 8))
         }
 
-        fun copyWith(k: Float, tx: Float, ty: Float, tz: Float) = Placement(k, tx, ty, tz, crop, map, core)
+        fun copyWith(k: Float, tx: Float, ty: Float, tz: Float) = Placement(k, tx, ty, tz, crop, map)
 
         /** peso della testa nel punto (Y, Z) della forma di gruppo: 1 dentro il ritaglio, sfuma ai lati e in basso */
         fun weight(y: Float, z: Float): Float {
@@ -202,7 +224,7 @@ object HeadGraft {
      * [hg]/[nh]: griglia della testa; [hu0]..[hv1]: riquadro del soggetto nel ritaglio, in pixel della foto intera.
      */
     fun place(gg: FloatArray, n: Int, gMap: PixelMap, hg: FloatArray, nh: Int, b: Float, crop: IntArray,
-              hu0: Float, hu1: Float, hv0: Float, hv1: Float, core: Float): Placement? {
+              hu0: Float, hu1: Float, hv0: Float, hv1: Float): Placement? {
         val hMap = pixelMap(hg, nh, b, hu0, hu1, hv0, hv1) ?: return null
         val k = gMap.s / hMap.s
         // Y_g = gMap.y(u), u = hMap.u(Y_h)  →  Y_g = k·Y_h + ty
@@ -223,7 +245,7 @@ object HeadGraft {
             if (!a1.isNaN() && !a2.isNaN()) dz.add(a1 - k * a2)
         }
         val tx = median(dz) ?: return null
-        return Placement(k, tx, ty, tz, crop, gMap, core)
+        return Placement(k, tx, ty, tz, crop, gMap)
     }
 
     /**
@@ -299,9 +321,8 @@ object HeadGraft {
     }
 
     /**
-     * Campo innestato: [group] dà i valori della forma di gruppo, [heads] le teste (posa + valori nella loro forma).
-     * Dentro il ritaglio la testa, riportata in unità di gruppo: k·v + core·(1 − k) (pendenza e velo come alla scala
-     * del gruppo, altrimenti il velo rimpicciolito sparirebbe fra un punto della griglia e l'altro).
+     * Campo innestato: [group] dà i valori della forma di gruppo, [heads] le teste (posa + valori nella loro forma, col
+     * velo già allargato). Dentro il ritaglio la testa, con la pendenza riportata in unità di gruppo (k·v).
      */
     class Field(private val b: Float, private val group: (FloatArray) -> FloatArray,
                 private val heads: List<Pair<Placement, (FloatArray) -> FloatArray>>) {
@@ -325,7 +346,7 @@ object HeadGraft {
                 val v = hv(hp)
                 for ((c, q) in idx.withIndex()) {
                     val w = wts[c]
-                    out[q] = (1 - w) * out[q] + w * (pl.k * v[c] + pl.core * (1 - pl.k))
+                    out[q] = (1 - w) * out[q] + w * (pl.k * v[c])
                 }
             }
             return out
