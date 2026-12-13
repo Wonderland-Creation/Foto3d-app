@@ -93,7 +93,10 @@ jobs:
           pip install mediapipe
           gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task --clobber
           # «viso14» = sotto il mento 1.4 larghezze di viso (spalle comprese)
-          S="${RIT#viso}"; [ -n "$S" ] && export FOTO3D_SOTTO="${S:0:1}.${S:1}"
+          # «viso14l26» = in più largo 2.6 larghezze di viso (non quadrato)
+          S="${RIT#viso}"; L="${S#*l}"; [ "$L" = "$S" ] && L=""; S="${S%%l*}"
+          [ -n "$S" ] && export FOTO3D_SOTTO="${S:0:1}.${S:1}"
+          [ -n "$L" ] && export FOTO3D_LARGO="${L:0:1}.${L:1}"
           python tools/bench/ritaglio_viso.py rese "${{ matrix.oggetto }}"
       - name: TripoSG dalla release
         env: { GH_TOKEN: "${{ github.token }}" }
