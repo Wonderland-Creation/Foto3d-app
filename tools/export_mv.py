@@ -261,12 +261,13 @@ def main():
         def forward(s, z): return s.m.decode(z / sf).sample
 
     class Ref(torch.nn.Module):
+        keep = []
         def __init__(s, m): super().__init__(); s.m = m
         def forward(s, lat, ctx):
             c = {}
             s.m(lat, torch.zeros(1), encoder_hidden_states=ctx,
                 cross_attention_kwargs={"cache_hidden_states": c, "use_mv": False, "use_ref": False}, return_dict=False)
-            return tuple(c[k] for k in names)
+            return tuple(c[names[j]] for j in s.keep)
 
     class Main(torch.nn.Module):
         def __init__(s, m):
@@ -287,15 +288,24 @@ def main():
                           input_names=["image"], output_names=["latent"], do_constant_folding=True)
         torch.onnx.export(Dec(vae), (torch.from_numpy(x_app[:1]),), str(OUT / "vae_decoder_mv.onnx"), opset_version=17,
                           dynamo=False, input_names=["latent"], output_names=["image"], do_constant_folding=True)
-        log(f"esporto unet_ref (fp32)… {mem()}")
-        torch.onnx.export(Ref(unet), (ref_lat, ctx_pos), str(raw / "ref" / "unet.onnx"), opset_version=17, dynamo=False,
-                          input_names=["latent", "context"], output_names=rnames, do_constant_folding=True)
-        gc.collect()
         log(f"esporto unet (fp32)… {mem()}")
         torch.onnx.export(Main(unet), (noise0, torch.tensor([float(sc['timesteps'][0])]), ctx_pos, *refs),
                           str(raw / "main" / "unet.onnx"), opset_version=17, dynamo=False,
                           input_names=["sample", "timestep", "context"] + rnames, output_names=["eps"],
                           do_constant_folding=True)
+        gc.collect()
+        # la memoria degli strati di attenzione incrociata (testo) non la usa nessuno: l'esportatore toglie quegli
+        # ingressi, e allora il grafo «rif» deve dare solo quelli che restano
+        import onnx
+        used = {i.name for i in onnx.load(str(raw / "main" / "unet.onnx"), load_external_data=False).graph.input}
+        keep = [j for j, nm in enumerate(rnames) if nm in used]
+        log(f"strati di memoria usati dal disegnatore: {len(keep)} su {len(rnames)}")
+        Ref.keep = keep
+        log(f"esporto unet_ref (fp32)… {mem()}")
+        torch.onnx.export(Ref(unet), (ref_lat, ctx_pos), str(raw / "ref" / "unet.onnx"), opset_version=17, dynamo=False,
+                          input_names=["latent", "context"], output_names=[rnames[j] for j in keep], do_constant_folding=True)
+    rnames = [rnames[j] for j in keep]
+    refs = [refs[j] for j in keep]
     ref_shapes = [list(r.shape) for r in refs]
     lat_np, ctxp, ctxn = ref_lat.numpy(), ctx_pos.numpy(), ctx_neg.numpy()
     refs_np = [r.numpy() for r in refs]
@@ -323,11 +333,11 @@ def main():
     def decode(xx):
         return [to_img(dec.run(None, {"latent": xx[v:v + 1].astype(np.float32)})[0][0]) for v in range(NV)]
 
-    def quantize(src, dst, wtype, per_channel):
+    def quantize(src, dst, wtype, per_channel, ops):
         code = ("import sys\nfrom onnxruntime.quantization import QuantType, quantize_dynamic\n"
                 "quantize_dynamic(sys.argv[1], sys.argv[2], weight_type=getattr(QuantType, sys.argv[3]),"
-                " per_channel=sys.argv[4]=='1', op_types_to_quantize=['MatMul','Conv'], use_external_data_format=False)\n")
-        r = subprocess.run([sys.executable, "-c", code, str(src), str(dst), wtype, "1" if per_channel else "0"])
+                " per_channel=sys.argv[4]=='1', op_types_to_quantize=sys.argv[5].split(','), use_external_data_format=False)\n")
+        r = subprocess.run([sys.executable, "-c", code, str(src), str(dst), wtype, "1" if per_channel else "0", ops])
         return r.returncode == 0 and dst.exists()
 
     def run_ref(path):
@@ -355,10 +365,11 @@ def main():
         return xx, d0, sec
 
     cands = {}
-    for name, wt, pc in (("int8_canale", "QInt8", True), ("uint8", "QUInt8", False)):
+    # ConvInteger con pesi int8 non c'è in ONNX Runtime per CPU: o uint8 su tutto, o int8 per canale solo sui MatMul
+    for name, wt, pc, ops in (("uint8", "QUInt8", False, "MatMul,Conv"), ("int8_matmul", "QInt8", True, "MatMul")):
         dm, dr = OUT / f"unet_mv_{name}.onnx", OUT / f"unet_ref_mv_{name}.onnx"
         log(f"riduco i due UNet a {name}… {mem()}")
-        if not (quantize(raw / "main" / "unet.onnx", dm, wt, pc) and quantize(raw / "ref" / "unet.onnx", dr, wt, pc)):
+        if not (quantize(raw / "main" / "unet.onnx", dm, wt, pc, ops) and quantize(raw / "ref" / "unet.onnx", dr, wt, pc, ops)):
             log(f"  {name}: riduzione non riuscita"); continue
         try:
             rr = run_ref(dr)
