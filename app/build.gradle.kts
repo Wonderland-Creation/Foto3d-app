@@ -117,6 +117,9 @@ val scaricaLibrerie by tasks.registering {
         "curves/NURBSCurve.js", "curves/NURBSUtils.js", "loaders/ColladaLoader.js", "loaders/TGALoader.js",
         "loaders/TDSLoader.js", "loaders/AMFLoader.js", "loaders/VRMLLoader.js", "libs/chevrotain.module.min.js",
         "loaders/USDZLoader.js", "controls/TransformControls.js",
+        // GLB compressi (Draco, Meshopt) e luce d'ambiente per i colori originali
+        "loaders/DRACOLoader.js", "libs/draco/gltf/draco_decoder.js", "libs/meshopt_decoder.module.js",
+        "environments/RoomEnvironment.js",
     ).associate { "three@0.160.0/examples/jsm/$it" to "lib/three/examples/jsm/$it" }
     val assets = file("src/main/assets")
     outputs.upToDateWhen { files.values.all { File(assets, it).length() > 0 } }

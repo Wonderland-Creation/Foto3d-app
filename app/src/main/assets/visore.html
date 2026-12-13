@@ -517,7 +517,8 @@ const camera = new THREE.PerspectiveCamera(35, 1, 0.1, 100000);
 const controls = new OrbitControls(camera, renderer.domElement);
 controls.enableDamping = true;
 controls.dampingFactor = 0.12;
-scene.add(new THREE.HemisphereLight(0xffffff, 0x9aa0a8, 1.25));
+const hemi = new THREE.HemisphereLight(0xffffff, 0x9aa0a8, 1.25);
+scene.add(hemi);
 const key = new THREE.DirectionalLight(0xffffff, 1.7);
 scene.add(key); scene.add(key.target);
 const fill = new THREE.DirectionalLight(0xffffff, 0.55);
@@ -653,8 +654,15 @@ async function loadWithThree(file, ext) {
     case 'ply': { const {PLYLoader} = await import('three/addons/loaders/PLYLoader.js'); const g = new PLYLoader().parse(await buf()); if (g.index && g.attributes.color) { if (!g.attributes.normal) g.computeVertexNormals(); const m = material.clone(); m.vertexColors = true; if (m.color) m.color.set(0xffffff); return new THREE.Mesh(g, m) } /* scansioni con colori (scanner 3D) */ return g.index || g.attributes.normal ? new THREE.Mesh(g, material) : new THREE.Points(g, new THREE.PointsMaterial({size: 0.6, vertexColors: !!g.attributes.color})) }
     case 'glb': case 'gltf': {
       const {GLTFLoader} = await import('three/addons/loaders/GLTFLoader.js');
+      const {DRACOLoader} = await import('three/addons/loaders/DRACOLoader.js');
+      const {MeshoptDecoder} = await import('three/addons/libs/meshopt_decoder.module.js');
+      // GLB compressi (Draco, Meshopt), come quelli di molti motori online: decoder dentro l'app, niente internet
+      const draco = new DRACOLoader().setDecoderPath('./lib/three/examples/jsm/libs/draco/gltf/').setDecoderConfig({type: 'js'});
+      const loader = new GLTFLoader().setDRACOLoader(draco).setMeshoptDecoder(MeshoptDecoder);
       const data = ext === 'glb' ? await buf() : await text();
-      return await new Promise((ok, ko) => new GLTFLoader().parse(data, '', g => ok(g.scene), e => ko(new Error(ext === 'gltf' ? 'GLTF con file esterni (.bin, texture): usa il GLB, che è un file unico.' : (e.message || 'GLB non leggibile (forse compresso Draco)')))));
+      try {
+        return await new Promise((ok, ko) => loader.parse(data, '', g => ok(g.scene), e => ko(new Error(ext === 'gltf' ? 'GLTF con file esterni (.bin, texture): usa il GLB, che è un file unico.' : (e.message || 'GLB non leggibile')))));
+      } finally { draco.dispose() }
     }
     case 'fbx': { const {FBXLoader} = await import('three/addons/loaders/FBXLoader.js'); return new FBXLoader().parse(await buf(), '') }
     case 'dae': { const {ColladaLoader} = await import('three/addons/loaders/ColladaLoader.js'); return new ColladaLoader().parse(await text(), '').scene }
@@ -704,7 +712,7 @@ async function setModel(obj, info = {}) {
   model.traverse(o => {
     if (o.isMesh) {
       originalMats.set(o, o.material);
-      if (o.material && o.material !== material && (o.material.map || o.geometry.attributes.color || (Array.isArray(o.material) && o.material.length > 1))) state.hasOrig = true;
+      if (o.material && o.material !== material && (o.material.map || o.geometry.attributes.color || (Array.isArray(o.material) && o.material.length > 1) || (o.material.isMeshStandardMaterial && (o.material.metalness > 0.05 || o.material.color.getHex() !== 0xffffff)))) state.hasOrig = true;
       const g = o.geometry;
       tris += g.index ? g.index.count / 3 : g.attributes.position.count / 3;
       verts += g.attributes.position.count;
@@ -804,6 +812,23 @@ function applyMaterial() {
       for (const m of [].concat(o.material)) { m.side = THREE.DoubleSide; m.clippingPlanes = [clip]; m.wireframe = state.wire; m.needsUpdate = true }
     } else o.material = material;
   });
+  setRoomLight(state.origColors && state.hasOrig);
+}
+
+/* Colori originali: luce d'ambiente (riflessi veri sui materiali PBR, metallo e lucido non escono piatti).
+   Il grigio da stampa resta con le luci di sempre, per giudicare la forma come prima. */
+let roomEnv = null;
+async function setRoomLight(on) {
+  if (on && !roomEnv) {
+    const {RoomEnvironment} = await import('three/addons/environments/RoomEnvironment.js');
+    const pm = new THREE.PMREMGenerator(renderer);
+    roomEnv = pm.fromScene(new RoomEnvironment(), 0.04).texture;
+    pm.dispose();
+  }
+  scene.environment = on ? roomEnv : null;
+  hemi.intensity = on ? 0.35 : 1.25;   // con l'ambiente acceso le luci dirette vanno abbassate, sennò brucia
+  key.intensity = on ? 1.0 : 1.7;
+  fill.intensity = on ? 0.2 : 0.55;
 }
 
 async function setLight(on) {
