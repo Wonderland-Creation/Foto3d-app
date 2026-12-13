@@ -279,7 +279,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // «senza X» non lo capisce nessun codificatore di testo: X va tolto dal testo e messo fra le cose da evitare
                 val sp = PromptParser.split(tr.text)
                 val excluded = (sp.negatives + listOfNotNull(negTr.takeIf { it.isNotBlank() })).joinToString(", ")
-                val negative = if (excluded.isNotBlank() && negK > 0f) excluded + ", " + PromptParser.defaultNegative(style) else ""
+                // figura intera in stile foto: si allontana sempre dal primo piano (raddoppia il tempo, ma senza non esce)
+                val fullBody = style == "foto" && ImageEngine.wantsFullBody(sp.positive)
+                val negative = when {
+                    negK <= 0f -> ""
+                    excluded.isNotBlank() -> excluded + ", " + (if (fullBody) ImageEngine.FULL_BODY_NEG + ", " else "") + PromptParser.defaultNegative(style)
+                    fullBody -> ImageEngine.FULL_BODY_NEG + ", " + PromptParser.defaultNegative(style)
+                    else -> ""
+                }
                 withContext(Dispatchers.Main) {
                     val shown = PromptParser.plain(sp.positive)
                     genEnglish = when (tr.how) {

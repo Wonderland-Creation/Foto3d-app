@@ -303,6 +303,14 @@ class ImageEngine private constructor(ctx: Context) {
         private val LIVING = Regex("\\b(man|men|woman|women|person|people|boy|girl|child|kid|baby|lady|guy|old|elderly|" +
             "face|portrait|bride|groom|soldier|worker|chef|doctor|nurse|athlete|model)s?\\b", RegexOption.IGNORE_CASE)
 
+        /** Il testo chiede la figura intera? (dopo la traduzione, ma anche le forme italiane se la traduzione manca) */
+        val FULL_BODY = Regex("\\b(full[ -]?body|whole[ -]?body|full[ -]?length|full figure|head to toe|from head to toes?|" +
+            "standing|walking|corpo intero|figura intera|in piedi)\\b", RegexOption.IGNORE_CASE)
+        fun wantsFullBody(prompt: String): Boolean = FULL_BODY.containsMatchIn(prompt)
+
+        /** Cose da evitare per la figura intera: senza, SD a 512×512 su «donna» fa quasi sempre il primo piano. */
+        const val FULL_BODY_NEG = "close-up, portrait, headshot, face close-up, cropped, out of frame, cut off feet, upper body only"
+
         /**
          * Foto realistica: il soggetto resta in testa (CLIP pesa di più le prime parole e taglia dopo 77 pezzi),
          * poi le parole che portano DreamShaper verso la fotografia. Se il testo chiede già uno stile, si rispetta.
@@ -310,6 +318,13 @@ class ImageEngine private constructor(ctx: Context) {
         fun forPhoto(prompt: String): String {
             val p = prompt.trim().trimEnd('.', ',')
             if (STYLE.containsMatchIn(p)) return "$p, highly detailed, sharp focus"
+            if (wantsFullBody(p)) {
+                // l'inquadratura va IN TESTA (CLIP pesa di più le prime parole) e niente «detailed face»:
+                // erano quelle parole a trasformare «full body woman» in un ritratto
+                val subj = FULL_BODY.replace(p, " ").replace(Regex("\\s*,\\s*,"), ",").replace(Regex("\\s+"), " ").trim(' ', ',').ifBlank { "a person" }
+                return "full body photo of $subj standing, wide shot, the whole figure from head to toe, feet and shoes visible, " +
+                    "small in the frame, photorealistic, realistic photograph, natural lighting, sharp focus, 35mm"
+            }
             val people = if (LIVING.containsMatchIn(p)) ", detailed face, natural skin texture, realistic eyes" else ""
             return "photo of $p$people, photorealistic, realistic photograph, natural lighting, " +
                 "highly detailed, sharp focus, 35mm, dslr, high resolution"
