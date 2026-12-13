@@ -1140,6 +1140,14 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint("La forma esce dal motore e resta così: niente ritocchi alla foto, profondità, testa adattata, mani, " +
                 "scalpello o rifilo. Restano colori, misura e chiusura per la stampa. Spegnilo per provare le passate in più.")
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.sgFaces, { vm.updateSgFaces(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Rilievo dei volti piccoli")
+            }
+            Hint("Nelle foto di gruppo ogni viso arriva al motore largo ~30 pixel. Con questo, ogni viso piccolo si " +
+                "ritaglia dalla foto intera, MediaPipe ne legge i 478 punti 3D e il viso della forma prende quel rilievo " +
+                "(naso, occhi, bocca). Vale anche con «TripoSG originale». Serve scaricare gli aiuti.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.normalRelief, { vm.updateNormalRelief(it) })
                 Spacer(Modifier.width(10.dp))
                 Text("Rilievo dalle normali (IA)")

@@ -123,7 +123,7 @@ class Engine:
         gc.collect()
         return x, sec
 
-    def surface(self, lat, res=RES):
+    def surface(self, lat, res=RES, keep_field=False):
         """griglia fitta solo vicino alla superficie: grossa a 97, poi res nelle celle attraversate"""
         from skimage import measure
         ort = self.ort
@@ -166,6 +166,8 @@ class Engine:
         F[fine] = q(gl[pts])
         del s_q
         gc.collect()
+        if keep_field:
+            self.last_field = F
         v, f, _, _ = measure.marching_cubes(F, 0.0)
         v = (v / (res - 1) * 2 * b - b).astype(np.float32)
         # verso delle facce: le normali devono puntare fuori (il segno «dentro» dipende dalla conversione)

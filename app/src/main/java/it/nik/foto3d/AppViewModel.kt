@@ -36,6 +36,7 @@ import it.nik.foto3d.engine.NormalEngine
 import it.nik.foto3d.engine.Domain
 import it.nik.foto3d.engine.GuideRunner
 import it.nik.foto3d.engine.HandParts
+import it.nik.foto3d.engine.FaceRelief
 import it.nik.foto3d.engine.HeadFit
 import it.nik.foto3d.engine.Landmarks
 import it.nik.foto3d.engine.Likeness
@@ -2191,7 +2192,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.Main) { step(id, "Ripresa: forma e volume già pronti, rifinisco…") }
                     val n = JSONObject(File(dir, "grid.json").readText()).getInt("n")
                     sg.Query(sg.memory(TripoEngine.loadFloats(File(dir, "latent.bin")))).use { q ->
-                        finishSg(id, q, TripoEngine.loadFloats(File(dir, "grid.bin")), n, jobs[id]?.stats?.genSeconds)
+                        val relief = File(dir, "rilievo.bin").takeIf { it.exists() }?.let { FaceRelief.fromFloats(TripoEngine.loadFloats(it)) }
+                        finishSg(id, q, TripoEngine.loadFloats(File(dir, "grid.bin")), n, jobs[id]?.stats?.genSeconds, relief)
                     }
                     return@work
                 }
@@ -2212,6 +2214,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         }
                     } else Segmenter.prepare(photo, 256, 1f / 1.2f, bg = 255)
                     File(dir, "prep.png").outputStream().use { prep.preview.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                    // riquadro del soggetto nella foto: serve al rilievo dei volti (dalla foto alla forma)
+                    runCatching { File(dir, "soggetto.json").writeText(JSONObject().put("x0", prep.x0).put("y0", prep.y0)
+                        .put("cw", prep.cw).put("ch", prep.ch).put("w", photo.width).put("h", photo.height).put("ok", prep.segmented).toString()) }
                     Segmenter.saveDiagnostics(File(dir, "diagnosi"), "ingresso_TripoSG", photo, prep)
                     withContext(Dispatchers.Main) {
                         jobs[id]?.let { update(it.copy(segmented = prep.segmented)) }
@@ -2345,10 +2350,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 withContext(Dispatchers.Main) { step(id, "Superficie…") }
                 // la «memoria» del decoder si calcola una volta e serve sia alla griglia sia alla rifinitura
                 sg.Query(sg.memory(lat)).use { q ->
-                    val grid = sgGrid(id, q, n)
+                    val grid0 = sgGrid(id, q, n)
+                    // rilievo dei volti (foto di gruppo): se non riesce, si va avanti con la forma com'è
+                    val relief = runCatching { sgRelief(id, dir, grid0, n) }.getOrElse { e ->
+                        if (e is Stop.Stopped) throw e
+                        runCatching { File(dir, "volti.txt").writeText("rilievo dei volti non riuscito: ${e.javaClass.simpleName}: ${e.message}") }
+                        null
+                    }
+                    val grid = if (relief != null) FaceRelief.applyGrid(grid0, n, relief) else grid0
+                    if (relief != null) TripoEngine.saveFloats(File(dir, "rilievo.bin"), relief.toFloats()) else File(dir, "rilievo.bin").delete()
                     TripoEngine.saveFloats(File(dir, "grid.bin"), grid)
-                    File(dir, "grid.json").writeText(JSONObject().put("n", n).put("engine", "triposg").toString())
-                    finishSg(id, q, grid, n, ((System.currentTimeMillis() - t0) / 1000).toInt())
+                    File(dir, "grid.json").writeText(JSONObject().put("n", n).put("engine", "triposg").put("volti", relief?.notes?.size ?: 0).toString())
+                    finishSg(id, q, grid, n, ((System.currentTimeMillis() - t0) / 1000).toInt(), relief)
                 }
                 if (autoParts) withContext(Dispatchers.Main) { refineParts(id, head = true, hands = true, auto = true) }
             } catch (e: Throwable) {
@@ -2362,9 +2375,55 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun sgGrid(id: String, q: TripoSgEngine.Query, n: Int): FloatArray =
         sg.grid(q, n) { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } }
 
-    private suspend fun finishSg(id: String, q: TripoSgEngine.Query, grid: FloatArray, n: Int, genSeconds: Int?) {
-        finishModel(id, grid, n, 0f, sg.bounds, base = null, dens = { pts -> q.values(pts) }, genSeconds = genSeconds, sgMode = true)
+    private suspend fun finishSg(id: String, q: TripoSgEngine.Query, grid: FloatArray, n: Int, genSeconds: Int?,
+                                 relief: FaceRelief.Plan? = null) {
+        finishModel(id, grid, n, 0f, sg.bounds, base = null, dens = { pts -> q.values(relief?.source(pts) ?: pts) },
+            genSeconds = genSeconds, sgMode = true)
     }
+
+    /**
+     * Rilievo dei volti (vedi FaceRelief): nelle foto di gruppo ogni viso è ~30 dei 224 pixel che TripoSG legge e
+     * il suo viso esce impastato. Ogni viso piccolo si ritaglia dalla foto a piena risoluzione, MediaPipe ne dà i
+     * 478 punti 3D e il davanti del viso della forma si porta su quel rilievo. Misurato sul banco dei volti.
+     */
+    private suspend fun sgRelief(id: String, dir: File, grid: FloatArray, n: Int): FaceRelief.Plan? {
+        if (!sgFaces || !depthEng.hasLandmarks) return null
+        val input = File(dir, "input_0.jpg"); if (!input.exists()) return null
+        val photo = Segmenter.decode(input, 1536)
+        val sj = File(dir, "soggetto.json").takeIf { it.exists() }?.let { JSONObject(it.readText()) }
+        val box = if (sj != null && sj.optInt("w") == photo.width && sj.optBoolean("ok", true)) {
+            intArrayOf(sj.getInt("x0"), sj.getInt("y0"), sj.getInt("cw"), sj.getInt("ch"))
+        } else {
+            val prep = synchronized(Preprocess) {
+                val was = Preprocess.enabled
+                Preprocess.enabled = false
+                try { Segmenter.prepare(photo, 256, 1f / 1.2f, bg = 255) } finally { Preprocess.enabled = was }
+            }
+            if (!prep.segmented) return null
+            intArrayOf(prep.x0, prep.y0, prep.cw, prep.ch)
+        }
+        withContext(Dispatchers.Main) { step(id, "Volti: ricerca nella foto…") }
+        val lm = Landmarks(ctx, depthEng.faceTask, depthEng.handTask)
+        val det: (Bitmap) -> List<FloatArray> = { lm.faces(it, 6) }
+        val faces = FaceRelief.find(det, photo)
+        val side = maxOf(box[2], box[3]).toFloat()
+        // un ritratto (viso già grande nella foto) TripoSG lo vede bene: si rifanno solo i visi piccoli
+        val small = faces.filter { it.size < 0.3f * side && it.size > 0.03f * side }
+        val notes = ArrayList<String>()
+        notes.add("visi trovati: ${faces.size}, piccoli da rifinire: ${small.size}")
+        if (small.isEmpty()) { runCatching { File(dir, "volti.txt").writeText(notes.joinToString("\n")) }; return null }
+        withContext(Dispatchers.Main) { step(id, "Volti: rilievo di ${small.size} ${if (small.size == 1) "viso" else "visi"}…") }
+        val lms = small.mapNotNull { Stop.check(); FaceRelief.points(det, photo, it) }
+        val tri = FaceRelief.parseTriangles(ctx.assets.open("viso_triangoli.txt").bufferedReader().use { it.readText() })
+        val plan = FaceRelief.plan(grid, n, sg.bounds, lms, box[0].toFloat(), box[1].toFloat(),
+            (box[0] + box[2]).toFloat(), (box[1] + box[3]).toFloat(), tri)
+        notes.addAll(plan?.notes ?: listOf("nessun rilievo applicato"))
+        runCatching { File(dir, "volti.txt").writeText(notes.joinToString("\n")) }
+        return plan
+    }
+
+    var sgFaces by mutableStateOf(prefs.getBoolean("sgFaces", true))
+    fun updateSgFaces(v: Boolean) { sgFaces = v; prefs.edit().putBoolean("sgFaces", v).apply() }
 
     /** Nota del modello sulle varianti provate (da varianti.json, scritto durante la forma). */
     private fun variantNote(dir: File): String? = runCatching {
