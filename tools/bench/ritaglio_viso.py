@@ -15,7 +15,8 @@ from PIL import Image
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 import volti  # noqa: E402
 
-SOPRA, SOTTO = 0.9, 0.6
+SOPRA = float(os.environ.get("FOTO3D_SOPRA", "0.9"))
+SOTTO = float(os.environ.get("FOTO3D_SOTTO", "0.6"))
 
 
 def head_box(oval, W, H):
