@@ -41,9 +41,20 @@ class MultiViewEngine private constructor(ctx: Context) {
     /** Memoria che serve per l'UNet principale (file + attivazioni a blocchi), in MB: per aspettare se il telefono è pieno. */
     val needMb: Long get() = File(dir, "unet_mv.onnx").length() / 1_000_000 + 2500
 
-    private fun options() = OrtSession.SessionOptions().apply {
+    /**
+     * lean = come TripoSG 16 bit: niente seconda copia pre-impacchettata dei pesi int8, niente arena (che tiene i
+     * blocchi liberati) e niente schema di memoria (che prealloca il picco). Con le opzioni normali l'UNet a 6 viste
+     * saturava la RAM: Android rallentava tutto, anche l'interfaccia, e mostrava «Foto3D non risponde».
+     * Thread: due core restano liberi per l'interfaccia e per il sistema.
+     */
+    private fun options(lean: Boolean = false) = OrtSession.SessionOptions().apply {
         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
-        setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
+        setIntraOpNumThreads((Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6))
+        if (lean) {
+            runCatching { addConfigEntry("session.disable_prepacking", "1") }
+            runCatching { setCPUArenaAllocator(false) }
+            runCatching { setMemoryPatternOptimization(false) }
+        }
     }
 
     /**
@@ -88,7 +99,7 @@ class MultiViewEngine private constructor(ctx: Context) {
      * stop() viene chiesto fra un passo e l'altro: true = interrompi.
      */
     @Synchronized fun generate(cutout: Bitmap, nSteps: Int, seed: Long, progress: (Float, String) -> Unit,
-                               stop: () -> Boolean = { false }): Pair<Bitmap, List<Bitmap>> {
+                               stop: () -> Boolean = { false }, between: () -> Unit = {}): Pair<Bitmap, List<Bitmap>> {
         val m = meta ?: throw IllegalStateException("Motore sei viste non installato")
         val size = m.optInt("size", 512); val lat = m.optInt("latent", 64); val nv = m.optInt("views", 6)
         val ctxLen = m.optInt("context_len", 77); val ctxDim = m.optInt("context_dim", 1024)
@@ -129,7 +140,7 @@ class MultiViewEngine private constructor(ctx: Context) {
         if (stop()) throw InterruptedException()
 
         progress(0.04f, "Memorizzo la figura…")
-        val refs: List<FloatArray> = env.createSession(File(dir, "unet_ref_mv.onnx").path, options()).use { s ->
+        var refs: List<FloatArray> = env.createSession(File(dir, "unet_ref_mv.onnx").path, options(lean = true)).use { s ->
             OnnxTensor.createTensor(env, FloatBuffer.wrap(refLat), longArrayOf(1, 4, lat.toLong(), lat.toLong())).use { l ->
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(txt, 0, nCtx).slice(), ctxShape).use { c ->
                     s.run(mapOf("latent" to l, "context" to c)).use { r ->
@@ -150,10 +161,11 @@ class MultiViewEngine private constructor(ctx: Context) {
         progress(0.06f, "Carico il disegnatore delle viste…")
         val tensors = ArrayList<OnnxTensor>()
         try {
-            env.createSession(File(dir, "unet_mv.onnx").path, options()).use { s ->
+            env.createSession(File(dir, "unet_mv.onnx").path, options(lean = true)).use { s ->
                 val ctxPos = OnnxTensor.createTensor(env, FloatBuffer.wrap(txt, 0, nCtx).slice(), ctxShape).also { tensors.add(it) }
                 val ctxNeg = OnnxTensor.createTensor(env, FloatBuffer.wrap(txt, nCtx, nCtx).slice(), ctxShape).also { tensors.add(it) }
                 val refT = refs.mapIndexed { j, r -> OnnxTensor.createTensor(env, FloatBuffer.wrap(r), refShapes[j]).also { tensors.add(it) } }
+                refs = emptyList()  // ORT ne ha già una copia sua: la nostra si può liberare
                 val zeroT = refShapes.map { sh -> OnnxTensor.createTensor(env, FloatBuffer.wrap(FloatArray(sh.fold(1L) { a, b -> a * b }.toInt())), sh).also { tensors.add(it) } }
                 val t0 = System.currentTimeMillis()
                 for (i in ts.indices) {
@@ -174,6 +186,7 @@ class MultiViewEngine private constructor(ctx: Context) {
                     if (stop()) throw InterruptedException()
                     val en = unet(ctxNeg, zeroT, 1)
                     if (stop()) throw InterruptedException()
+                    between()  // pausa se la memoria è agli sgoccioli o il telefono scotta
                     val a = ca[i]; val b = cb[i]; val c = cc[i]
                     x = FloatArray(n) { k ->
                         val e = en[k] + guid * (ep[k] - en[k])

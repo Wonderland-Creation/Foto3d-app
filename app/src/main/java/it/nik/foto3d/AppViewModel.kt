@@ -489,7 +489,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val t0 = System.currentTimeMillis()
                 val (prepared, views) = multiView.generate(cut, steps, seed, { p, s ->
                     viewModelScope.launch(Dispatchers.Main) { mvBusy = p; mvStep = s }
-                }, stop = { mvStop })
+                }, stop = { mvStop }, between = {
+                    pauseWhileLowMemory { msg -> viewModelScope.launch(Dispatchers.Main) { mvStep = "Viste $msg" } }
+                })
                 val d = mvDir(src).apply { deleteRecursively(); mkdirs() }
                 val files = views.mapIndexed { i, b ->
                     File(d, "vista_$i.png").also { f -> f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
