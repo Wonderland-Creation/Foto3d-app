@@ -77,9 +77,9 @@ class HeadGraftTest {
         }
         val bx = HeadGraft.headBox(pts, 2000, 2000)
         // sopra 0.9 larghezze, sotto 0.6: alto 120 + 150 = 270, quadrato centrato sul viso
-        assertEquals(300 - 90, bx[1], 1)
-        assertEquals(420 + 60, bx[3], 1)
-        assertEquals(500 - 135, bx[0], 1)
-        assertEquals(500 + 135, bx[2], 1)
+        assertEquals((300 - 90).toFloat(), bx[1].toFloat(), 1f)
+        assertEquals((420 + 60).toFloat(), bx[3].toFloat(), 1f)
+        assertEquals((500 - 135).toFloat(), bx[0].toFloat(), 1f)
+        assertEquals((500 + 135).toFloat(), bx[2].toFloat(), 1f)
     }
 }
