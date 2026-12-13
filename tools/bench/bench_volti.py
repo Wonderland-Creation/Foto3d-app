@@ -114,6 +114,11 @@ def main(sgdir, rdir, latp, out, base_ply=None):
     alpha = rgba[..., 3]
     rgb = (rgba[..., :3] * (alpha[..., None] / 255.0) + 255 * (1 - alpha[..., None] / 255.0)).astype(np.uint8)
 
+    det = volti.landmarker(sys_task())
+    faces = volti.find_faces(det, rgb)
+    B.log(f"visi trovati: {len(faces)}")
+    lms = [p for p in (volti.face_points(det, rgb, fc) for fc in faces) if p is not None]
+    ovals = [L[volti.OVAL, :2] for L in lms]
     eng = B.Engine(sgdir)
     fld = out / "campo.npy"
     if fld.exists():
@@ -135,11 +140,6 @@ def main(sgdir, rdir, latp, out, base_ply=None):
     B.save_ply(out / "base.ply", v0, f0)
     B.log(f"forma base: {len(v0)} vertici")
 
-    det = volti.landmarker(sys_task())
-    faces = volti.find_faces(det, rgb)
-    B.log(f"visi trovati: {len(faces)}")
-    lms = [p for p in (volti.face_points(det, rgb, fc) for fc in faces) if p is not None]
-    ovals = [L[volti.OVAL, :2] for L in lms]
 
     F1, notes = volti.relief_grid(F, b, lms, alpha, inside_neg)
     for n in notes:
