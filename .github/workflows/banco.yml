@@ -100,6 +100,12 @@ jobs:
             gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8n.onnx -p transformer_q8n.onnx.data || \
               gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8.onnx -p transformer_q8.onnx.data --clobber
           fi
+          if want "q16"; then
+            gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q16.onnx
+            for p in $(python -c "import json;print(' '.join(json.load(open('meta.json'))['transformer_q16']['parts']))"); do
+              gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p "$p"; cat "$p" >> transformer_q16.onnx.data && rm "$p"
+            done
+          fi
           if want "q4"; then gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer.onnx -p transformer.onnx.data; fi
           ls -la ; df -h .
       - name: Forma del giro precedente (banco dei volti)
