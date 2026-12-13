@@ -153,7 +153,7 @@ jobs:
             gh release create banco-volti --repo "$GITHUB_REPOSITORY" --title "Banco dei volti" --notes "Misure del rilievo dei volti sulla scena di gruppo." --prerelease
           gh release upload banco-volti volti/volti.json volti/confronto_visi.png volti/volti_log.txt --repo "$GITHUB_REPOSITORY" --clobber
       - name: Banco dei volti (una testa generata da sola)
-        if: ${{ startsWith(matrix.oggetto, 'testa-' && github.event.inputs.volti_da_giro == '' }}
+        if: ${{ startsWith(matrix.oggetto, 'testa-') && github.event.inputs.volti_da_giro == '' }}
         env: { GH_TOKEN: "${{ github.token }}", FOTO3D_FACE_TASK: "face_landmarker.task" }
         run: |
           sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
