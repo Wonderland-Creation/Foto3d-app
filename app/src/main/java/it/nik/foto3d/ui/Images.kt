@@ -47,6 +47,7 @@ import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.unit.dp
 import it.nik.foto3d.AppViewModel
+import it.nik.foto3d.engine.MultiViewEngine
 import java.io.File
 
 /** Scheda «Immagini»: dal testo a un'immagine, sul telefono e senza internet; poi «Trasforma in 3D». */
@@ -215,6 +216,71 @@ private fun ImageCard(vm: AppViewModel, f: File) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
             OutlinedButton({ vm.saveImageToGallery(f) }) { Text("Salva nella galleria") }
             OutlinedButton({ vm.deleteImage(f) }) { Text("Elimina") }
+        }
+    }
+    SixViews(vm, f)
+}
+
+/** Sei viste della stessa figura (MV-Adapter sul telefono), poi il 3D con le viste come foto in più. */
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SixViews(vm: AppViewModel, f: File) {
+    LaunchedEffect(f.path) { vm.loadViews(f) }
+    Section("Sei viste", Ico.Image) {
+        Text("La stessa figura vista da davanti, dai lati e da dietro, inventata dall'IA partendo da questa immagine.",
+            style = MaterialTheme.typography.bodyMedium)
+        if (!vm.mvReady) {
+            Hint("Il motore sei viste non è installato (MV-Adapter, circa 2 GB, una volta sola in Wi-Fi).")
+            val dl = vm.mvDl
+            if (dl != null) LinearProgressIndicator({ dl }, Modifier.fillMaxWidth().padding(top = 8.dp))
+            else if (vm.imageModelOnline) Button({ vm.downloadMultiView() }, Modifier.padding(top = 8.dp)) { Text("Scarica il motore sei viste") }
+            if (vm.mvMsg.isNotBlank()) Hint(vm.mvMsg)
+            return@Section
+        }
+        val busy = vm.mvBusy
+        if (busy != null) {
+            LinearProgressIndicator({ busy }, Modifier.fillMaxWidth().padding(top = 8.dp))
+            Hint(vm.mvStep)
+            OutlinedButton({ vm.stopViews() }, Modifier.padding(top = 6.dp)) { Text("Ferma") }
+            Hint("Puoi uscire dall'app: continua in secondo piano (vedi la notifica).")
+        } else {
+            Text("Passi", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 6.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                vm.multiView.steps.forEach { n ->
+                    FilterChip(vm.mvSteps == n, { vm.updateMvSteps(n) }, label = {
+                        Text(when (n) { 15 -> "15 · più veloce"; 30 -> "30 · più fedele"; else -> "$n" })
+                    })
+                }
+            }
+            Hint("Il soggetto viene scontornato da solo. Funziona meglio con un soggetto intero e ben staccato dallo sfondo. " +
+                "Sopra e sotto il modello non li fa.")
+            Button({ vm.makeViews(f) }, Modifier.padding(top = 8.dp)) {
+                Text(if (vm.mvSource == f && vm.mvViews.isNotEmpty()) "Rifai le sei viste" else "Crea le sei viste")
+            }
+            if (vm.mvStep.isNotBlank()) Hint(vm.mvStep)
+        }
+        if (vm.mvSource == f && vm.mvViews.size == 6) {
+            var zoomAt by remember { mutableStateOf(-1) }
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp),
+                modifier = Modifier.padding(top = 10.dp)) {
+                vm.mvViews.forEachIndexed { i, v ->
+                    val bmp = remember(v.path, v.lastModified()) { decodeThumb(v) }
+                    Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                        if (bmp != null) Image(bmp.asImageBitmap(), MultiViewEngine.LABELS[i],
+                            Modifier.size(104.dp).clip(RoundedCornerShape(12.dp)).clickable { zoomAt = i },
+                            contentScale = ContentScale.Crop)
+                        Text(MultiViewEngine.LABELS[i], style = MaterialTheme.typography.labelSmall)
+                    }
+                }
+            }
+            if (zoomAt >= 0) ZoomViewer(vm.mvViews.toList(), zoomAt) { zoomAt = -1 }
+            Hint("Destra e sinistra sono quelle di chi guarda. Tocca una vista per ingrandirla.")
+            BigButton("Trasforma in 3D con le viste", modifier = Modifier.padding(top = 8.dp)) { vm.viewsTo3d() }
+            Hint("La tua immagine resta la foto principale (davanti); le viste di lato e di dietro entrano come foto in più " +
+                "e danno i colori e la sagoma dei lati e del retro, invece di copiarli dal davanti.")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.padding(top = 6.dp)) {
+                OutlinedButton({ vm.mvViews.forEach { vm.saveImageToGallery(it) } }) { Text("Salva le viste nella galleria") }
+            }
         }
     }
 }

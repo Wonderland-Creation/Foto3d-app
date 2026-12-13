@@ -1076,6 +1076,16 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Hint("Facoltativo: un secondo motore (Stable Diffusion 1.5 + LCM, 4–8 passi). Immagini molto più coerenti, " +
                     "ma circa un minuto per immagine invece di pochi secondi. In Wi-Fi.")
             }
+            if (vm.imageModelOnline) {
+                val mdl = vm.mvDl
+                if (mdl != null) LinearProgressIndicator({ mdl }, Modifier.fillMaxWidth().padding(top = 8.dp))
+                else OutlinedButton({ vm.downloadMultiView() }, Modifier.padding(top = 8.dp)) {
+                    Text(if (vm.mvReady) "Motore sei viste installato ✓ (riscarica)" else "Scarica il motore sei viste (~2 GB)")
+                }
+                Hint("Facoltativo: da un'immagine crea la stessa figura vista da davanti, dai lati e da dietro (MV-Adapter, " +
+                    "Apache-2.0). Lento: diversi minuti per le sei viste. Le viste servono anche al 3D come foto in più.")
+                if (vm.mvMsg.isNotBlank()) Hint(vm.mvMsg)
+            }
             if (vm.imageModelMsg.isNotBlank()) Hint(vm.imageModelMsg)
 
             Spacer(Modifier.height(16.dp))

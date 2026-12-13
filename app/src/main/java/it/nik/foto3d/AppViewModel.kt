@@ -25,6 +25,7 @@ import it.nik.foto3d.data.MacClient
 import it.nik.foto3d.data.Params
 import it.nik.foto3d.data.Stats
 import it.nik.foto3d.engine.ImageEngine
+import it.nik.foto3d.engine.MultiViewEngine
 import it.nik.foto3d.engine.Catalog
 import it.nik.foto3d.engine.DepthEngine
 import it.nik.foto3d.engine.Fidelity
@@ -401,6 +402,151 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    // ------------------------------------------------------------------ sei viste (MV-Adapter, offline)
+    val multiView = MultiViewEngine.get(app)
+    var mvReady by mutableStateOf(multiView.ready)
+    var mvDl by mutableStateOf<Float?>(null)
+    var mvMsg by mutableStateOf("")
+    var mvBusy by mutableStateOf<Float?>(null)
+    var mvStep by mutableStateOf("")
+    private var mvStart = 0L
+    @Volatile private var mvStop = false
+    /** Immagine di partenza delle ultime viste e le 6 viste (stesso ordine di MultiViewEngine.LABELS). */
+    var mvSource by mutableStateOf<File?>(null)
+    val mvViews = mutableStateListOf<File>()
+    var mvSteps by mutableStateOf(prefs.getInt("mvSteps", 20))
+        private set
+    fun updateMvSteps(n: Int) { mvSteps = n; prefs.edit().putInt("mvSteps", n).apply() }
+    private fun mvDir(src: File) = File(galleryDir, "viste_${src.nameWithoutExtension}")
+
+    /** Le viste già fatte per questa immagine (se ci sono), così riaprendola si ritrovano. */
+    fun loadViews(src: File) {
+        val d = mvDir(src)
+        val fs = (0 until 6).map { File(d, "vista_$it.png") }
+        if (fs.all { it.exists() }) { mvSource = src; mvViews.clear(); mvViews.addAll(fs) }
+        else if (mvSource != src) { mvSource = null; mvViews.clear() }
+    }
+
+    /** Motore sei viste: file a parte nella stessa pagina Releases delle immagini (circa 2 GB). */
+    fun downloadMultiView() {
+        if (mvDl != null) return
+        mvDl = 0f; mvMsg = "Collegamento a internet…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                val c = MacClient(BuildConfig.IMAGE_MODEL_URL)
+                multiView.dir.mkdirs()
+                val mf = File(multiView.dir, "mv.download.json")
+                c.download("/mv.json", mf)
+                val meta = JSONObject(mf.readText())
+                val sizes = meta.getJSONObject("files")
+                val files = sizes.keys().asSequence().toList()
+                for ((i, f) in files.withIndex()) {
+                    val dest = File(multiView.dir, f)
+                    if (dest.exists() && dest.length() == sizes.optLong(f)) continue  // già scaricato (download ripreso)
+                    withContext(Dispatchers.Main) { mvMsg = "Scarico $f (${sizes.optLong(f) / 1_000_000} MB)…" }
+                    c.download("/$f", dest) { p -> viewModelScope.launch(Dispatchers.Main) { mvDl = (i + p) / files.size } }
+                }
+                File(multiView.dir, "mv.json").delete()
+                mf.renameTo(File(multiView.dir, "mv.json"))
+                withContext(Dispatchers.Main) {
+                    mvReady = multiView.ready; mvDl = null
+                    mvMsg = if (mvReady) "Motore sei viste installato ✓ (MV-Adapter, Apache-2.0)" else "Download incompleto: riprova"
+                }
+            } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    mvDl = null
+                    mvMsg = "Motore sei viste non disponibile (${e.message}). Se il progetto è appena stato aggiornato, " +
+                        "aspetta che GitHub finisca di prepararlo (qualche ora la prima volta) e riprova."
+                }
+            }
+        }
+    }
+
+    fun stopViews() { mvStop = true; mvStep = "Mi fermo alla fine del passo in corso…" }
+
+    /**
+     * Le sei viste dell'immagine: scontorno (se non è già trasparente), poi MV-Adapter sul telefono.
+     * Le viste finiscono in immagini/viste_<nome>/vista_0..5.png (0 davanti, 1 davanti-destra, 2 destra, 3 dietro,
+     * 4 sinistra, 5 davanti-sinistra) più il foglio con tutte.
+     */
+    fun makeViews(src: File, seed: Long = System.currentTimeMillis()) {
+        if (mvBusy != null || !multiView.ready) return
+        mvBusy = 0f; mvStep = "Preparo…"; mvStart = System.currentTimeMillis(); mvStop = false
+        val steps = mvSteps
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val photo = android.graphics.BitmapFactory.decodeFile(src.path) ?: throw Exception("immagine non leggibile")
+                // soggetto con il fondo trasparente: se l'immagine lo è già si usa così, altrimenti scontorno
+                val cut = if (photo.hasAlpha() && hasTransparency(photo)) photo else {
+                    withContext(Dispatchers.Main) { mvStep = "Scontorno il soggetto…" }
+                    Segmenter.subjects(photo).all ?: throw Exception("scontorno non riuscito: prova con un soggetto su fondo semplice")
+                }
+                awaitMemory(multiView.needMb, "") { msg -> viewModelScope.launch(Dispatchers.Main) { mvStep = msg } }
+                val t0 = System.currentTimeMillis()
+                val (prepared, views) = multiView.generate(cut, steps, seed, { p, s ->
+                    viewModelScope.launch(Dispatchers.Main) { mvBusy = p; mvStep = s }
+                }, stop = { mvStop })
+                val d = mvDir(src).apply { deleteRecursively(); mkdirs() }
+                val files = views.mapIndexed { i, b ->
+                    File(d, "vista_$i.png").also { f -> f.outputStream().use { b.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+                }
+                File(d, "ingresso.png").outputStream().use { prepared.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                // foglio unico: le 6 viste in fila
+                val w = views[0].width
+                val sheet = Bitmap.createBitmap(w * views.size, w, Bitmap.Config.ARGB_8888)
+                android.graphics.Canvas(sheet).apply { views.forEachIndexed { i, b -> drawBitmap(b, (i * w).toFloat(), 0f, null) } }
+                File(d, "foglio.png").outputStream().use { sheet.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
+                File(d, "info.txt").writeText("$steps passi, seme $seed, ${fmtTime(secs)} sul telefono\n")
+                withContext(Dispatchers.Main) {
+                    mvSource = src; mvViews.clear(); mvViews.addAll(files)
+                    mvBusy = null; mvStep = "Sei viste fatte in ${fmtTime(secs)} · $steps passi"
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    mvBusy = null
+                    mvStep = when (e) {
+                        is InterruptedException -> "Fermato"
+                        is OutOfMemoryError -> "Memoria insufficiente: chiudi le altre app e riprova"
+                        else -> "Errore: ${e.message}"
+                    }
+                }
+            }
+        }
+    }
+
+    private fun hasTransparency(b: Bitmap): Boolean {
+        val w = b.width; val h = b.height
+        val row = IntArray(w)
+        for (y in 0 until h step maxOf(1, h / 64)) {
+            b.getPixels(row, 0, w, 0, y, w, 1)
+            if (row.any { (it ushr 24) < 250 }) return true
+        }
+        return false
+    }
+
+    /**
+     * Il 3D con le viste: la foto vera come principale (davanti, più dettaglio), poi le viste generate dei lati e
+     * del retro come foto in più. L'app le allinea da sola (prova gli 8 angoli attorno, e queste sono a 45° esatti).
+     */
+    fun viewsTo3d() {
+        val src = mvSource ?: return
+        if (mvViews.size < 6) return
+        val main = runCatching {
+            val b = android.graphics.BitmapFactory.decodeFile(src.path)
+            if (b != null && b.hasAlpha()) {
+                val flat = Segmenter.compose(b, "bianco")
+                File(ctx.cacheDir, "per3d_${src.nameWithoutExtension}.png").also { o ->
+                    o.outputStream().use { flat.compress(Bitmap.CompressFormat.PNG, 100, it) }
+                }
+            } else src
+        }.getOrDefault(src)
+        // ordine: davanti (foto vera), destra, dietro, sinistra, poi i tre quarti
+        val extra = listOf(2, 3, 4, 1, 5).map { mvViews[it] }
+        pickPhotos((listOf(main) + extra).map { Uri.fromFile(it) })
+        screen = Screen.Home
+    }
+
     /** Usa l'immagine come foto per il 3D. */
     fun imageTo3d(f: File) {
         // PNG trasparente: per il 3D serve un fondo pieno (il nero del JPEG confonderebbe lo scontorno)
@@ -521,6 +667,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         jobs.values.filter { it.isRunning && !it.isPhone }.forEach { reviveMac(it.id) }
         // «Ferma» dalla notifica: ferma il calcolo del telefono in corso
         ComputeService.onStop = { viewModelScope.launch(Dispatchers.Main) {
+            if (mvBusy != null) stopViews()
             jobs.values.firstOrNull { it.isRunning && it.isPhone && it.id !in stopping }?.let { stopJob(it.id) }
         } }
         // calcolo in secondo piano: finché il telefono lavora c'è un servizio in primo piano con la notifica
@@ -537,6 +684,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             progress[run.id]?.let { (it * 100).toInt() } ?: -1, runStart(run.id), stoppable = run.id !in stopping)
                     }
                     gb != null -> Notice(true, "Immagine: ${genStep.ifBlank { "in corso" }}", (gb * 100).toInt(), genStart)
+                    mvBusy != null -> Notice(true, "Sei viste: ${mvStep.ifBlank { "in corso" }}", ((mvBusy ?: 0f) * 100).toInt(), mvStart, stoppable = true)
                     // lavoro sul Mac: la notifica tiene vivo l'invio delle foto e il controllo anche a schermo spento
                     mac != null -> {
                         val pct = macOverall(mac.id)
