@@ -2665,6 +2665,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         val gMap = HeadGraft.pixelMap(grid, n, b, box[0], box[1], box[2], box[3]) ?: return false
         val core = HeadGraft.core(grid, n)
+        // superficie del gruppo per la rifinitura della posa (ICP con scala e spostamento)
+        val gs = Parts.surfacePoints(grid, n, 0f, b, 120_000)
         val out = ArrayList<Float>()
         val notes = ArrayList<String>()
         for ((h, hs) in heads.withIndex()) {
@@ -2672,8 +2674,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) { step(id, "Teste a parte: metto la testa ${h + 1} di ${heads.size} nella forma…") }
             val nh = 129
             val hg = sg.Query(sg.memory(hs.latent)).use { hq -> sg.grid(hq, nh) { _, _ -> Stop.check() } }
-            val pl = HeadGraft.place(grid, n, gMap, hg, nh, b, hs.crop, hs.subject[0], hs.subject[1], hs.subject[2], hs.subject[3], core)
-            if (pl == null) { notes.add("testa ${h + 1}: posa non trovata"); continue }
+            val pl0 = HeadGraft.place(grid, n, gMap, hg, nh, b, hs.crop, hs.subject[0], hs.subject[1], hs.subject[2], hs.subject[3], core)
+            if (pl0 == null) { notes.add("testa ${h + 1}: posa non trovata"); continue }
+            val pl = runCatching { HeadGraft.refine(pl0, Parts.surfacePoints(hg, nh, 0f, b, 30_000), gs, 2f * b / (n - 1)) }.getOrDefault(pl0)
+            notes.add("testa ${h + 1}: posa dalla foto scala ${"%.3f".format(pl0.k)} → rifinita ${"%.3f".format(pl.k)}")
             notes.add("testa ${h + 1}: scala ${"%.3f".format(pl.k)}, posizione ${"%.3f".format(pl.tx)} ${"%.3f".format(pl.ty)} ${"%.3f".format(pl.tz)}")
             out.add(h.toFloat()); out.addAll(pl.toFloats().toList())
         }

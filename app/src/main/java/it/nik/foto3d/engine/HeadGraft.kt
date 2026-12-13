@@ -184,6 +184,8 @@ object HeadGraft {
                 PixelMap.of(a, 9), a[8])
         }
 
+        fun copyWith(k: Float, tx: Float, ty: Float, tz: Float) = Placement(k, tx, ty, tz, crop, map, core)
+
         /** peso della testa nel punto (Y, Z) della forma di gruppo: 1 dentro il ritaglio, sfuma ai lati e in basso */
         fun weight(y: Float, z: Float): Float {
             val u = map.u(y); val v = map.v(z)
@@ -222,6 +224,78 @@ object HeadGraft {
         }
         val tx = median(dz) ?: return null
         return Placement(k, tx, ty, tz, crop, gMap, core)
+    }
+
+    /**
+     * Rifinitura della posa: ICP con sola scala e spostamento (stessa vista, la testa non ruota), dalla superficie della
+     * testa a quella del gruppo dentro il ritaglio; si tengono le coppie più vicine (80%). [hs]: punti della superficie
+     * della testa (coordinate della testa), [gs]: punti della superficie del gruppo.
+     */
+    fun refine(pl: Placement, hs: FloatArray, gs: FloatArray, cell: Float, iters: Int = 25, keep: Float = 0.8f): Placement {
+        val m = pl.map
+        val y0 = m.y(pl.crop[0].toFloat()); val y1 = m.y(pl.crop[2].toFloat())
+        val zTop = m.z(pl.crop[1].toFloat()); val zBot = m.z(pl.crop[3].toFloat())
+        val zLow = zBot + 0.15f * (zTop - zBot)
+        fun inCrop(y: Float, z: Float, low: Float) = y > y0 && y < y1 && z > low && z < zTop
+        // gruppo: punti dentro il ritaglio, in una griglia a secchi per la ricerca del più vicino
+        val gp = ArrayList<Int>()
+        for (q in 0 until gs.size / 3) if (inCrop(gs[q * 3 + 1], gs[q * 3 + 2], zBot)) gp.add(q)
+        if (gp.size < 200) return pl
+        val h = 3f * cell
+        val buckets = HashMap<Long, MutableList<Int>>()
+        fun key(x: Float, y: Float, z: Float): Long {
+            val a = kotlin.math.floor(x / h).toLong(); val bb = kotlin.math.floor(y / h).toLong(); val c = kotlin.math.floor(z / h).toLong()
+            return ((a + 100000) * 200003L + (bb + 100000)) * 200003L + (c + 100000)
+        }
+        for (q in gp) buckets.getOrPut(key(gs[q * 3], gs[q * 3 + 1], gs[q * 3 + 2])) { ArrayList() }.add(q)
+        fun nearest(x: Float, y: Float, z: Float): Int {
+            val a = kotlin.math.floor(x / h).toLong(); val bb = kotlin.math.floor(y / h).toLong(); val c = kotlin.math.floor(z / h).toLong()
+            var best = -1; var bd = Float.MAX_VALUE
+            for (da in -1..1) for (db in -1..1) for (dc in -1..1) {
+                val l = buckets[((a + da + 100000) * 200003L + (bb + db + 100000)) * 200003L + (c + dc + 100000)] ?: continue
+                for (q in l) {
+                    val dx = gs[q * 3] - x; val dy = gs[q * 3 + 1] - y; val dz = gs[q * 3 + 2] - z
+                    val d = dx * dx + dy * dy + dz * dz
+                    if (d < bd) { bd = d; best = q }
+                }
+            }
+            return best
+        }
+        var k = pl.k; var tx = pl.tx; var ty = pl.ty; var tz = pl.tz
+        val n = hs.size / 3
+        val dist = FloatArray(n); val match = IntArray(n)
+        repeat(iters) {
+            var cnt = 0
+            for (q in 0 until n) {
+                val x = k * hs[q * 3] + tx; val y = k * hs[q * 3 + 1] + ty; val z = k * hs[q * 3 + 2] + tz
+                match[q] = -1; dist[q] = Float.MAX_VALUE
+                if (!inCrop(y, z, zLow)) continue
+                val j = nearest(x, y, z); if (j < 0) continue
+                val dx = gs[j * 3] - x; val dy = gs[j * 3 + 1] - y; val dz = gs[j * 3 + 2] - z
+                match[q] = j; dist[q] = dx * dx + dy * dy + dz * dz; cnt++
+            }
+            if (cnt < 100) return pl.copyWith(k, tx, ty, tz)
+            val sorted = dist.filter { it < Float.MAX_VALUE }.sorted()
+            val lim = sorted[((sorted.size - 1) * keep).toInt()]
+            var ax = 0.0; var ay = 0.0; var az = 0.0; var bx = 0.0; var by = 0.0; var bz = 0.0; var c = 0
+            for (q in 0 until n) if (match[q] >= 0 && dist[q] <= lim) {
+                ax += hs[q * 3]; ay += hs[q * 3 + 1]; az += hs[q * 3 + 2]
+                val j = match[q]; bx += gs[j * 3]; by += gs[j * 3 + 1]; bz += gs[j * 3 + 2]; c++
+            }
+            ax /= c; ay /= c; az /= c; bx /= c; by /= c; bz /= c
+            var num = 0.0; var den = 0.0
+            for (q in 0 until n) if (match[q] >= 0 && dist[q] <= lim) {
+                val a0 = hs[q * 3] - ax; val a1 = hs[q * 3 + 1] - ay; val a2 = hs[q * 3 + 2] - az
+                val j = match[q]
+                num += a0 * (gs[j * 3] - bx) + a1 * (gs[j * 3 + 1] - by) + a2 * (gs[j * 3 + 2] - bz)
+                den += a0 * a0 + a1 * a1 + a2 * a2
+            }
+            if (den <= 0) return pl.copyWith(k, tx, ty, tz)
+            // la scala non si sposta più di ±25% dalla foto: oltre, l'ICP ha agganciato altro
+            k = (num / den).toFloat().coerceIn(pl.k * 0.75f, pl.k * 1.25f)
+            tx = (bx - k * ax).toFloat(); ty = (by - k * ay).toFloat(); tz = (bz - k * az).toFloat()
+        }
+        return pl.copyWith(k, tx, ty, tz)
     }
 
     /**

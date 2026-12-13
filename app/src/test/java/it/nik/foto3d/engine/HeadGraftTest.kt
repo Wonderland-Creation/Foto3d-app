@@ -68,6 +68,19 @@ class HeadGraftTest {
         assertEquals(0f, pl.weight(-0.4f, -0.5f), 1e-6f)
     }
 
+    @Test fun refineFixesAWrongScale() {
+        val pl = placement()
+        // posa sbagliata del 10% in scala e di 0.03 in altezza: l'ICP la riporta indietro
+        val bad = pl.copyWith(pl.k * 1.1f, pl.tx, pl.ty, pl.tz + 0.03f)
+        val hs = Parts.surfacePoints(head, nh, 0f, b, 20_000)
+        val gs = Parts.surfacePoints(group, n, 0f, b, 60_000)
+        val r = HeadGraft.refine(bad, hs, gs, 2f * b / (n - 1))
+        val cell = 2f * b / (n - 1)
+        assertEquals(k, r.k, 0.02f)
+        assertEquals(t[2], r.tz, 1.5f * cell)
+        assertEquals(t[1], r.ty, 1.5f * cell)
+    }
+
     @Test fun headBoxFromOval() {
         // viso largo 100 px: ovale fra x 450..550, y 300..420
         val pts = FloatArray(478 * 3)
