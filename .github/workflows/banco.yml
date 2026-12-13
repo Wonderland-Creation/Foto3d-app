@@ -12,6 +12,9 @@ on:
       oggetti:
         description: "Oggetti (vuoto = tutti)"
         default: ""
+      volti_da_giro:
+        description: "Banco dei volti: numero di un giro già fatto sulla scena «gruppo» (riusa la sua forma, niente TripoSG)"
+        default: ""
 permissions:
   contents: write
 concurrency:
@@ -99,14 +102,35 @@ jobs:
           fi
           if want "q4"; then gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer.onnx -p transformer.onnx.data; fi
           ls -la ; df -h .
+      - name: Forma del giro precedente (banco dei volti)
+        if: ${{ matrix.oggetto == 'gruppo' && github.event.inputs.volti_da_giro != '' }}
+        uses: actions/download-artifact@v4
+        with: { name: banco-gruppo, path: prima, run-id: "${{ github.event.inputs.volti_da_giro }}", github-token: "${{ github.token }}" }
       - name: Misura
+        if: ${{ !(matrix.oggetto == 'gruppo' && github.event.inputs.volti_da_giro != '') }}
         env: { FOTO3D_BENCH_CONF: "${{ github.event.inputs.configurazioni }}" }
         run: |
           { python tools/bench/bench_triposg.py sg rese risultati "${{ matrix.oggetto }}" ; } 2>&1 | tee log.txt || { echo "::error title=Banco ${{ matrix.oggetto }}::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
           cp rese/"${{ matrix.oggetto }}"/foto.png risultati/"${{ matrix.oggetto }}__foto.png"
+      - name: Banco dei volti (rilievo dai 478 punti di MediaPipe)
+        if: ${{ matrix.oggetto == 'gruppo' }}
+        env: { GH_TOKEN: "${{ github.token }}", FOTO3D_FACE_TASK: "face_landmarker.task" }
+        run: |
+          pip install mediapipe
+          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task
+          LAT=$(ls prima/risultati/gruppo__*__latente.npy risultati/gruppo__*__latente.npy 2>/dev/null | head -n 1)
+          echo "latente: $LAT"
+          { python tools/bench/bench_volti.py sg rese/gruppo "$LAT" volti ; } 2>&1 | tee volti_log.txt
+          rm -f volti/campo.npy
+          cp volti_log.txt volti/
+          cat volti/volti.json >> "$GITHUB_STEP_SUMMARY" || true
+          # i numeri e le immagini in una release (si scaricano anche senza login)
+          gh release view banco-volti --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
+            gh release create banco-volti --repo "$GITHUB_REPOSITORY" --title "Banco dei volti" --notes "Misure del rilievo dei volti sulla scena di gruppo." --prerelease
+          gh release upload banco-volti volti/volti.json volti/confronto_visi.png volti/volti_log.txt --repo "$GITHUB_REPOSITORY" --clobber
       - uses: actions/upload-artifact@v4
         if: always()
-        with: { name: "banco-${{ matrix.oggetto }}", path: "risultati\nlog.txt", if-no-files-found: ignore }
+        with: { name: "banco-${{ matrix.oggetto }}", path: "risultati\nlog.txt\nvolti", if-no-files-found: ignore }
   riepilogo:
     needs: misura
     if: ${{ !cancelled() }}
