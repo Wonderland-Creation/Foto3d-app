@@ -91,7 +91,7 @@ jobs:
         run: |
           sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
           pip install mediapipe
-          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task
+          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task --clobber
           python tools/bench/ritaglio_viso.py rese "${{ matrix.oggetto }}"
       - name: TripoSG dalla release
         env: { GH_TOKEN: "${{ github.token }}" }
@@ -132,7 +132,10 @@ jobs:
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           find prima -name '*__latente.npy' -o -name '*.ply' | tee lista.txt
-          for f in $(grep latente lista.txt); do gh release upload banco-volti "$f" --repo "$GITHUB_REPOSITORY" --clobber; done
+          for f in $(grep latente lista.txt); do
+            d="$f"; if [ "${{ github.event.inputs.ritaglio }}" = viso ]; then d="${f%/*}/$(basename "$f" | sed 's/__/_viso__/')"; cp "$f" "$d"; fi
+            gh release upload banco-volti "$d" --repo "$GITHUB_REPOSITORY" --clobber
+          done
       - name: Misura
         if: ${{ !((matrix.oggetto == 'gruppo' || startsWith(matrix.oggetto, 'testa-')) && github.event.inputs.volti_da_giro != '') }}
         env: { FOTO3D_BENCH_CONF: "${{ github.event.inputs.configurazioni }}" }
@@ -147,7 +150,7 @@ jobs:
           pip install mediapipe
           # campo già calcolato da un giro precedente del banco dei volti: si riusa (12 minuti risparmiati)
           mkdir -p volti; f=$( (find prima -name campo.npy 2>/dev/null || true) | head -n 1); [ -n "$f" ] && cp "$f" volti/ || true
-          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task
+          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task --clobber
           LAT=$( (find prima risultati -name 'gruppo__*__latente.npy' 2>/dev/null || true) | head -n 1)
           echo "latente: $LAT"
           { python tools/bench/bench_volti.py sg rese/gruppo "$LAT" volti ; } 2>&1 | tee volti_log.txt
@@ -169,7 +172,7 @@ jobs:
         run: |
           sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
           pip install mediapipe
-          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task
+          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task --clobber
           O="${{ matrix.oggetto }}"
           for ply in risultati/"$O"__*.ply; do
             c=$(basename "$ply" .ply); c=${c#"$O"__}
