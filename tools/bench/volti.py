@@ -224,7 +224,38 @@ def front_from_grid(F, b, inside_neg=True):
     return D  # indice [i (x), j (y)]
 
 
-def relief_grid(F, b, lms, alpha, inside_neg=True, inner=0.55, back=0.35):
+def align_face(X, Y, Zr, Ds, b, st, width):
+    """
+    Allineamento del singolo viso: spostamento (dx, dy) e scala s attorno al centro del viso che fanno combaciare il
+    rilievo dei punti col davanti della forma (scarto mediano assoluto sui punti interni, profondità agganciata).
+    """
+    from scipy import ndimage
+    cx, cy = X[OVAL].mean(), Y[OVAL].mean()
+    oval = np.stack([X[OVAL], Y[OVAL]], 1)
+    inner_pts = np.nonzero(poly_dist(X[:468], Y[:468], oval) > 0.12 * width)[0]
+
+    def cost(dx, dy, sc):
+        x = cx + sc * (X[inner_pts] - cx) + dx; y = cy + sc * (Y[inner_pts] - cy) + dy; z = sc * Zr[inner_pts]
+        d0 = ndimage.map_coordinates(Ds, [(x + b) / st, (y + b) / st], order=1, mode="nearest")
+        r = d0 - z
+        return float(np.median(np.abs(r - np.median(r))))
+
+    best = (cost(0, 0, 1), 0.0, 0.0, 1.0)
+    for step in (0.04, 0.015, 0.005):
+        c0 = best
+        for sc in (c0[3] * (1 - step), c0[3], c0[3] * (1 + step)):
+            for dx in np.arange(-3, 4) * step * width + c0[1]:
+                for dy in np.arange(-3, 4) * step * width + c0[2]:
+                    if abs(dx) > 0.15 * width or abs(dy) > 0.15 * width or not 0.85 < sc < 1.15:
+                        continue
+                    c = cost(dx, dy, sc)
+                    if c < best[0]:
+                        best = (c, float(dx), float(dy), float(sc))
+    _, dx, dy, sc = best
+    return cx + sc * (X - cx) + dx, cy + sc * (Y - cy) + dy, sc * Zr, best
+
+
+def relief_grid(F, b, lms, alpha, inside_neg=True, inner=0.55, back=0.35, align=False, hp=None, strength=1.0):
     """
     Come relief(), ma sul campo campionato F (n³, indice [x, y, z] sul cubo [−b, b]³): il campo si sposta lungo z,
     F'(x, y, z) = F(x, y, z − d(x, y, z)), poi la superficie si estrae come sempre. È quello che fa l'app.
@@ -254,6 +285,11 @@ def relief_grid(F, b, lms, alpha, inside_neg=True, inner=0.55, back=0.35):
     notes = []
     for li, L in enumerate(lms):
         X = a * L[:, 0] + bu; Y = -a * L[:, 1] + bv; Zr = -a * L[:, 2]
+        width = float(np.ptp(X[OVAL]))
+        if align:
+            X, Y, Zr, best = align_face(X, Y, Zr, Ds, b, st, width)
+            notes.append(f"viso {li}: allineato dx {100 * best[1] / width:+.1f}% dy {100 * best[2] / width:+.1f}% "
+                         f"scala {best[3]:.3f}, scarto {100 * best[0] / width:.2f}%")
         oval = np.stack([X[OVAL], Y[OVAL]], 1)
         width = float(np.ptp(oval[:, 0]))
         # griglia fine locale per il rilievo (le celle del campo sono larghe: ~width/50)
@@ -272,9 +308,14 @@ def relief_grid(F, b, lms, alpha, inside_neg=True, inner=0.55, back=0.35):
         core = ok & (dist > 0.25 * width)
         off = float(np.median(D0[core] - Zf[core]))
         Zf = Zf + off
+        if hp:
+            # solo il dettaglio fine dei punti: la forma d'insieme resta quella del motore
+            sig = hp * width / fs
+            Zfill = np.where(ok, Zf, D0)
+            Zf = ndimage.gaussian_filter(D0, sig) + (Zfill - ndimage.gaussian_filter(Zfill, sig))
         t = np.clip(dist / (inner * 0.5 * width), 0, 1)
         w = np.where(ok, t * t * (3 - 2 * t), 0.0)
-        dl = np.where(ok, Zf - D0, 0.0)
+        dl = np.where(ok, (Zf - D0) * strength, 0.0)
         # sulla griglia del campo: media pesata del rilievo fine nelle celle (lettura con area)
         ci = np.clip(np.round((FX - (-b)) / st).astype(int), 0, n - 1); cj = np.clip(np.round((FY - (-b)) / st).astype(int), 0, n - 1)
         np.add.at(delta, (ci[ok], cj[ok]), (dl * w)[ok]); np.add.at(wsum, (ci[ok], cj[ok]), np.ones(ok.sum()))

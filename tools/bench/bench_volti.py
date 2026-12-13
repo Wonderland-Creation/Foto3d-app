@@ -79,7 +79,7 @@ def shade(v, f, P, box, size=360):
     a, b, c = v[f[:, 0]], v[f[:, 1]], v[f[:, 2]]
     n = np.cross(b - a, c - a); n /= np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-12)
     L = np.array([-0.4, 0.5, 0.75]); L /= np.linalg.norm(L)
-    lit = np.clip(n @ L, 0, 1) * 0.8 + 0.15
+    lit = np.abs(n @ L) * 0.8 + 0.15  # il verso delle facce cambia fra mesh: luce su entrambe le facce
     keep = np.nonzero((X[f].max(1) >= 0) & (X[f].min(1) < size) & (Y[f].max(1) >= 0) & (Y[f].min(1) < size))[0]
     for t in keep:
         xs, ys, ds = X[f[t]], Y[f[t]], dep[f[t]]
