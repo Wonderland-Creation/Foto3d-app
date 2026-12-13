@@ -3939,7 +3939,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private var fixInMesh: Mesh? = null
     private var fixOutMesh: Mesh? = null
     private var fixHeat: FloatArray? = null
-    val fixHasOut get() = fixOutMesh != null
+    val fixHasOut get() = fixMeshVersion >= 0 && fixOutMesh != null
 
     /** La mesh da mostrare nel visore di Clean Studio. */
     fun fixShown(): Mesh? {
@@ -4111,12 +4111,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val (px, wh) = sub
                 val w = wh[0]; val h = wh[1]
                 val out = fixOutMesh
-                var pose = cmpPose
-                if (fit || pose == null) {
+                val known = cmpPose
+                val pose: PhotoMatch.Pose = if (!fit && known != null) known else {
                     withContext(Dispatchers.Main) { cmpStep = "Cerco la posa in cui il modello combacia con la foto…"; cmpBusy = 0.1f }
                     val mask = PhotoMatch.Mask(w, h, BooleanArray(w * h) { (px[it] ushr 24) > 127 })
-                    pose = PhotoMatch.fit(inMesh, mask) { p -> viewModelScope.launch(Dispatchers.Main) { cmpBusy = 0.1f + 0.75f * p } }.pose
-                    cmpPose = pose
+                    PhotoMatch.fit(inMesh, mask) { p -> viewModelScope.launch(Dispatchers.Main) { cmpBusy = 0.1f + 0.75f * p } }.pose
+                        .also { cmpPose = it }
                 }
                 withContext(Dispatchers.Main) { cmpStep = "Disegno il confronto…"; cmpBusy = 0.9f }
                 val cIn = PhotoMatch.compare(inMesh, pose, px, w, h)
