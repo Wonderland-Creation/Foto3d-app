@@ -124,6 +124,8 @@ jobs:
       - uses: actions/upload-artifact@v4
         with: { name: banco-riepilogo, path: finale }
       - name: Salva i numeri per il prossimo confronto
+        # un giro parziale o sulla scena di gruppo non deve sostituire i numeri di riferimento delle statue
+        if: ${{ github.event.inputs.oggetti == '' }}
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
           gh release view banco --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || \
