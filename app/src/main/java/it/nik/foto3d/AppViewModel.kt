@@ -29,6 +29,7 @@ import it.nik.foto3d.engine.MultiViewEngine
 import it.nik.foto3d.engine.Catalog
 import it.nik.foto3d.engine.DepthEngine
 import it.nik.foto3d.engine.Fidelity
+import it.nik.foto3d.engine.HeadGraft
 import it.nik.foto3d.engine.SeedScreen
 import it.nik.foto3d.engine.HairSegmenter
 import it.nik.foto3d.engine.HairSplit
@@ -2352,7 +2353,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.Main) { step(id, "Ripresa: forma e volume già pronti, rifinisco…") }
                     val n = JSONObject(File(dir, "grid.json").readText()).getInt("n")
                     sg.Query(sg.memory(TripoEngine.loadFloats(File(dir, "latent.bin")))).use { q ->
-                        finishSg(id, q, TripoEngine.loadFloats(File(dir, "grid.bin")), n, jobs[id]?.stats?.genSeconds)
+                        withGraft(dir) { parts -> finishSg(id, q, TripoEngine.loadFloats(File(dir, "grid.bin")), n, jobs[id]?.stats?.genSeconds, parts) }
                     }
                     return@work
                 }
@@ -2503,13 +2504,33 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     ckBin.delete(); ckJson.delete()
                 }
                 val n = sgRes
+                // foto di gruppo: ogni persona piccola si genera da sola dal suo ritaglio (se non riesce, si va avanti)
+                val heads = runCatching { sgHeads(id, dir) }.getOrElse { e ->
+                    if (e is Stop.Stopped) throw e
+                    runCatching { File(dir, "teste.txt").writeText("teste a parte non riuscite: ${e.javaClass.simpleName}: ${e.message}") }
+                    emptyList()
+                }
                 withContext(Dispatchers.Main) { step(id, "Superficie…") }
                 // la «memoria» del decoder si calcola una volta e serve sia alla griglia sia alla rifinitura
                 sg.Query(sg.memory(lat)).use { q ->
-                    val grid = sgGrid(id, q, n)
+                    var grid = sgGrid(id, q, n)
+                    if (heads.isNotEmpty()) {
+                        val placed = runCatching { sgPlaceHeads(id, dir, q, grid, n, heads) }.getOrElse { e ->
+                            if (e is Stop.Stopped) throw e
+                            runCatching { File(dir, "teste.txt").appendText("\ninnesto non riuscito: ${e.javaClass.simpleName}: ${e.message}") }
+                            false
+                        }
+                        if (placed) withGraft(dir) { parts ->
+                            if (parts.isNotEmpty()) {
+                                withContext(Dispatchers.Main) { step(id, "Superficie con le teste a parte…") }
+                                val f = HeadGraft.Field(sg.bounds, HeadGraft.gridLookup(grid, n, sg.bounds), parts.map { it.first to it.second })
+                                grid = sg.grid({ p, _ -> f.values(p) }, n) { st, fr -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != st) update(it.copy(step = st), false) }; progress[id] = fr } }
+                            }
+                        }
+                    }
                     TripoEngine.saveFloats(File(dir, "grid.bin"), grid)
                     File(dir, "grid.json").writeText(JSONObject().put("n", n).put("engine", "triposg").toString())
-                    finishSg(id, q, grid, n, ((System.currentTimeMillis() - t0) / 1000).toInt())
+                    withGraft(dir) { parts -> finishSg(id, q, grid, n, ((System.currentTimeMillis() - t0) / 1000).toInt(), parts) }
                 }
                 if (autoParts) withContext(Dispatchers.Main) { refineParts(id, head = true, hands = true, auto = true) }
             } catch (e: Throwable) {
@@ -2523,9 +2544,177 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun sgGrid(id: String, q: TripoSgEngine.Query, n: Int): FloatArray =
         sg.grid(q, n) { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } }
 
-    private suspend fun finishSg(id: String, q: TripoSgEngine.Query, grid: FloatArray, n: Int, genSeconds: Int?) {
-        finishModel(id, grid, n, 0f, sg.bounds, base = null, dens = { pts -> q.values(pts) }, genSeconds = genSeconds, sgMode = true)
+    private suspend fun finishSg(id: String, q: TripoSgEngine.Query, grid: FloatArray, n: Int, genSeconds: Int?,
+                                 heads: List<Pair<HeadGraft.Placement, (FloatArray) -> FloatArray>> = emptyList()) {
+        val dens: (FloatArray) -> FloatArray = if (heads.isEmpty()) { pts -> q.values(pts) }
+            else HeadGraft.Field(sg.bounds, { pts -> q.values(pts) }, heads)::values
+        finishModel(id, grid, n, 0f, sg.bounds, base = null, dens = dens, genSeconds = genSeconds, sgMode = true)
     }
+
+    // ------------------------------------------------------------------ teste a parte (foto di gruppo)
+    /** Una testa generata da sola: ritaglio (x0, y0, x1, y1) e riquadro del soggetto (u0, u1, v0, v1), in pixel della foto. */
+    private class HeadShape(val crop: IntArray, val subject: FloatArray, val latent: FloatArray)
+
+    var sgHeadsOn by mutableStateOf(prefs.getBoolean("sgHeads", true))
+    fun updateSgHeads(v: Boolean) { sgHeadsOn = v; prefs.edit().putBoolean("sgHeads", v).apply() }
+
+    /**
+     * Foto di gruppo (vedi HeadGraft): trova i visi piccoli, ritaglia la testa di ognuno dalla foto a piena risoluzione
+     * e la fa generare a TripoSG da sola, con le stesse impostazioni della forma. Ogni testa finita va su disco
+     * (teste.json + testa_k.bin): se Android chiude l'app si riprende dalla testa dopo.
+     */
+    private suspend fun sgHeads(id: String, dir: File): List<HeadShape> {
+        val tj = File(dir, "teste.json")
+        val done = runCatching { JSONObject(tj.readText()) }.getOrNull()
+        fun load(js: JSONObject): List<HeadShape> {
+            val a = js.optJSONArray("teste") ?: return emptyList()
+            return (0 until a.length()).mapNotNull { i ->
+                val o = a.getJSONObject(i)
+                val f = File(dir, o.getString("file")).takeIf { it.exists() } ?: return@mapNotNull null
+                val c = o.getJSONArray("ritaglio"); val sb = o.getJSONArray("soggetto")
+                HeadShape(IntArray(4) { c.getInt(it) }, FloatArray(4) { sb.getDouble(it).toFloat() }, TripoEngine.loadFloats(f))
+            }
+        }
+        if (done != null && done.optBoolean("finito")) return load(done)
+        if (!sgHeadsOn || !depthEng.hasLandmarks) return emptyList()
+        val input = File(dir, "input_0.jpg"); if (!input.exists()) return emptyList()
+        withContext(Dispatchers.Main) { step(id, "Teste a parte: cerco i visi nella foto…") }
+        val photo = Segmenter.decode(input, 1536)
+        val prep = synchronized(Preprocess) {
+            val was = Preprocess.enabled
+            Preprocess.enabled = false
+            try { Segmenter.prepare(photo, 256, 1f / 1.2f, bg = 255) } finally { Preprocess.enabled = was }
+        }
+        val notes = ArrayList<String>()
+        if (!prep.segmented) { tj.writeText(JSONObject().put("finito", true).put("note", "scontorno non riuscito").toString()); return emptyList() }
+        val lm = Landmarks(ctx, depthEng.faceTask, depthEng.handTask)
+        val det: (Bitmap) -> List<FloatArray> = { lm.faces(it, 6) }
+        val faces = HeadGraft.find(det, photo)
+        val side = maxOf(prep.cw, prep.ch).toFloat()
+        // un ritratto (viso già grande nella foto) TripoSG lo vede bene: solo i visi piccoli, al massimo MAX_HEADS
+        val small = faces.filter { it.size < HeadGraft.MAX_FACE * side && it.size > HeadGraft.MIN_FACE * side }
+            .sortedByDescending { it.size }.take(HeadGraft.MAX_HEADS)
+        notes.add("visi trovati: ${faces.size}, piccoli da generare a parte: ${small.size}")
+        val boxes = small.mapNotNull { f -> HeadGraft.points(det, photo, f)?.let { HeadGraft.headBox(it, photo.width, photo.height) } }
+        if (boxes.isEmpty()) { tj.writeText(JSONObject().put("finito", true).put("note", notes.joinToString("; ")).toString()); return emptyList() }
+        // impostazioni della forma di gruppo (le stesse per ogni testa)
+        val meta = runCatching { JSONObject(File(dir, "latent.json").readText()) }.getOrNull()
+        val steps = meta?.optInt("steps", sgSteps) ?: sgSteps
+        val prec = meta?.optString("prec", sgPrec) ?: sgPrec
+        val tokens = meta?.optInt("tokens", sgTokens) ?: sgTokens
+        val cfg = meta?.optDouble("cfg", sgCfgFrac.toDouble())?.toFloat() ?: sgCfgFrac
+        val seed = meta?.optLong("seed", 1234L) ?: 1234L
+        val arr = (done?.optJSONArray("teste")) ?: JSONArray()
+        val grp = JSONArray(listOf(prep.x0, prep.x0 + prep.cw, prep.y0, prep.y0 + prep.ch))
+        val fg = prep.fg
+        for ((h, box) in boxes.withIndex()) {
+            Stop.check()
+            val file = "testa_$h.bin"
+            if (File(dir, file).exists() && (0 until arr.length()).any { arr.getJSONObject(it).optString("file") == file }) continue
+            val x0 = box[0].coerceIn(0, fg.width - 1); val y0 = box[1].coerceIn(0, fg.height - 1)
+            val x1 = box[2].coerceIn(x0 + 1, fg.width); val y1 = box[3].coerceIn(y0 + 1, fg.height)
+            val crop = Bitmap.createBitmap(fg, x0, y0, x1 - x0, y1 - y0)
+            val hp = synchronized(Preprocess) {
+                val was = Preprocess.enabled
+                Preprocess.enabled = false
+                try { Segmenter.fromForeground(crop, 256, 1f / 1.2f, 255) } finally { Preprocess.enabled = was }
+            }
+            if (!hp.segmented) { notes.add("testa ${h + 1}: ritaglio vuoto"); continue }
+            runCatching { File(dir, "diagnosi").mkdirs(); File(dir, "diagnosi/testa_${h + 1}.png").outputStream().use { hp.preview.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+            withContext(Dispatchers.Main) { step(id, "Teste a parte: testa ${h + 1} di ${boxes.size} · lettura dell'immagine…") }
+            val cond = sg.encode(sg.pixels(hp.input, 256))
+            images.reset(); System.gc()
+            val (tier, needMb) = sgPickTier(prec)
+            awaitMemory(needMb, "", show = { msg -> viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = msg), false) } } })
+            runCatching { sgLoadingMark.writeText(tier.name + "\n" + id) }
+            val tPass = System.currentTimeMillis()
+            val lat = try {
+                sg.sample(cond, tokens, steps, seed + h + 1, tier, cfg) { i, tot ->
+                    Stop.check()
+                    pauseWhileLowMemory { msg -> viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = "Teste a parte: testa ${h + 1} · $msg"), false) } } }
+                    val per = (System.currentTimeMillis() - tPass) / 1000 / i.coerceAtLeast(1)
+                    viewModelScope.launch(Dispatchers.Main) {
+                        jobs[id]?.let { update(it.copy(step = "Teste a parte: testa ${h + 1} di ${boxes.size} · passo $i di $tot · mancano ~${fmtTime(((tot - i) * per).toInt())}"), true) }
+                        progress[id] = i.toFloat() / tot
+                    }
+                }
+            } finally { sgLoadingMark.delete() }
+            TripoEngine.saveFloats(File(dir, file), lat)
+            arr.put(JSONObject().put("file", file).put("ritaglio", JSONArray(listOf(x0, y0, x1, y1)))
+                .put("soggetto", JSONArray(listOf(x0 + hp.x0, x0 + hp.x0 + hp.cw, y0 + hp.y0, y0 + hp.y0 + hp.ch))))
+            tj.writeText(JSONObject().put("teste", arr).put("gruppo", grp).put("note", notes.joinToString("; ")).toString())
+        }
+        tj.writeText(JSONObject().put("teste", arr).put("gruppo", grp).put("finito", true).put("note", notes.joinToString("; ")).toString())
+        return load(JSONObject(tj.readText()))
+    }
+
+    /** Posa di ogni testa nella forma di gruppo (dalla foto e dal davanti delle forme), su disco in innesto.bin. */
+    private suspend fun sgPlaceHeads(id: String, dir: File, q: TripoSgEngine.Query, grid: FloatArray, n: Int, heads: List<HeadShape>): Boolean {
+        val b = sg.bounds
+        val ga = runCatching { JSONObject(File(dir, "teste.json").readText()).getJSONArray("gruppo") }.getOrNull()
+        val box = ga?.let { a -> FloatArray(4) { a.getDouble(it).toFloat() } }
+            ?: run {
+                val photo = Segmenter.decode(File(dir, "input_0.jpg"), 1536)
+                val prep = synchronized(Preprocess) {
+                    val was = Preprocess.enabled
+                    Preprocess.enabled = false
+                    try { Segmenter.prepare(photo, 256, 1f / 1.2f, bg = 255) } finally { Preprocess.enabled = was }
+                }
+                if (!prep.segmented) return false
+                floatArrayOf(prep.x0.toFloat(), (prep.x0 + prep.cw).toFloat(), prep.y0.toFloat(), (prep.y0 + prep.ch).toFloat())
+            }
+        val gMap = HeadGraft.pixelMap(grid, n, b, box[0], box[1], box[2], box[3]) ?: return false
+        val core = HeadGraft.core(grid, n)
+        val out = ArrayList<Float>()
+        val notes = ArrayList<String>()
+        for ((h, hs) in heads.withIndex()) {
+            Stop.check()
+            withContext(Dispatchers.Main) { step(id, "Teste a parte: metto la testa ${h + 1} di ${heads.size} nella forma…") }
+            val nh = 129
+            val hg = sg.Query(sg.memory(hs.latent)).use { hq -> sg.grid(hq, nh) { _, _ -> Stop.check() } }
+            val pl = HeadGraft.place(grid, n, gMap, hg, nh, b, hs.crop, hs.subject[0], hs.subject[1], hs.subject[2], hs.subject[3], core)
+            if (pl == null) { notes.add("testa ${h + 1}: posa non trovata"); continue }
+            notes.add("testa ${h + 1}: scala ${"%.3f".format(pl.k)}, posizione ${"%.3f".format(pl.tx)} ${"%.3f".format(pl.ty)} ${"%.3f".format(pl.tz)}")
+            out.add(h.toFloat()); out.addAll(pl.toFloats().toList())
+        }
+        runCatching { File(dir, "teste.txt").writeText(notes.joinToString("\n")) }
+        if (out.isEmpty()) { File(dir, "innesto.bin").delete(); return false }
+        TripoEngine.saveFloats(File(dir, "innesto.bin"), out.toFloatArray())
+        return true
+    }
+
+    /** Apre le teste innestate (innesto.bin + teste.json) per il tempo di [block]; lista vuota se non ce ne sono. */
+    private suspend fun <T> withGraft(dir: File, block: suspend (List<Pair<HeadGraft.Placement, (FloatArray) -> FloatArray>>) -> T): T {
+        val inn = File(dir, "innesto.bin").takeIf { it.exists() && sgHeadsOn } ?: return block(emptyList())
+        val js = runCatching { JSONObject(File(dir, "teste.json").readText()) }.getOrNull() ?: return block(emptyList())
+        val files = js.optJSONArray("teste")?.let { a -> (0 until a.length()).map { a.getJSONObject(it).getString("file") } } ?: return block(emptyList())
+        val a = TripoEngine.loadFloats(inn)
+        val per = 1 + 14
+        val queries = ArrayList<TripoSgEngine.Query>()
+        try {
+            val parts = ArrayList<Pair<HeadGraft.Placement, (FloatArray) -> FloatArray>>()
+            var o = 0
+            while (o + per <= a.size) {
+                val h = a[o].toInt()
+                val pl = HeadGraft.Placement.of(a.copyOfRange(o + 1, o + per))
+                o += per
+                val f = files.getOrNull(h)?.let { File(dir, it) }?.takeIf { it.exists() } ?: continue
+                val hq = sg.Query(sg.memory(TripoEngine.loadFloats(f)))
+                queries.add(hq)
+                parts.add(pl to { p: FloatArray -> hq.values(p) })
+            }
+            return block(parts)
+        } finally { queries.forEach { runCatching { it.close() } } }
+    }
+
+    /** Nota del modello sulle teste generate a parte (foto di gruppo). */
+    private fun headsNote(dir: File): String? = runCatching {
+        if (!File(dir, "innesto.bin").exists() || !sgHeadsOn) return null
+        val a = TripoEngine.loadFloats(File(dir, "innesto.bin"))
+        val k = a.size / 15
+        if (k == 0) null else "Foto di gruppo: ${if (k == 1) "1 testa generata" else "$k teste generate"} a parte dal ritaglio a piena risoluzione " +
+            "e rimess${if (k == 1) "a" else "e"} nella forma (viso più fedele; si spegne in Opzioni → «Teste a parte»)."
+    }.getOrNull()
 
     /** Nota del modello sulle varianti provate (da varianti.json, scritto durante la forma). */
     private fun variantNote(dir: File): String? = runCatching {
@@ -2760,6 +2949,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val notesExtra = ArrayList<String>()
         wideAngleNote(store.dir(id))?.let { notesExtra.add(it) }
         variantNote(store.dir(id))?.let { notesExtra.add(it) }
+        if (sgMode) headsNote(store.dir(id))?.let { notesExtra.add(0, it) }
         if (pc != null) runCatching {
             // allineamento sull'oggetto intero, poi (se scelto) il volume si rifila sulla sagoma delle foto
             showP("Allineo le foto al modello: punti della superficie…", 0f)
@@ -3527,14 +3717,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val n = newRes ?: old
                     // la forma (il latente) è salvata: si rifà solo la superficie, niente passi
                     if (n != old) withContext(Dispatchers.Main) { step(id, "Superficie a ${n}³…") }
-                    sg.Query(sg.memory(lat)).use { q ->
-                        val grid = if (n != old) sgGrid(id, q, n) else TripoEngine.loadFloats(File(dir, "grid.bin"))
-                        finishSg(id, q, grid, n, null)
+                    sg.Query(sg.memory(lat)).use { q -> withGraft(dir) { parts ->
+                        val grid = if (n != old) {
+                            if (parts.isEmpty()) sgGrid(id, q, n) else {
+                                val f = HeadGraft.Field(sg.bounds, { p -> q.values(p) }, parts)
+                                sg.grid({ p, _ -> f.values(p) }, n) { st, fr -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != st) update(it.copy(step = st), false) }; progress[id] = fr } }
+                            }
+                        } else TripoEngine.loadFloats(File(dir, "grid.bin"))
+                        finishSg(id, q, grid, n, null, parts)
                         if (n != old) {  // salvata solo se è andata: in caso di errore resta la versione precedente
                             TripoEngine.saveFloats(File(dir, "grid.bin"), grid)
                             File(dir, "grid.json").writeText(JSONObject().put("n", n).put("engine", "triposg").toString())
                         }
-                    }
+                    } }
                 } catch (e: Throwable) {
                     val err = if (e is OutOfMemoryError) Exception("Memoria del telefono insufficiente per ${newRes}³: prova una griglia più bassa.") else e
                     withContext(Dispatchers.Main) { fail(id, err) }

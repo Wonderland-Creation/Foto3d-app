@@ -1150,6 +1150,15 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint("La forma esce dal motore e resta così: niente ritocchi alla foto, profondità, testa adattata, mani, " +
                 "scalpello o rifilo. Restano colori, misura e chiusura per la stampa. Spegnilo per provare le passate in più.")
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.sgHeadsOn, { vm.updateSgHeads(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Teste a parte (foto di gruppo)")
+            }
+            Hint("In una foto con più persone ogni viso ha poche decine di pixel per il motore. Così ogni testa piccola " +
+                "si ritaglia dalla foto a piena risoluzione, TripoSG la genera da sola e la rimette al suo posto: viso " +
+                "molto più fedele (banco: errore del viso da 2,8% a 1,5%). Costa una generazione in più per persona. " +
+                "Serve scaricare gli aiuti (punti del viso).")
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.normalRelief, { vm.updateNormalRelief(it) })
                 Spacer(Modifier.width(10.dp))
                 Text("Rilievo dalle normali (IA)")

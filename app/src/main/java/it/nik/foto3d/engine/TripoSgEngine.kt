@@ -365,7 +365,10 @@ class TripoSgEngine private constructor(ctx: Context) {
      * Prima ogni S-esimo punto (S = 4 o 2), poi a metà passo solo nelle celle vicine alla superficie;
      * il resto si riempie per interpolazione (lontano dalla superficie conta solo il segno).
      */
-    fun grid(q: Query, n: Int, progress: (String, Float) -> Unit): FloatArray {
+    fun grid(q: Query, n: Int, progress: (String, Float) -> Unit): FloatArray = grid({ p, pr -> q.values(p, pr) }, n, progress)
+
+    /** Come sopra, con una funzione qualsiasi al posto del decoder (per esempio il campo con le teste innestate). */
+    fun grid(values: (FloatArray, (Float) -> Unit) -> FloatArray, n: Int, progress: (String, Float) -> Unit): FloatArray {
         require((n - 1) % 8 == 0) { "griglia $n: serve 8·m + 1" }
         val b = bounds
         val step = 2f * b / (n - 1)
@@ -385,7 +388,7 @@ class TripoSgEngine private constructor(ctx: Context) {
                 val p = list[q2]; val i = p % n; val j = (p / n) % n; val k = p / (n * n)
                 pts[q2 * 3] = -b + i * step; pts[q2 * 3 + 1] = -b + j * step; pts[q2 * 3 + 2] = -b + k * step
             }
-            val v = q.values(pts) { progress(label, it) }
+            val v = values(pts) { progress(label, it) }
             for (q2 in 0 until count) { g[list[q2]] = v[q2]; known.set(list[q2]) }
         }
 
