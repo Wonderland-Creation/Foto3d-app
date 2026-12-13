@@ -116,7 +116,7 @@ jobs:
         if: ${{ matrix.oggetto == 'gruppo' }}
         env: { GH_TOKEN: "${{ github.token }}", FOTO3D_FACE_TASK: "face_landmarker.task" }
         run: |
-          sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
           pip install mediapipe
           # campo già calcolato da un giro precedente del banco dei volti: si riusa (12 minuti risparmiati)
           mkdir -p volti; f=$( (find prima -name campo.npy 2>/dev/null || true) | head -n 1); [ -n "$f" ] && cp "$f" volti/ || true
