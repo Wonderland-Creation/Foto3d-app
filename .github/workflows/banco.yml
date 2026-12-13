@@ -118,7 +118,7 @@ jobs:
         run: |
           pip install mediapipe
           gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task
-          LAT=$(ls prima/risultati/gruppo__*__latente.npy risultati/gruppo__*__latente.npy 2>/dev/null | head -n 1)
+          LAT=$( (find prima risultati -name 'gruppo__*__latente.npy' 2>/dev/null || true) | head -n 1)
           echo "latente: $LAT"
           { python tools/bench/bench_volti.py sg rese/gruppo "$LAT" volti ; } 2>&1 | tee volti_log.txt
           rm -f volti/campo.npy
