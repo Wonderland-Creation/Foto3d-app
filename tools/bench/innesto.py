@@ -62,7 +62,7 @@ def mesh(F, b):
     return v, f[:, ::-1].astype(np.int32)
 
 
-def trimmed_icp(src, dst, R, t, s, iters=30, keep=0.8):
+def trimmed_icp(src, dst, R, t, s, iters=30, keep=0.8, rotate=True):
     """ICP con scala (Umeyama) da src a dst, partendo da (R, t, s); usa solo le coppie più vicine (keep)"""
     tree = cKDTree(dst)
     for _ in range(iters):
@@ -72,11 +72,14 @@ def trimmed_icp(src, dst, R, t, s, iters=30, keep=0.8):
         A, Bp = src[m], dst[j[m]]
         ma, mb = A.mean(0), Bp.mean(0)
         A0, B0 = A - ma, Bp - mb
-        U, S, Vt = np.linalg.svd(B0.T @ A0 / len(A))
-        D = np.eye(3)
-        D[2, 2] = np.sign(np.linalg.det(U @ Vt))
-        R = U @ D @ Vt
-        s = float(np.trace(np.diag(S) @ D) / (A0 ** 2).sum(1).mean())
+        if rotate:
+            U, S, Vt = np.linalg.svd(B0.T @ A0 / len(A))
+            D = np.eye(3)
+            D[2, 2] = np.sign(np.linalg.det(U @ Vt))
+            R = U @ D @ Vt
+            s = float(np.trace(np.diag(S) @ D) / (A0 ** 2).sum(1).mean())
+        else:  # solo scala e spostamento (stessa vista: la testa non ruota)
+            s = float((A0 * B0).sum() / (A0 ** 2).sum())
         t = mb - s * R @ ma
     return R, t, s, float(np.median(d))
 
@@ -93,7 +96,7 @@ def sheet_core(F):
     return float(-np.median(m)) if len(m) else 1.0
 
 
-def graft(Fg, Fs, b, alpha_g, crop, alpha_s, fade=0.12, icp=True, core=None, log=print):
+def graft(Fg, Fs, b, alpha_g, crop, alpha_s, fade=0.12, icp=True, core=None, log=print, rotate=True, query=None, band=4.0):
     """Fg: campo di gruppo; Fs: campo della testa; crop = (x0, y0, x1, y1) del ritaglio in pixel della foto di gruppo;
     alpha_g / alpha_s: alfa della foto di gruppo e del ritaglio. Restituisce il campo innestato e la posa."""
     n = Fg.shape[0]
@@ -139,7 +142,7 @@ def graft(Fg, Fs, b, alpha_g, crop, alpha_s, fade=0.12, icp=True, core=None, log
         rng = np.random.default_rng(0)
         A = vs[ms][rng.choice(ms.sum(), min(30000, ms.sum()), replace=False)]
         Bq = vg[mg][rng.choice(mg.sum(), min(60000, mg.sum()), replace=False)]
-        R2, t2, k2, med = trimmed_icp(A, Bq, R, t, k)
+        R2, t2, k2, med = trimmed_icp(A, Bq, R, t, k, rotate=rotate)
         log(f"  ICP: scala {k:.4f} -> {k2:.4f}, spostamento {np.round(t2 - t, 4).tolist()}, scarto mediano {med:.4f}")
         R, t, k = R2, t2, k2
     # peso nel piano della foto: 1 dentro il ritaglio, sfuma ai lati e in basso (sopra no: lì c'è solo la testa)
@@ -161,6 +164,14 @@ def graft(Fg, Fs, b, alpha_g, crop, alpha_s, fade=0.12, icp=True, core=None, log
     Ps = (P - t) @ R / k
     idx = (Ps + b) / (2 * b) * (Fs.shape[0] - 1)
     vals = ndimage.map_coordinates(Fs, idx.T, order=1, mode="constant", cval=np.nan).reshape(len(ii), n)
+    if query is not None:
+        # come nell'app: vicino alla superficie della testa il decoder si interroga nel punto esatto (la griglia
+        # della testa, interpolata, perderebbe il velo sottile)
+        flat = vals.reshape(-1)
+        near = np.nonzero(np.abs(flat) < band)[0]
+        log(f"  punti interrogati esatti: {len(near)}")
+        flat[near] = query(Ps[near].astype(np.float32))
+        vals = flat.reshape(len(ii), n)
     # il campo è «a buccia»: ≈ g·distanza − c, negativo solo in un velo sottile attorno alla superficie. Rimpicciolita
     # di k, la testa avrebbe un velo k volte più sottile (e la griglia di gruppo non lo vedrebbe più): si riporta la
     # pendenza in unità di gruppo (× k) e si rimette la profondità c del velo che TripoSG dà alla scala del gruppo

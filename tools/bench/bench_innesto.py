@@ -30,6 +30,24 @@ def field_of(eng, lat_path: Path, cache: Path):
     return F
 
 
+def make_query(eng, lat):
+    """il decoder della testa come funzione dei punti (coordinate del banco), per interrogarlo nei punti esatti"""
+    ort = eng.ort
+    names = eng.meta.get("memory_names") or ["mem0"]
+    s_lat = ort.InferenceSession(str(eng.d / "vae_latents.onnx"), eng.so)
+    mm = dict(zip(names, s_lat.run(None, {"latents": lat})))
+    del s_lat
+    s_q = ort.InferenceSession(str(eng.d / "vae_query.onnx"), eng.so)
+    chunk = int(os.environ.get("FOTO3D_BENCH_BLOCCO", "65536"))
+
+    def q(P):
+        out = np.empty(len(P), np.float32)
+        for s0 in range(0, len(P), chunk):
+            out[s0:s0 + chunk] = s_q.run(None, {"points": P[None, s0:s0 + chunk].astype(np.float32), **mm})[0].reshape(-1)
+        return out
+    return q
+
+
 def per_head(v, f, rese, k, ovals_all, P, size):
     """forma ritagliata attorno alla testa k (già allineata alla scena) e riallineata da sola"""
     hv = np.load(rese / f"testa-{k}" / "vero.npz")
@@ -74,7 +92,10 @@ def main(sgdir, rese, campo, latdir, out, mode="vero"):
         im = Image.fromarray(rgba).crop(tuple(crop))
         Fs = field_of(eng, lat, out / f"{tag}_campo16.npy")
         B.log(f"{tag}: ritaglio {crop}")
-        F, (R, t, s) = IN.graft(F, Fs, b, alpha, crop, np.asarray(im)[..., 3], log=B.log)
+        exact = make_query(eng, np.load(lat)) if os.environ.get("FOTO3D_INNESTO_ESATTO") else None
+        F, (R, t, s) = IN.graft(F, Fs, b, alpha, crop, np.asarray(im)[..., 3], log=B.log, query=exact,
+                                icp=os.environ.get("FOTO3D_INNESTO_POSA", "icp") != "foto",
+                                rotate=os.environ.get("FOTO3D_INNESTO_POSA", "icp") == "icp")
         pose[tag] = {"R": R.tolist(), "t": np.asarray(t).tolist(), "scala": s}
     forms = {"base": IN.mesh(Fg, b), "innesto": IN.mesh(F, b)}
     B.save_ply(out / "innesto.ply", *forms["innesto"])
