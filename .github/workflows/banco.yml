@@ -36,7 +36,8 @@ jobs:
           import json, os
           tutti = [o["nome"] for o in json.load(open("tools/bench/oggetti.json"))["oggetti"]]
           s = [x.strip() for x in os.environ.get("SCELTI", "").split(",") if x.strip()]
-          print("oggetti=" + json.dumps([o for o in tutti if not s or o in s]))
+          extra = [x for x in s if x == "gruppo"]  # scena di gruppo (banco dei volti): solo se scelta
+          print("oggetti=" + json.dumps([o for o in tutti if not s or o in s] + extra))
           EOF
   misura:
     needs: elenco
@@ -75,7 +76,9 @@ jobs:
           (cd threejs && git sparse-checkout set examples/models/gltf/LeePerrySmith)
           cp threejs/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb modelli/
       - name: Foto di prova (Blender)
-        run: python tools/bench/render.py modelli rese "${{ matrix.oggetto }}"
+        run: |
+          if [ "${{ matrix.oggetto }}" = gruppo ]; then python tools/bench/render_gruppo.py modelli rese
+          else python tools/bench/render.py modelli rese "${{ matrix.oggetto }}"; fi
       - name: TripoSG dalla release
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |
