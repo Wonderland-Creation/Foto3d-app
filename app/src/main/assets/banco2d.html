@@ -3061,7 +3061,16 @@ select.cbtn{appearance:none;-webkit-appearance:none;padding:0 8px;text-align:cen
     const old=V.res&&V.res.shape;V.res=r;V.mesh=null;
     if(r.shape){try{V.mesh=CAD.mesh(r.shape,0.03);}catch(e){r.fatal='maglia non calcolabile: '+((e&&e.message)||e);}}
     if(old&&old!==r.shape){try{old.delete();}catch(_){}}
-    V.hover=null;cadDraw();renderTimeline();renderFeatEd();cadInfo(performance.now()-t0);updXInfoCad();
+    V.hover=null;cadDraw();renderTimeline();refreshFeatEd();cadInfo(performance.now()-t0);updXInfoCad();
+  }
+  // Non ricostruire il pannello mentre si scrive in un suo campo: distruggerebbe l'input e chiuderebbe la tastiera.
+  let featEdDirty=false,featEdHooked=false;
+  function featEdTyping(){const E=$('featEd'),a=document.activeElement;return !!(E&&a&&E.contains(a)&&/^(INPUT|TEXTAREA)$/.test(a.tagName));}
+  function refreshFeatEd(){
+    const E=$('featEd');
+    if(E&&!featEdHooked){featEdHooked=true;E.addEventListener('focusout',()=>{if(featEdDirty)setTimeout(()=>{if(featEdDirty&&!featEdTyping())refreshFeatEd();},250);});}
+    if(featEdTyping()){featEdDirty=true;return;}
+    renderFeatEd();
   }
   function meshStats(){
     const m=V.mesh&&V.mesh.m;if(!m)return null;
@@ -3274,7 +3283,7 @@ select.cbtn{appearance:none;-webkit-appearance:none;padding:0 8px;text-align:cen
   }
   // --- scheda della feature scelta ---
   function renderFeatEd(){
-    const E=$('featEd');if(!E)return;E.textContent='';
+    featEdDirty=false;const E=$('featEd');if(!E)return;E.textContent='';
     const f=selFeature();$('featTitle').textContent=f?f.name:'Pezzo';
     if(!f){
       const p=document.createElement('p');p.className='info';
