@@ -94,9 +94,10 @@ header h1 span { color: var(--accent); }
   padding-block: 0 calc(10px + env(safe-area-inset-bottom, 0px));
   max-height: 44%; overflow-y: auto; flex: 0 0 auto;
 }
-.tabs { display: flex; gap: 4px; position: sticky; top: 0; background: var(--panel); padding-top: 8px; z-index: 1; }
+.tabs { display: flex; gap: 4px; position: sticky; top: 0; background: var(--panel); padding-top: 8px; z-index: 1; overflow-x: auto; scrollbar-width: none; }
+.tabs::-webkit-scrollbar { display: none; }
 .tab {
-  flex: 1; appearance: none; border: 0; background: none; color: var(--muted); font: 600 14px var(--f-body);
+  flex: 1 0 auto; appearance: none; border: 0; background: none; color: var(--muted); font: 600 14px var(--f-body);
   padding: 9px 4px; border-bottom: 2px solid transparent; cursor: pointer;
 }
 .tab.on { color: var(--ink); border-color: var(--accent); }
@@ -120,6 +121,19 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 .hint { color: var(--muted); font-size: 13px; line-height: 1.45; margin: 0; max-width: 65ch; }
 .warn { color: var(--warn); }
 .fmt { font: 500 12px var(--f-mono); color: var(--muted); line-height: 1.6; }
+.sub { font: 700 13px var(--f-display); text-transform: uppercase; letter-spacing: .06em; color: var(--muted); margin: 6px 0 -4px; }
+.nums { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 8px; }
+.nums label { display: grid; gap: 4px; font-size: 12px; color: var(--muted); }
+input[type=number], input[type=text] {
+  width: 100%; min-width: 0; font: 500 15px var(--f-mono); padding: 8px 10px; border-radius: 9px;
+  border: 1px solid var(--line); background: var(--chip); color: var(--ink); font-variant-numeric: tabular-nums;
+}
+.check { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; color: var(--ink); }
+.check input { accent-color: var(--accent); width: 18px; height: 18px; }
+.btn:disabled, .chip:disabled { opacity: .45; cursor: default; }
+.ok { color: #2f8a4d; }
+@media (prefers-color-scheme: dark) { :root:not([data-theme="light"]) .ok { color: #6fd08f; } }
+:root[data-theme="dark"] .ok { color: #6fd08f; }
 @media (prefers-reduced-motion: reduce) { #busy .bar i { transition: none; } }
 </style>
 
@@ -148,7 +162,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
     <button class="tab on" data-p="info" role="tab">Info</button>
     <button class="tab" data-p="look" role="tab">Aspetto</button>
     <button class="tab" data-p="tools" role="tab">Strumenti</button>
+    <button class="tab" data-p="edit" role="tab">Modifica</button>
     <button class="tab" data-p="sculpt" role="tab">Scolpisci</button>
+    <button class="tab" data-p="save" role="tab">Salva</button>
     <button class="tab" data-p="fix" role="tab" id="tab-fix" hidden>Ritocco</button>
   </div>
 
@@ -203,6 +219,100 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
     </div>
     <p class="hint" id="measure-hint">Attiva «Misura», poi tocca due punti sul modello: la distanza compare in alto a destra, in mm.</p>
   </div>
+  <div class="pane" id="p-edit" hidden>
+    <p class="hint" id="ed-state">–</p>
+    <div class="row">
+      <button class="btn" id="ed-undo" disabled>↶ Annulla</button>
+      <button class="btn" id="ed-redo" disabled>↷ Ripeti</button>
+      <button class="btn" id="ed-reset" disabled>Torna all'originale</button>
+    </div>
+
+    <h3 class="sub">Misure</h3>
+    <div class="nums">
+      <label>X larghezza (mm)<input type="number" id="ed-sx" step="0.1" min="0.01" inputmode="decimal"></label>
+      <label>Y profondità (mm)<input type="number" id="ed-sy" step="0.1" min="0.01" inputmode="decimal"></label>
+      <label>Z altezza (mm)<input type="number" id="ed-sz" step="0.1" min="0.01" inputmode="decimal"></label>
+    </div>
+    <div class="row">
+      <label class="check"><input type="checkbox" id="ed-lock" checked> Proporzionale</label>
+      <label class="check">Scala <input type="number" id="ed-pct" value="100" step="1" min="1" style="width:86px" inputmode="decimal"> %</label>
+      <button class="btn primary" id="ed-size">Applica</button>
+    </div>
+
+    <h3 class="sub">Ruota e specchia</h3>
+    <div class="row">
+      <button class="btn" data-rot="x,90">X ↻ 90°</button><button class="btn" data-rot="y,90">Y ↻ 90°</button><button class="btn" data-rot="z,90">Z ↻ 90°</button>
+      <button class="btn" data-rot="z,-90">Z ↺ 90°</button>
+    </div>
+    <div class="row">
+      <label class="check">Angolo <input type="number" id="ed-ang" value="45" step="1" style="width:86px" inputmode="decimal"> °</label>
+      <select id="ed-axis" aria-label="Asse"><option value="z">attorno a Z (verticale)</option><option value="x">attorno a X</option><option value="y">attorno a Y</option></select>
+      <button class="btn" id="ed-rot">Ruota</button>
+    </div>
+    <div class="row">
+      <span class="hint">Specchia:</span>
+      <button class="btn" data-mir="x">↔ X</button><button class="btn" data-mir="y">↕ Y</button><button class="btn" data-mir="z">⇅ Z</button>
+    </div>
+    <div class="row">
+      <button class="chip" id="ed-flat">Appoggia una faccia sul piatto</button>
+      <span class="hint" id="ed-flat-hint">Attivalo e tocca la faccia che deve stare sotto (fondo piatto, lato del pezzo).</span>
+    </div>
+
+    <h3 class="sub">Taglia</h3>
+    <div class="row">
+      <select id="ed-cax" aria-label="Direzione del taglio"><option value="z">Orizzontale (altezza Z)</option><option value="x">Verticale (lungo X)</option><option value="y">Verticale (lungo Y)</option></select>
+      <span class="hint">piano a <b id="ed-cpv">–</b> mm</span>
+    </div>
+    <input type="range" id="ed-cpos" min="1" max="999" value="500" aria-label="Posizione del taglio">
+    <div class="row">
+      <select id="ed-ckeep" aria-label="Cosa tenere"><option value="below">Tieni sotto / prima</option><option value="above">Tieni sopra / dopo</option><option value="split">Dividi in due pezzi</option></select>
+      <label class="check"><input type="checkbox" id="ed-ccap" checked> Chiudi il taglio</label>
+      <button class="btn primary" id="ed-cut">Taglia</button>
+    </div>
+
+    <h3 class="sub">Aggiungi o fora con una forma</h3>
+    <div class="row">
+      <select id="ed-shape" aria-label="Forma">
+        <option value="cilindro">Cilindro (fori, perni)</option><option value="cubo">Cubo / parallelepipedo</option><option value="sfera">Sfera</option>
+        <option value="cono">Cono (svasature)</option><option value="prisma">Prisma esagonale (dadi)</option><option value="toro">Anello (toro)</option>
+        <option value="file">Un altro file 3D…</option>
+      </select>
+      <button class="btn" id="ed-shape-add">Metti la forma</button>
+      <input type="file" id="ed-file" hidden accept=".stl,.3mf,.obj,.ply,.glb,.gltf,.fbx,.dae,.3ds,.amf,.wrl,.vrml,.usdz,.off,model/*,application/octet-stream">
+    </div>
+    <div class="nums" id="ed-tdims" hidden>
+      <label>Larghezza (mm)<input type="number" id="ed-tw" value="10" step="0.1" min="0.1" inputmode="decimal"></label>
+      <label>Profondità (mm)<input type="number" id="ed-td" value="10" step="0.1" min="0.1" inputmode="decimal"></label>
+      <label>Altezza (mm)<input type="number" id="ed-th" value="10" step="0.1" min="0.1" inputmode="decimal"></label>
+    </div>
+    <div class="row" id="ed-tmodes" hidden>
+      <button class="chip on" data-gz="translate">✥ Sposta</button><button class="chip" data-gz="rotate">↻ Ruota</button><button class="chip" data-gz="scale">⤢ Scala</button>
+      <button class="chip" id="ed-tdrop">Appoggia sul piatto</button><button class="chip" id="ed-tcenter">Al centro</button>
+    </div>
+    <div class="row" id="ed-tops" hidden>
+      <button class="btn primary" data-op="unisci">Unisci</button>
+      <button class="btn primary" data-op="sottrai">Fora (sottrai)</button>
+      <button class="btn" data-op="interseca">Tieni la parte comune</button>
+      <button class="btn" data-op="accosta">Aggiungi senza fondere</button>
+      <button class="btn" id="ed-tdel">Togli la forma</button>
+    </div>
+    <p class="hint" id="ed-thint">La forma arancione si sposta con le frecce (trascina una freccia; con due dita giri la vista). Poi scegli cosa fare: resta lì per altri fori.</p>
+
+    <h3 class="sub">Mesh</h3>
+    <div>
+      <label for="ed-red" class="hint">Riduci i triangoli al <b id="ed-redv">50</b>% (<span id="ed-redn">–</span>)</label>
+      <input type="range" id="ed-red" min="2" max="95" value="50">
+    </div>
+    <div class="row">
+      <button class="btn" id="ed-reduce">Riduci</button>
+      <button class="btn" id="ed-holes">Chiudi i buchi</button>
+      <button class="btn" id="ed-islands">Togli i frammenti</button>
+      <button class="btn" id="ed-flip">Gira le facce</button>
+      <button class="btn" id="ed-check">Controlla</button>
+    </div>
+    <p class="hint" id="ed-msg">Ogni modifica si può annullare. I file con più parti (OBJ, GLB, FBX…) alla prima modifica diventano un pezzo solo; texture e colori restano come colori sui vertici.</p>
+  </div>
+
   <div class="pane" id="p-sculpt" hidden>
     <div class="row" id="sc-tools" role="radiogroup" aria-label="Strumento">
       <button class="chip on" data-tool="leviga">Leviga</button>
@@ -241,6 +351,25 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
     </div>
     <p class="hint" id="sc-msg">Attiva «Scolpisci» e passa un dito sul modello. Con due dita giri e ingrandisci la vista anche mentre scolpisci.</p>
   </div>
+  <div class="pane" id="p-save" hidden>
+    <p class="hint">Converti: scegli uno o più formati e salva. Il modello va com'è adesso (con le modifiche), appoggiato al centro del piatto.</p>
+    <div class="row" id="sv-fmts" role="group" aria-label="Formati"></div>
+    <p class="hint" id="sv-hint"></p>
+    <div class="row">
+      <label class="check">Unità <select id="sv-unit"><option value="mm">millimetri</option><option value="cm">centimetri</option><option value="m">metri</option><option value="in">pollici</option></select></label>
+      <label class="check"><input type="checkbox" id="sv-col" checked> Colori</label>
+    </div>
+    <label class="hint" for="sv-name">Nome del file</label>
+    <input type="text" id="sv-name" value="modello" autocomplete="off">
+    <div class="row">
+      <button class="btn primary" id="sv-go">Salva</button>
+      <span class="hint">in Download/Foto3D/Convertiti</span>
+    </div>
+    <p class="hint" id="sv-msg"></p>
+    <p class="fmt">Unità: valgono per STL, 3MF, OBJ, PLY, OFF, AMF, WRL (Z verso l'alto, come gli slicer). GLB, GLTF e USDZ sono sempre in metri con Y verso l'alto, come vogliono i loro programmi.<br>
+      FBX e STEP non si possono scrivere qui: FBX è un formato chiuso di Autodesk (Blender, Unreal e Unity aprono il GLB); STEP descrive superfici CAD esatte e non si ricava da una mesh di triangoli.</p>
+  </div>
+
   <div class="pane" id="p-fix" hidden>
     <p class="hint">Dipingi col dito la zona da sistemare (es. una zampa «pelosa», grumi, spine), poi scegli il ritocco.
       Viene applicato al 3D generato sul Mac; si può annullare.</p>
@@ -267,13 +396,16 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 <script type="importmap">
 {"imports": {
   "three": "./lib/three/build/three.module.js",
-  "three/addons/": "./lib/three/examples/jsm/"
+  "three/addons/": "./lib/three/examples/jsm/",
+  "three-mesh-bvh": "./lib/three-mesh-bvh/build/index.module.js",
+  "three-bvh-csg": "./lib/three-bvh-csg/build/index.module.js"
 }}
 </script>
 
 <script type="module">
 import * as THREE from 'three';
 import {OrbitControls} from 'three/addons/controls/OrbitControls.js';
+import * as ED from './modifica.js';
 
 const $ = s => document.querySelector(s);
 
@@ -433,7 +565,7 @@ async function parseStl(file) {
 }
 
 // --- versione leggera: raggruppa i vertici vicini (griglia) e toglie i triangoli che spariscono
-function lighten(pos, idx, target) {
+function lighten(pos, idx, target, col) {
   const nv = pos.length / 3, nt = idx ? idx.length / 3 : nv / 3;
   let minx = Infinity, miny = Infinity, minz = Infinity, maxx = -Infinity, maxy = -Infinity, maxz = -Infinity;
   for (let i = 0; i < pos.length; i += 3) {
@@ -452,25 +584,28 @@ function lighten(pos, idx, target) {
   }
   const cell = Math.max(Math.sqrt(2 * area / target), span / 1400);
   const map = new Map();
-  const sum = new F32(1 << 20), cnt = new U32(1 << 18);
+  const sum = new F32(1 << 20), cnt = new U32(1 << 18), csum = col ? new F32(1 << 20) : null;
   const remap = new Uint32Array(nv);
   for (let i = 0; i < nv; i++) {
     const x = pos[i * 3], y = pos[i * 3 + 1], z = pos[i * 3 + 2];
     const key = (Math.floor((x - minx) / cell) * 1500 + Math.floor((y - miny) / cell)) * 1500 + Math.floor((z - minz) / cell);
     let id = map.get(key);
-    if (id === undefined) { id = cnt.n; map.set(key, id); cnt.push(0); sum.push(0); sum.push(0); sum.push(0) }
+    if (id === undefined) { id = cnt.n; map.set(key, id); cnt.push(0); sum.push(0); sum.push(0); sum.push(0); if (csum) { csum.push(0); csum.push(0); csum.push(0) } }
     remap[i] = id; cnt.a[id]++; sum.a[id * 3] += x; sum.a[id * 3 + 1] += y; sum.a[id * 3 + 2] += z;
+    if (csum) { csum.a[id * 3] += col[i * 3]; csum.a[id * 3 + 1] += col[i * 3 + 1]; csum.a[id * 3 + 2] += col[i * 3 + 2] }
     if ((i & 0xfffff) === 0) post('Preparo la versione leggera…', '', i / nv * 0.5);
   }
   const np = cnt.n, outPos = new Float32Array(np * 3);
-  for (let i = 0; i < np; i++) { const c = cnt.a[i]; outPos[i * 3] = sum.a[i * 3] / c; outPos[i * 3 + 1] = sum.a[i * 3 + 1] / c; outPos[i * 3 + 2] = sum.a[i * 3 + 2] / c }
+  const outCol = csum ? new Float32Array(np * 3) : null;
+  for (let i = 0; i < np; i++) { const c = cnt.a[i]; outPos[i * 3] = sum.a[i * 3] / c; outPos[i * 3 + 1] = sum.a[i * 3 + 1] / c; outPos[i * 3 + 2] = sum.a[i * 3 + 2] / c
+    if (outCol) for (let k = 0; k < 3; k++) outCol[i * 3 + k] = csum.a[i * 3 + k] / c }
   const out = new U32(Math.min(nt * 3, 1 << 22));
   for (let t = 0; t < nt; t++) {
     const a = remap[idx ? idx[t * 3] : t * 3], b = remap[idx ? idx[t * 3 + 1] : t * 3 + 1], c = remap[idx ? idx[t * 3 + 2] : t * 3 + 2];
     if (a !== b && b !== c && a !== c) { out.push(a); out.push(b); out.push(c) }
     if ((t & 0xfffff) === 0) post('Preparo la versione leggera…', '', 0.5 + t / nt * 0.5);
   }
-  return {pos: outPos, idx: out.done()};
+  return outCol ? {pos: outPos, idx: out.done(), col: outCol} : {pos: outPos, idx: out.done()};
 }
 
 // --- volume (tetraedri dall'origine): esatto se la mesh è chiusa
@@ -484,7 +619,7 @@ function volume(pos, idx) {
 }
 
 onmessage = async ev => {
-  const {cmd, file, ext, pos, idx, target, lightAbove} = ev.data;
+  const {cmd, file, ext, pos, idx, target, lightAbove, col} = ev.data;
   try {
     if (cmd === 'parse') {
       const r = ext === '3mf' ? await parse3mf(file) : await parseStl(file);
@@ -498,8 +633,8 @@ onmessage = async ev => {
       }
       postMessage({type: 'mesh', ...r}, tr);
     } else if (cmd === 'lighten') {
-      const r = lighten(pos, idx, target);
-      postMessage({type: 'light', ...r}, [r.pos.buffer, r.idx.buffer]);
+      const r = lighten(pos, idx, target, col);
+      postMessage({type: 'light', ...r}, [r.pos.buffer, r.idx.buffer].concat(r.col ? [r.col.buffer] : []));
     }
   } catch (e) { postMessage({type: 'error', message: e.message || String(e)}) }
 };
@@ -610,34 +745,45 @@ async function sniffExt(file) {
   return '';
 }
 
-async function openFile(file) {
+async function fileExt(file) {
   let ext = (file.name.split('.').pop() || '').toLowerCase();
   if (!KNOWN_EXT.includes(ext)) {
     const found = await sniffExt(file).catch(() => '');
     if (found) ext = found;
   }
+  return ext;
+}
+
+/** Legge un file 3D in un oggetto three.js (senza metterlo in scena). */
+async function readObject(file, ext) {
+  let obj, info = {};
+  if (ext === '3mf' || ext === 'stl') {
+    const r = await workerJob({cmd: 'parse', file, ext, lightAbove: LIGHT_ABOVE(), target: LIGHT_TARGET()});
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.BufferAttribute(r.pos, 3));
+    if (r.idx) g.setIndex(new THREE.BufferAttribute(r.idx, 1));
+    info = {vol: r.vol, unitMM: r.unitMM, note: r.note || ''};
+    if (r.lpos) {
+      const lg = new THREE.BufferGeometry();
+      lg.setAttribute('position', new THREE.BufferAttribute(r.lpos, 3));
+      lg.setIndex(new THREE.BufferAttribute(r.lidx, 1));
+      info.lightGeo = lg;
+    }
+    obj = new THREE.Mesh(g, material);
+  } else {
+    busy('Apro il file…', ext.toUpperCase(), 0.3);
+    obj = await loadWithThree(file, ext);
+  }
+  return {obj, info};
+}
+
+async function openFile(file) {
+  const ext = await fileExt(file);
   state.ext = ext; state.name = file.name;
   $('#fname').textContent = file.name + ' · ' + (file.size / 1e6).toFixed(1) + ' MB';
   busy('Apro il file…', '', 0.02);
   try {
-    let obj, info = {};
-    if (ext === '3mf' || ext === 'stl') {
-      const r = await workerJob({cmd: 'parse', file, ext, lightAbove: LIGHT_ABOVE(), target: LIGHT_TARGET()});
-      const g = new THREE.BufferGeometry();
-      g.setAttribute('position', new THREE.BufferAttribute(r.pos, 3));
-      if (r.idx) g.setIndex(new THREE.BufferAttribute(r.idx, 1));
-      info = {vol: r.vol, unitMM: r.unitMM, note: r.note || ''};
-      if (r.lpos) {
-        const lg = new THREE.BufferGeometry();
-        lg.setAttribute('position', new THREE.BufferAttribute(r.lpos, 3));
-        lg.setIndex(new THREE.BufferAttribute(r.lidx, 1));
-        info.lightGeo = lg;
-      }
-      obj = new THREE.Mesh(g, material);
-    } else {
-      busy('Apro il file…', ext.toUpperCase(), 0.3);
-      obj = await loadWithThree(file, ext);
-    }
+    const {obj, info} = await readObject(file, ext);
     await setModel(obj, info);
   } catch (e) {
     busy('');
@@ -703,6 +849,7 @@ async function setModel(obj, info = {}) {
     sculpt.mask = null; if (sculpt.maskMesh) { sculpt.maskMesh.material.dispose(); sculpt.maskMesh = null }
     if (typeof scButtons === 'function') scButtons();
   }
+  if (typeof edit !== 'undefined' && edit) edReset();
   if (model) { pivot.remove(model); disposeTree(model) }
   model = obj;
   bvhReady = false;
@@ -742,6 +889,7 @@ async function setModel(obj, info = {}) {
   if (big) await setLight(true);
   busy('');
   updateInfo();
+  if (typeof edit !== 'undefined' && edit) { edButtons(); edSizeFields(); if (edit.shown) edCutLabel() }
 }
 
 function disposeTree(o) { o.traverse(c => { if (c.geometry && c.geometry !== state.full) c.geometry.dispose() }) }
@@ -770,6 +918,7 @@ function place(frame) {
   if (frame) view('iso');
   updateInfo();
   setCut();
+  if (typeof edit !== 'undefined' && edit && edit.shown) { edSizeFields(); if (edit.cutPlane) edPreview(true) }
 }
 
 function buildGrid() {
@@ -969,8 +1118,10 @@ renderer.domElement.addEventListener('pointerup', async e => {
 /* ====================================================================== comandi */
 document.querySelectorAll('.tab').forEach(t => t.onclick = () => {
   document.querySelectorAll('.tab').forEach(x => x.classList.toggle('on', x === t));
-  ['info', 'look', 'tools', 'sculpt', 'fix'].forEach(p => { $('#p-' + p).hidden = p !== t.dataset.p });
+  ['info', 'look', 'tools', 'edit', 'sculpt', 'save', 'fix'].forEach(p => { $('#p-' + p).hidden = p !== t.dataset.p });
   if (t.dataset.p !== 'sculpt' && sculpt.on) setSculptOn(false);
+  edTabShown(t.dataset.p === 'edit');
+  if (t.dataset.p === 'save') svShow();
 });
 $('#colors').innerHTML = COLORS.map(([c, n]) => `<button class="swatch${c === state.color ? ' on' : ''}" style="background:${c}" data-c="${c}" title="${n}" aria-label="${n}"></button>`).join('');
 $('#colors').onclick = e => {
@@ -1224,12 +1375,14 @@ function scWeld(g) {
 
 async function scPrepare() {
   if (sculpt.geo && sculpt.mesh === model && model.geometry === sculpt.geo) return true;
-  if (!model || !model.isMesh) { scMsg('<span class="warn">Lo scalpello lavora su un modello in un pezzo solo (STL, 3MF, PLY, OBJ semplici).</span>'); return false }
+  if (!model) return false;
+  // file in più parti (OBJ, GLB, FBX…): si uniscono in un pezzo solo, poi si scolpisce
+  if (!model.userData.edEditable && !(await ensureEditable())) { scMsg('<span class="warn">Qui non c\'è una superficie da scolpire (solo punti o linee).</span>'); return false }
   if (state.light) await setLight(false);
   if (state.tris > 2.5e6) scMsg('<span class="warn">Modello molto pesante: lo scalpello può essere lento. Meglio prima «Migliora una mesh» con 200 mila triangoli.</span>');
   busy('Preparo lo scalpello…', 'saldo i vertici', 0.2);
   await new Promise(r => setTimeout(r, 30));
-  const g = scWeld(model.geometry);
+  const g = model.userData.edEditable && edit.geo ? edit.geo : scWeld(model.geometry);
   if (state.full && state.full !== g) state.full.dispose();
   model.geometry = g; state.full = g; state.lightGeo = null;
   busy('Preparo lo scalpello…', 'struttura per i tocchi', 0.5);
@@ -1700,7 +1853,7 @@ function scPly() {
   return new Blob([head, body], {type: 'application/octet-stream'});
 }
 
-async function sendFile(blob, name, mime) {
+async function sendFile(blob, name, mime, folder = 'Scolpite') {
   const A = window.Foto3D;
   if (A && A.fileInizio) {
     A.fileInizio();
@@ -1709,7 +1862,8 @@ async function sendFile(blob, name, mime) {
       A.filePezzo(await blobToB64(blob.slice(i, i + STEP)));
       busy('Salvo…', name, Math.min(i / blob.size, 0.99));
     }
-    return A.fileFine(name, mime);
+    // app aggiornata: cartella a scelta; app vecchia: Download/Foto3D/Scolpite
+    return A.fileFineIn ? A.fileFineIn(name, mime, folder) : A.fileFine(name, mime);
   }
   const a = document.createElement('a');
   a.href = URL.createObjectURL(blob); a.download = name; a.click();
@@ -1719,16 +1873,634 @@ async function sendFile(blob, name, mime) {
 
 $('#sc-save').onclick = async () => {
   if (!sculpt.geo) return;
-  const base = ((state.name || 'modello').replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N} ._-]+/gu, '-').slice(0, 50) || 'modello') + ' scolpito';
+  const base = svBase() + ' scolpito';
   try {
     busy('Salvo…', '', 0.05);
-    const msgs = [await sendFile(scStl(), base + '.stl', 'model/stl')];
-    if (sculpt.col) msgs.push(await sendFile(scPly(), base + '.ply', 'application/octet-stream'));
+    const msgs = [await svWrite('stl', base, 'mm', false, 'Scolpite')];
+    if (sculpt.col) msgs.push(await svWrite('ply', base, 'mm', true, 'Scolpite'));
     busy('');
     scMsg(msgs.join('<br>'));
   } catch (err) { busy(''); scMsg(`<span class="warn">Salvataggio non riuscito: ${escapeHtml(err.message || String(err))}</span>`) }
 };
 scLabels();
+
+/* ====================================================================== Modifica: misure, rotazioni, specchio, taglio,
+   forme (unisci / fora), riparazioni. Tutto offline, ogni passo si può annullare. Le direzioni sono quelle della stampa:
+   X larghezza, Y profondità, Z altezza (nella vista: x, −z, y). */
+ED.markPlain(material);
+var edit = {geo: null, undo: [], redo: [], orig: null, busy: false, tool: null, gizmo: null, flat: false, shown: false, cutPlane: null};
+const vcMat = new THREE.MeshStandardMaterial({color: 0xffffff, vertexColors: true, roughness: 0.62, metalness: 0.04, side: THREE.DoubleSide, clippingPlanes: [clip]});
+const edMsg = t => { $('#ed-msg').innerHTML = t };
+const tick = () => new Promise(r => setTimeout(r, 30));
+const W_AXIS = {x: new THREE.Vector3(1, 0, 0), y: new THREE.Vector3(0, 0, -1), z: new THREE.Vector3(0, 1, 0)};
+
+/** Colore di una texture in un punto UV (per riportare le texture sui vertici quando si uniscono le parti). */
+const texCache = new Map();
+function sampleTex(tex, uv) {
+  let c = texCache.get(tex);
+  if (c === undefined) {
+    c = null;
+    try {
+      const img = tex.image, w = img && (img.width || img.videoWidth), h = img && (img.height || img.videoHeight);
+      if (w && h) {
+        if (img.data && img.data.length >= w * h * 4) c = {w, h, data: img.data};
+        else {
+          const cv = document.createElement('canvas'); cv.width = w; cv.height = h;
+          const cx = cv.getContext('2d', {willReadFrequently: true}); cx.drawImage(img, 0, 0);
+          c = {w, h, data: cx.getImageData(0, 0, w, h).data};
+        }
+      }
+    } catch { c = null }
+    texCache.set(tex, c);
+  }
+  if (!c) return null;
+  tex.updateMatrix();
+  const u = uv.clone(); tex.transformUv(u);
+  const x = Math.min(c.w - 1, Math.max(0, Math.floor(u.x * c.w))), y = Math.min(c.h - 1, Math.max(0, Math.floor(u.y * c.h)));
+  const i = (y * c.w + x) * 4;
+  return [c.data[i] / 255, c.data[i + 1] / 255, c.data[i + 2] / 255];
+}
+const flatOpts = () => ({sampleTex, matOf: o => originalMats.get(o) || o.material,
+  geoOf: o => o !== model ? o.geometry : (o.userData.edEditable && edit.geo) ? edit.geo : (state.full || o.geometry)});
+
+function edReset() {
+  edit.undo = []; edit.redo = []; edit.orig = null;
+  if (edit.geo && model && edit.geo !== model.geometry) edit.geo.dispose();
+  edit.geo = null;
+  edToolRemove(); edFlatOn(false); edPreview(false);
+  texCache.clear();
+  edButtons();
+}
+
+/** Il modello diventa una mesh sola, saldata, nelle coordinate del file (con i colori del file sui vertici). */
+async function ensureEditable() {
+  if (!model) return false;
+  if (model.userData.edEditable && edit.geo) { if (state.light) await setLight(false); return true }
+  let has = false; model.traverse(o => { if (o.isMesh) has = true });
+  if (!has) { edMsg('<span class="warn">Questo file è una nuvola di punti (o solo linee): non ha una superficie da modificare. Prima trasformala in mesh con «Migliora una mesh».</span>'); return false }
+  busy('Preparo il modello per le modifiche…', 'unisco le parti e tengo i colori', 0.2); await tick();
+  const inv = pivot.matrixWorld.clone().invert();
+  const r = ED.flatten(model, inv, flatOpts());
+  busy('Preparo il modello per le modifiche…', 'saldo i vertici', 0.6); await tick();
+  const g = ED.weld(r.geo); r.geo.dispose();
+  edApply(g, true);
+  edit.undo = []; edit.redo = []; edit.orig = ED.snapshot(g);
+  busy('');
+  if (r.parts > 1 || r.textured) edMsg(`Il file aveva ${r.parts} part${r.parts > 1 ? 'i' : 'e'}: ora è un pezzo solo${r.textured ? ', con le texture riportate come colori sui vertici' : ''}.`);
+  edButtons();
+  return true;
+}
+
+/** Mette in scena una geometria nuova (coordinate del file): lo scalpello riparte, misure e volume si ricalcolano. */
+function edApply(g, fresh = false) {
+  if (sculpt.on) setSculptOn(false);
+  sculpt.geo = null; sculpt.mesh = null; sculpt.undo = []; sculpt.redo = []; sculpt.stroke = null; sculpt.mask = null;
+  if (sculpt.maskMesh) { sculpt.maskMesh.parent?.remove(sculpt.maskMesh); sculpt.maskMesh.material.dispose(); sculpt.maskMesh = null }
+  scButtons();
+  // vista: spigoli vivi netti e superfici curve morbide; la geometria di lavoro (saldata) resta in edit.geo
+  const show = ED.triCount(g) > 2e6 ? g : ED.creased(g);
+  if (show === g) g.computeVertexNormals();
+  if (!model.userData.edEditable) {
+    pivot.remove(model); disposeTree(model);
+    if (state.full) state.full.dispose();
+    model = new THREE.Mesh(show, material); model.userData.edEditable = true; pivot.add(model);
+  } else {
+    const old = model.geometry; model.geometry = show;
+    if (old !== state.lightGeo && old !== g && old !== show) old.dispose();
+  }
+  if (edit.geo && edit.geo !== g && edit.geo !== show) edit.geo.dispose();
+  edit.geo = g;
+  if (state.lightGeo) { state.lightGeo.dispose(); state.lightGeo = null }
+  state.full = show; state.light = false; $('#t-light').classList.remove('on'); $('#t-light').disabled = false;
+  originalMats.clear();
+  const colored = !!g.attributes.color;
+  if (colored) originalMats.set(model, vcMat);
+  if (fresh || !colored) state.origColors = colored;
+  state.hasOrig = colored;
+  $('#t-orig').hidden = !colored; $('#t-orig').classList.toggle('on', state.origColors);
+  g.computeBoundingBox(); show.computeBoundingBox(); show.computeBoundingSphere();
+  state.tris = ED.triCount(g); state.vol = null; state.note = '';
+  bvhReady = false;
+  clearMeasure();
+  applyMaterial();
+  const before = state.box ? state.box.clone() : null;
+  place(false);
+  // se il modello cambia molto (misure, taglio) la vista lo reinquadra dalla stessa direzione
+  if (before) {
+    const d0 = before.getSize(new THREE.Vector3()).length(), d1 = state.box.getSize(new THREE.Vector3()).length();
+    const moved = before.getCenter(new THREE.Vector3()).distanceTo(state.box.getCenter(new THREE.Vector3()));
+    if (Math.abs(d1 / (d0 || 1) - 1) > 0.1 || moved > d1 * 0.1) refit();
+  }
+  edSizeFields(); edButtons(); edCutLabel();
+}
+
+function refit() {
+  const size = state.box.getSize(new THREE.Vector3()), c = state.box.getCenter(new THREE.Vector3());
+  const r = size.length() / 2 || 10, d = r / Math.sin(THREE.MathUtils.degToRad(camera.fov / 2)) * 1.05;
+  const dir = camera.position.clone().sub(controls.target).normalize();
+  camera.position.copy(c).addScaledVector(dir, d);
+  camera.near = d / 200; camera.far = d * 20; camera.updateProjectionMatrix();
+  controls.target.copy(c); controls.update();
+  key.position.copy(c).add(new THREE.Vector3(r * 2, r * 3, r * 2.5)); key.target.position.copy(c);
+  fill.position.copy(c).add(new THREE.Vector3(-r * 2, r, -r * 2));
+}
+
+function edPush(s) {
+  edit.undo.push(s); edit.redo = [];
+  const total = () => edit.undo.reduce((a, u) => a + u.bytes, 0);
+  while (edit.undo.length > 1 && (edit.undo.length > 15 || total() > 300e6)) edit.undo.shift();
+}
+
+/** Esegue una modifica: fn(geometria attuale) → {geo, msg} oppure null. */
+async function edRun(label, fn) {
+  if (edit.busy || !model) return;
+  if (!(await ensureEditable())) return;
+  edit.busy = true; edButtons();
+  try {
+    busy(label + '…', '', 0.3); await tick();
+    const before = ED.snapshot(edit.geo);
+    const res = await fn(edit.geo);
+    busy('');
+    if (!res || !res.geo) { if (res && res.msg) edMsg(res.msg); return }
+    if (!res.geo.attributes.position.count) { edMsg('<span class="warn">Non resterebbe niente del modello: modifica annullata.</span>'); return }
+    edPush(before);
+    edApply(res.geo);
+    edMsg(res.msg || `${label}: fatto.`);
+  } catch (e) {
+    busy('');
+    edMsg(`<span class="warn">${escapeHtml(label)} non riuscito: ${escapeHtml(e && e.message ? e.message : String(e))}</span>`);
+  } finally { edit.busy = false; edButtons() }
+}
+
+function edButtons() {
+  if (!$('#ed-undo')) return;
+  $('#ed-undo').disabled = !edit.undo.length || edit.busy;
+  $('#ed-redo').disabled = !edit.redo.length || edit.busy;
+  $('#ed-reset').disabled = !edit.orig || !edit.undo.length || edit.busy;
+  let parts = 0, pts = false; if (model) model.traverse(o => { if (o.isMesh) parts++; if (o.isPoints) pts = true });
+  const tris = state.tris >= 1e6 ? fmt(state.tris / 1e6, 2) + ' mln' : Math.round(state.tris || 0).toLocaleString('it-IT');
+  $('#ed-state').innerHTML = !model ? '–' : pts && !parts ? '<span class="warn">Nuvola di punti: niente superficie da modificare.</span>'
+    : model.userData.edEditable ? `Pezzo unico · ${tris} triangoli${edit.undo.length ? ` · ${edit.undo.length} modific${edit.undo.length > 1 ? 'he' : 'a'}` : ''}`
+    : parts > 1 ? `File in ${parts} parti · ${tris} triangoli: alla prima modifica diventano un pezzo solo.` : `${tris} triangoli`;
+  const n = Math.round((state.tris || 0) * +$('#ed-red').value / 100);
+  $('#ed-redv').textContent = $('#ed-red').value;
+  $('#ed-redn').textContent = n >= 1e6 ? fmt(n / 1e6, 2) + ' mln' : n.toLocaleString('it-IT');
+}
+
+$('#ed-undo').onclick = () => {
+  const u = edit.undo.pop(); if (!u || !model) return;
+  edit.redo.push(ED.snapshot(edit.geo)); edApply(ED.restore(u)); edMsg('Annullato.');
+};
+$('#ed-redo').onclick = () => {
+  const u = edit.redo.pop(); if (!u || !model) return;
+  edit.undo.push(ED.snapshot(edit.geo)); edApply(ED.restore(u)); edMsg('Rifatto.');
+};
+let edResetArmed = 0;
+$('#ed-reset').onclick = () => {
+  if (!edit.orig) return;
+  if (Date.now() - edResetArmed > 4000) {
+    edResetArmed = Date.now(); $('#ed-reset').textContent = 'Tocca di nuovo per confermare';
+    setTimeout(() => { $('#ed-reset').textContent = 'Torna all\'originale' }, 4000);
+    return;
+  }
+  edResetArmed = 0; $('#ed-reset').textContent = 'Torna all\'originale';
+  edPush(ED.snapshot(edit.geo)); edApply(ED.restore(edit.orig));
+  edMsg('Tornato al modello di partenza (si può annullare).');
+};
+
+/** Matrice da applicare ai vertici (coordinate del file) per una trasformazione W nella vista, attorno al centro del modello. */
+function edWorld(W) {
+  const P = pivot.matrixWorld, c = state.box.getCenter(new THREE.Vector3());
+  const T = new THREE.Matrix4().makeTranslation(c.x, c.y, c.z).multiply(W).multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z));
+  return P.clone().invert().multiply(T).multiply(P);
+}
+const edTransform = (label, W, msg) => edRun(label, g => ({geo: ED.bake(g.clone(), edWorld(W)), msg}));
+
+/* --- misure */
+function edSizeFields() {
+  if (!state.box) return;
+  const s = state.box.getSize(new THREE.Vector3());
+  $('#ed-sx').value = +s.x.toFixed(2); $('#ed-sy').value = +s.z.toFixed(2); $('#ed-sz').value = +s.y.toFixed(2);
+  $('#ed-pct').value = 100;
+}
+const edCur = () => { const s = state.box.getSize(new THREE.Vector3()); return {x: s.x, y: s.z, z: s.y} };
+['x', 'y', 'z'].forEach(a => $('#ed-s' + a).addEventListener('input', () => {
+  if (!$('#ed-lock').checked || !state.box) return;
+  const cur = edCur(), v = +$('#ed-s' + a).value; if (!(v > 0) || !cur[a]) return;
+  const k = v / cur[a];
+  ['x', 'y', 'z'].filter(b => b !== a).forEach(b => { $('#ed-s' + b).value = +(cur[b] * k).toFixed(2) });
+  $('#ed-pct').value = +(k * 100).toFixed(2);
+}));
+$('#ed-pct').addEventListener('input', () => {
+  const k = +$('#ed-pct').value / 100; if (!(k > 0) || !state.box) return;
+  const cur = edCur(); ['x', 'y', 'z'].forEach(b => { $('#ed-s' + b).value = +(cur[b] * k).toFixed(2) });
+});
+$('#ed-size').onclick = () => {
+  if (!state.box) return;
+  const cur = edCur(), kx = +$('#ed-sx').value / cur.x, ky = +$('#ed-sy').value / cur.y, kz = +$('#ed-sz').value / cur.z;
+  if (![kx, ky, kz].every(k => k > 0 && isFinite(k))) { edMsg('<span class="warn">Misure non valide.</span>'); return }
+  if ([kx, ky, kz].every(k => Math.abs(k - 1) < 1e-6)) { edMsg('Le misure sono già queste.'); return }
+  const s = (v, k) => fmt(v * k, 2);
+  edTransform('Cambio le misure', new THREE.Matrix4().makeScale(kx, kz, ky),
+    `Misure: ${s(cur.x, kx)} × ${s(cur.y, ky)} × ${s(cur.z, kz)} mm.`);
+};
+
+/* --- rotazioni e specchio */
+document.querySelectorAll('#p-edit [data-rot]').forEach(b => b.onclick = () => {
+  const [a, deg] = b.dataset.rot.split(',');
+  edTransform('Ruoto', new THREE.Matrix4().makeRotationAxis(W_AXIS[a], THREE.MathUtils.degToRad(+deg)), `Ruotato di ${deg}° attorno a ${a.toUpperCase()}.`);
+});
+$('#ed-rot').onclick = () => {
+  const deg = +$('#ed-ang').value, a = $('#ed-axis').value;
+  if (!isFinite(deg) || !deg) return;
+  edTransform('Ruoto', new THREE.Matrix4().makeRotationAxis(W_AXIS[a], THREE.MathUtils.degToRad(deg)), `Ruotato di ${fmt(deg, 1)}° attorno a ${a.toUpperCase()}.`);
+};
+document.querySelectorAll('#p-edit [data-mir]').forEach(b => b.onclick = () => {
+  const a = b.dataset.mir, m = {x: [-1, 1, 1], y: [1, 1, -1], z: [1, -1, 1]}[a];
+  edTransform('Specchio', new THREE.Matrix4().makeScale(...m), `Specchiato lungo ${a.toUpperCase()}.`);
+});
+
+/* --- appoggia una faccia sul piatto */
+function edFlatOn(on) {
+  edit.flat = on;
+  $('#ed-flat').classList.toggle('on', on);
+  $('#ed-flat').textContent = on ? 'Tocca la faccia da mettere sotto…' : 'Appoggia una faccia sul piatto';
+  if (on) { state.measure = false; $('#t-measure').classList.remove('on') }
+}
+$('#ed-flat').onclick = async () => { if (!edit.flat && !(await ensureEditable())) return; edFlatOn(!edit.flat); if (edit.flat) await ensureBVH() };
+let edDown = null;
+renderer.domElement.addEventListener('pointerdown', e => { edDown = [e.clientX, e.clientY] });
+renderer.domElement.addEventListener('pointerup', async e => {
+  if (!edit.flat || !edDown || Math.hypot(e.clientX - edDown[0], e.clientY - edDown[1]) > 6 || !model) return;
+  await ensureBVH();
+  const rc = renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster();
+  ray.setFromCamera(new THREE.Vector2((e.clientX - rc.left) / rc.width * 2 - 1, -(e.clientY - rc.top) / rc.height * 2 + 1), camera);
+  ray.firstHitOnly = true;
+  const hit = ray.intersectObject(model, false)[0];
+  if (!hit || !hit.face) return;
+  // normale media della zona intorno (le scansioni hanno facce piatte «rugose»): triangoli vicini con normale simile
+  const g = edit.geo, P = g.attributes.position.array, I = g.index.array, inv = model.matrixWorld.clone().invert();
+  const hp = hit.point.clone().applyMatrix4(inv), n0 = hit.face.normal.clone(), r = scDiag() / 15 / unitScale();
+  const acc = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), nn = new THREE.Vector3();
+  for (let t = 0; t < I.length; t += 3) {
+    a.fromArray(P, I[t] * 3); if (a.distanceToSquared(hp) > r * r) continue;
+    b.fromArray(P, I[t + 1] * 3); c.fromArray(P, I[t + 2] * 3);
+    nn.subVectors(b, a).cross(c.sub(a));   // lungo = 2 × area
+    if (nn.lengthSq() && nn.clone().normalize().dot(n0) > 0.97) acc.add(nn);
+  }
+  const nl = acc.lengthSq() ? acc.normalize() : n0;
+  const nw = nl.clone().transformDirection(model.matrixWorld);
+  edFlatOn(false);
+  const q = new THREE.Quaternion().setFromUnitVectors(nw, new THREE.Vector3(0, -1, 0));
+  edTransform('Appoggio sul piatto', new THREE.Matrix4().makeRotationFromQuaternion(q), 'Fatto: la faccia toccata ora è appoggiata sul piatto.');
+});
+
+/* --- taglio */
+function edCutPlaneWorld() {
+  const ax = $('#ed-cax').value, n = W_AXIS[ax].clone(), f = +$('#ed-cpos').value / 1000;
+  const b = state.box, lo = n.dot(b.min), hi = n.dot(b.max), d0 = Math.min(lo, hi), d1 = Math.max(lo, hi);
+  // per Y la direzione nella vista è −z: «prima» = verso chi guarda dal davanti
+  return {n, d: d0 + (d1 - d0) * f, from: d0, to: d1};
+}
+function edCutLabel() {
+  if (!state.box) return;
+  const p = edCutPlaneWorld();
+  $('#ed-cpv').textContent = fmt(p.d - p.from, 1) + ' / ' + fmt(p.to - p.from, 1);
+  if (edit.cutPlane) edPreview(true);
+}
+function edPreview(on) {
+  if (!on || !state.box) {
+    if (edit.cutPlane) { scene.remove(edit.cutPlane); edit.cutPlane.geometry.dispose(); edit.cutPlane.material.dispose(); edit.cutPlane = null }
+    clip.normal.set(0, -1, 0); setCut();
+    return;
+  }
+  const p = edCutPlaneWorld(), size = state.box.getSize(new THREE.Vector3()).length() * 0.75;
+  if (!edit.cutPlane) {
+    edit.cutPlane = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({color: 0xe07b1c, transparent: true, opacity: 0.25, side: THREE.DoubleSide, depthWrite: false}));
+    edit.cutPlane.renderOrder = 4; scene.add(edit.cutPlane);
+  }
+  const c = state.box.getCenter(new THREE.Vector3());
+  edit.cutPlane.scale.set(size, size, 1);
+  edit.cutPlane.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, 1), p.n);
+  edit.cutPlane.position.copy(c).addScaledVector(p.n, p.d - p.n.dot(c));
+  // anteprima: si nasconde la parte che va via
+  const keep = $('#ed-ckeep').value;
+  if (keep === 'split') { clip.normal.set(0, -1, 0); clip.constant = 1e9 }
+  else if (keep === 'below') { clip.normal.copy(p.n).negate(); clip.constant = p.d }
+  else { clip.normal.copy(p.n); clip.constant = -p.d }
+}
+['#ed-cax', '#ed-ckeep'].forEach(id => $(id).addEventListener('change', () => { edCutLabel(); edPreview(true) }));
+$('#ed-cpos').addEventListener('input', () => { edCutLabel(); edPreview(true) });
+$('#ed-cut').onclick = () => {
+  const p = edCutPlaneWorld(), keep = $('#ed-ckeep').value, cap = $('#ed-ccap').checked;
+  edRun('Taglio', g => {
+    // il piano nelle coordinate del file
+    const inv = pivot.matrixWorld.clone().invert();
+    const q = p.n.clone().multiplyScalar(p.d).applyMatrix4(inv);
+    const n = p.n.clone().transformDirection(inv);
+    const d = n.dot(q);
+    const below = () => ED.cutPlane(g, n, d, cap), above = () => ED.cutPlane(g, n.clone().negate(), -d, cap);
+    let geo, loops = 0;
+    if (keep === 'split') {
+      const A = below(), B = above();
+      const gap = Math.max(5, (p.to - p.from) * 0.08) / unitScale();
+      B.geo.translate(n.x * gap, n.y * gap, n.z * gap);
+      geo = ED.concat([A.geo, B.geo]); loops = A.loops;
+    } else { const r = keep === 'below' ? below() : above(); geo = r.geo; loops = r.loops }
+    edPreview(false);
+    return {geo, msg: `Tagliato${keep === 'split' ? ' in due pezzi (staccati per stamparli)' : ''}${cap ? `: ${loops} tapp${loops === 1 ? 'o' : 'i'} piatt${loops === 1 ? 'o' : 'i'} sul taglio` : ', taglio aperto'}.`};
+  });
+};
+
+/* --- forme: unisci, fora, parte comune */
+let TransformControlsCls = null;
+async function edGizmo() {
+  if (edit.gizmo) return edit.gizmo;
+  if (!TransformControlsCls) ({TransformControls: TransformControlsCls} = await import('three/addons/controls/TransformControls.js'));
+  const gz = new TransformControlsCls(camera, renderer.domElement);
+  gz.setSize(PHONE ? 1.35 : 1);
+  gz.addEventListener('dragging-changed', e => { controls.enabled = !e.value });
+  gz.addEventListener('objectChange', () => edToolDims(true));
+  scene.add(gz); edit.gizmo = gz;
+  return gz;
+}
+// la forma si vede anche attraverso il modello (per centrare un foro bisogna vederla tutta)
+const toolMat = new THREE.MeshStandardMaterial({color: 0xe07b1c, transparent: true, opacity: 0.4, roughness: 0.5, depthWrite: false, depthTest: false, side: THREE.DoubleSide});
+/** Baricentro della superficie (nella vista). */
+function edCentroid() {
+  const g = edit.geo || (model && model.isMesh ? model.geometry : null); if (!g) return null;
+  const P = g.attributes.position.array, I = g.index ? g.index.array : null, nt = I ? I.length / 3 : P.length / 9;
+  const a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), acc = new THREE.Vector3(); let A = 0;
+  for (let t = 0; t < nt; t++) {
+    a.fromArray(P, (I ? I[t * 3] : t * 3) * 3); b.fromArray(P, (I ? I[t * 3 + 1] : t * 3 + 1) * 3); c.fromArray(P, (I ? I[t * 3 + 2] : t * 3 + 2) * 3);
+    const m = a.clone().add(b).add(c).divideScalar(3), ar = b.sub(a).cross(c.sub(a)).length();
+    acc.addScaledVector(m, ar); A += ar;
+  }
+  return A ? acc.divideScalar(A).applyMatrix4(model.matrixWorld) : null;
+}
+function edToolShow(on) { ['#ed-tdims', '#ed-tmodes', '#ed-tops'].forEach(id => { $(id).hidden = !on }) }
+function edToolRemove() {
+  if (edit.gizmo) edit.gizmo.detach();
+  if (edit.tool) { scene.remove(edit.tool); edit.tool.geometry.dispose(); edit.tool = null }
+  if ($('#ed-tdims')) edToolShow(false);
+}
+/** Mostra (from = true) o applica le misure dei campi alla forma. */
+function edToolDims(from = false) {
+  const t = edit.tool; if (!t) return;
+  if (!t.geometry.boundingBox) t.geometry.computeBoundingBox();
+  const s = t.geometry.boundingBox.getSize(new THREE.Vector3());
+  if (from) { $('#ed-tw').value = +(s.x * Math.abs(t.scale.x)).toFixed(2); $('#ed-th').value = +(s.y * Math.abs(t.scale.y)).toFixed(2); $('#ed-td').value = +(s.z * Math.abs(t.scale.z)).toFixed(2); return }
+  const w = +$('#ed-tw').value, h = +$('#ed-th').value, d = +$('#ed-td').value;
+  if (!(w > 0 && h > 0 && d > 0)) return;
+  t.scale.set(w / s.x, h / s.y, d / s.z);
+}
+['#ed-tw', '#ed-th', '#ed-td'].forEach(id => $(id).addEventListener('change', () => edToolDims(false)));
+async function edToolPlace(geo, fromFile) {
+  edToolRemove();
+  geo.center();   // le frecce stanno al centro della forma
+  geo.computeBoundingBox();
+  const t = new THREE.Mesh(geo, toolMat); t.renderOrder = 6;
+  // in pianta sul baricentro del modello (sul pezzo, non nel vuoto tra due pezzi), in altezza a metà: un cilindro lo attraversa
+  t.position.copy(state.box.getCenter(new THREE.Vector3()));
+  const cg = edCentroid(); if (cg) { t.position.x = cg.x; t.position.z = cg.z }
+  t.userData.fromFile = !!fromFile;
+  scene.add(t); edit.tool = t;
+  const gz = await edGizmo(); gz.attach(t); gz.setMode('translate');
+  document.querySelectorAll('#ed-tmodes [data-gz]').forEach(x => x.classList.toggle('on', x.dataset.gz === 'translate'));
+  edToolShow(true); edToolDims(true);
+}
+$('#ed-shape-add').onclick = async () => {
+  if (!model || !state.box) return;
+  const kind = $('#ed-shape').value;
+  if (kind === 'file') { $('#ed-file').click(); return }
+  const s = state.box.getSize(new THREE.Vector3());
+  const base = Math.max(2, Math.round(Math.min(s.x, s.z) / 4));
+  const h = kind === 'cilindro' || kind === 'prisma' || kind === 'cono' ? Math.ceil(s.y * 1.2) : kind === 'toro' ? Math.max(1, Math.round(base / 3)) : base;
+  const w = kind === 'toro' ? base * 2 : base;
+  await edToolPlace(ED.primitive(kind, w, h, w), false);
+  $('#ed-thint').textContent = kind === 'cilindro' ? 'Il cilindro attraversa tutto il modello: «Fora» fa un foro passante. Misure nei campi sopra (diametro = larghezza).'
+    : 'Sposta la forma con le frecce (con due dita giri la vista), poi scegli Unisci o Fora. Resta lì per altri fori.';
+};
+$('#ed-file').onchange = async e => {
+  const f = e.target.files[0]; e.target.value = ''; if (!f || !model) return;
+  try {
+    busy('Apro il file da aggiungere…', f.name, 0.1);
+    const ext = await fileExt(f);
+    const {obj, info} = await readObject(f, ext);
+    // nella vista: mm e Y in alto, come il modello
+    const k = info.unitMM || ({mm: 1, cm: 10, m: 1000, in: 25.4}[UNIT_AUTO[ext] || 'mm']);
+    const M = new THREE.Matrix4().makeScale(k, k, k);
+    if (Z_UP.has(ext)) M.premultiply(new THREE.Matrix4().makeRotationX(-Math.PI / 2));
+    const r = ED.flatten(obj, M, {sampleTex});
+    disposeTree(obj); if (info.lightGeo) info.lightGeo.dispose();
+    const g = ED.weld(r.geo); r.geo.dispose();
+    g.computeBoundingBox(); const bb = g.boundingBox, c = bb.getCenter(new THREE.Vector3());
+    g.translate(-c.x, -bb.min.y, -c.z); g.computeVertexNormals();
+    busy('');
+    await edToolPlace(g, true);
+    $('#ed-thint').textContent = `«${f.name}» è la forma arancione: mettila dove vuoi, poi Unisci (un pezzo solo), Fora o Aggiungi senza fondere.`;
+  } catch (err) { busy(''); edMsg(`<span class="warn">Non riesco ad aprire «${escapeHtml(f.name)}»: ${escapeHtml(err.message || String(err))}</span>`) }
+};
+document.querySelectorAll('#ed-tmodes [data-gz]').forEach(b => b.onclick = () => {
+  if (!edit.gizmo) return; edit.gizmo.setMode(b.dataset.gz);
+  document.querySelectorAll('#ed-tmodes [data-gz]').forEach(x => x.classList.toggle('on', x === b));
+});
+$('#ed-tdrop').onclick = () => {
+  const t = edit.tool; if (!t) return;
+  t.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(t); t.position.y -= b.min.y;
+};
+$('#ed-tcenter').onclick = () => {
+  const t = edit.tool; if (!t || !state.box) return;
+  t.updateMatrixWorld(true); const b = new THREE.Box3().setFromObject(t), c = state.box.getCenter(new THREE.Vector3()), tc = b.getCenter(new THREE.Vector3());
+  t.position.add(c.sub(tc));
+};
+$('#ed-tdel').onclick = () => { edToolRemove(); $('#ed-thint').textContent = 'Forma tolta.' };
+document.querySelectorAll('#ed-tops [data-op]').forEach(b => b.onclick = () => {
+  const t = edit.tool; if (!t) return;
+  const op = b.dataset.op;
+  const big = (state.tris || 0) > 400000;
+  const label = {unisci: 'Unisco', sottrai: 'Foro', interseca: 'Tengo la parte comune', accosta: 'Aggiungo'}[op];
+  edRun(label, async g => {
+    if (big && op !== 'accosta') busy(label + '…', 'modello pesante: può volerci un minuto', 0.4);
+    await tick();
+    t.updateMatrixWorld(true); pivot.updateMatrixWorld(true);
+    const M = pivot.matrixWorld.clone().invert().multiply(t.matrixWorld);
+    const tg = ED.bake(t.geometry.clone(), M);
+    let geo;
+    if (op === 'accosta') geo = ED.weld(ED.concat([g, tg]));
+    else geo = await ED.boolean(g, tg, op);
+    tg.dispose();
+    const chk = ED.edgeCheck(geo);
+    const tail = chk.closed ? ' Mesh chiusa ✓' : ` Restano ${chk.open + chk.nonManifold} lati da sistemare: prova «Chiudi i buchi».`;
+    return {geo, msg: {unisci: 'Unito in un pezzo solo.', sottrai: 'Forato.', interseca: 'Tenuta solo la parte comune.', accosta: 'Aggiunto come pezzo separato nello stesso file.'}[op] + (op === 'accosta' ? '' : tail)};
+  });
+});
+
+/* --- mesh: riduci, buchi, frammenti, facce, controllo */
+$('#ed-red').oninput = edButtons;
+$('#ed-reduce').onclick = () => edRun('Riduco i triangoli', async g => {
+  const target = Math.max(200, Math.round(ED.triCount(g) * +$('#ed-red').value / 100));
+  const pos = g.attributes.position.array.slice(), idx = g.index.array.slice(), col = g.attributes.color ? g.attributes.color.array.slice() : null;
+  const r = await workerJob({cmd: 'lighten', pos, idx, target, col}, [pos.buffer, idx.buffer].concat(col ? [col.buffer] : []));
+  const out = new THREE.BufferGeometry();
+  out.setAttribute('position', new THREE.BufferAttribute(r.pos, 3));
+  if (r.col) out.setAttribute('color', new THREE.BufferAttribute(r.col, 3));
+  out.setIndex(new THREE.BufferAttribute(r.idx, 1));
+  const geo = ED.compact(out);
+  const n = ED.triCount(geo);
+  return {geo, msg: `Ora ${n.toLocaleString('it-IT')} triangoli (prima ${ED.triCount(g).toLocaleString('it-IT')}). Riduzione veloce a griglia: sui dettagli fini usa «Migliora una mesh» se serve la massima qualità.`};
+});
+$('#ed-holes').onclick = () => edRun('Chiudo i buchi', g => {
+  const r = ED.fillHoles(g);
+  if (!r.filled) return {msg: r.skipped ? `C'è un bordo aperto enorme (${r.skipped}): meglio tagliare e chiudere con «Taglia».` : 'Nessun buco: la mesh è già chiusa ✓'};
+  const c = ED.edgeCheck(r.geo);
+  return {geo: r.geo, msg: `Chius${r.filled === 1 ? 'o 1 buco' : `i ${r.filled} buchi`}.${c.closed ? ' Mesh chiusa ✓' : ` Restano ${c.open + c.nonManifold} lati irregolari.`}`};
+});
+$('#ed-islands').onclick = () => edRun('Tolgo i frammenti', g => {
+  const r = ED.removeIslands(g, 0.02);
+  if (!r.removed) return {msg: r.parts > 1 ? `${r.parts} pezzi, tutti abbastanza grandi: non tolgo niente.` : 'Un pezzo solo: niente frammenti.'};
+  return {geo: r.geo, msg: `Tolti ${r.removed} frammenti staccati (sotto il 2% del pezzo più grande).`};
+});
+$('#ed-flip').onclick = () => edRun('Giro le facce', g => ({geo: ED.flipFaces(g.clone()), msg: 'Facce girate (serve se lo slicer vede il modello «al rovescio»).'}));
+$('#ed-check').onclick = async () => {
+  if (!(await ensureEditable())) return;
+  busy('Controllo la mesh…', '', 0.4); await tick();
+  const c = ED.edgeCheck(edit.geo), parts = ED.components(edit.geo).counts.length;
+  busy('');
+  edMsg(c.closed ? `<span class="ok">Mesh chiusa ✓</span> ${parts > 1 ? `${parts} pezzi separati.` : 'Un pezzo solo.'} Pronta per lo slicer.`
+    : `<span class="warn">${c.open} lati aperti, ${c.nonManifold} lati con più di due facce.</span> ${parts} pezz${parts > 1 ? 'i' : 'o'}. Prova «Chiudi i buchi» e «Togli i frammenti».`);
+};
+
+function edTabShown(on) {
+  edit.shown = on;
+  if (!on) { edFlatOn(false); edPreview(false); if (edit.gizmo) edit.gizmo.visible = false; if (edit.tool) edit.tool.visible = false; return }
+  if (edit.gizmo) edit.gizmo.visible = true; if (edit.tool) edit.tool.visible = true;
+  edSizeFields(); edCutLabel(); edButtons();
+}
+edButtons();
+
+/* ====================================================================== Salva / converti */
+const svSel = new Set(['stl']);
+$('#sv-fmts').innerHTML = Object.entries(ED.FORMATS).map(([k, f]) => `<button class="chip${svSel.has(k) ? ' on' : ''}" data-f="${k}" aria-pressed="${svSel.has(k)}">${f.label}</button>`).join('');
+function svHint() {
+  const list = [...svSel].map(k => `<b>${ED.FORMATS[k].label}</b>: ${ED.FORMATS[k].hint}`);
+  $('#sv-hint').innerHTML = list.length ? list.join('<br>') : 'Scegli almeno un formato.';
+  $('#sv-go').disabled = !svSel.size;
+  $('#sv-go').textContent = svSel.size > 1 ? `Salva in ${svSel.size} formati` : 'Salva';
+}
+$('#sv-fmts').onclick = e => {
+  const k = e.target.dataset.f; if (!k) return;
+  if (svSel.has(k)) svSel.delete(k); else svSel.add(k);
+  e.target.classList.toggle('on', svSel.has(k)); e.target.setAttribute('aria-pressed', svSel.has(k));
+  svHint();
+};
+const svBase = () => (state.name || 'modello').replace(/\.[^.]+$/, '').replace(/[^\p{L}\p{N} ._-]+/gu, '-').slice(0, 60).trim() || 'modello';
+function svShow() {
+  const cur = $('#sv-name').value.trim();
+  if (!cur || cur === 'modello' || cur === svShow.last) $('#sv-name').value = svShow.last = svBase() + (edit.undo.length ? ' modificato' : '');
+  $('#sv-col').disabled = !state.hasOrig;
+  svHint();
+}
+
+/** Geometria saldata da salvare: print = unità scelta, Z in alto; gfx = metri, Y in alto. */
+function svGeometry(space, unit, withColor) {
+  pivot.updateMatrixWorld(true);
+  const M = new THREE.Matrix4();
+  if (space === 'print') { const k = ED.UNITS[unit].k; M.set(k, 0, 0, 0, 0, 0, -k, 0, 0, k, 0, 0, 0, 0, 0, 1) }   // vista (x, y, z) → (x, −z, y)
+  else M.makeScale(0.001, 0.001, 0.001);
+  const o = flatOpts(); if (!withColor) { o.sampleTex = null; o.matOf = () => material }
+  const r = ED.flatten(model, M, o);
+  const g = ED.weld(r.geo); r.geo.dispose();
+  if (!withColor) g.deleteAttribute('color');
+  return g;
+}
+
+/** Scena per GLB / GLTF / USDZ: il modello originale con i suoi materiali se non è stato modificato, sennò la mesh con i colori. */
+function svGfxScene(fmt, withColor) {
+  pivot.updateMatrixWorld(true);
+  const wrap = new THREE.Group();
+  const toStd = m => {
+    if (!m || m.isMeshStandardMaterial) return m;
+    const s = new THREE.MeshStandardMaterial({color: m.color ? m.color.clone() : 0xffffff, map: m.map || null, vertexColors: !!m.vertexColors,
+      transparent: !!m.transparent, opacity: m.opacity ?? 1, side: THREE.DoubleSide, roughness: 0.6, metalness: 0});
+    s.name = m.name; return s;
+  };
+  if (!model.userData.edEditable && state.hasOrig && withColor) {
+    const clone = model.clone(true), src = [], dst = [];
+    model.traverse(o => src.push(o)); clone.traverse(o => dst.push(o));
+    src.forEach((o, i) => {
+      const d = dst[i];
+      if (o.userData.scMask) { d.visible = false; return }
+      if (!o.isMesh) return;
+      const m = originalMats.get(o) || o.material;
+      d.material = Array.isArray(m) ? m.map(x => fmt === 'usdz' ? toStd(x) : x) : (fmt === 'usdz' ? toStd(m) : m);
+      if (o === model && state.full) d.geometry = state.full;
+    });
+    wrap.matrixAutoUpdate = false;
+    wrap.matrix.makeScale(0.001, 0.001, 0.001).multiply(pivot.matrixWorld);
+    wrap.add(clone);
+    return wrap;
+  }
+  const g = svGeometry('gfx', 'mm', withColor);
+  g.computeVertexNormals();
+  const colored = !!g.attributes.color;
+  const m = new THREE.MeshStandardMaterial({color: colored ? 0xffffff : new THREE.Color(state.color), vertexColors: colored, roughness: 0.6, metalness: 0.02});
+  const mesh = new THREE.Mesh(g, m); mesh.name = $('#sv-name').value.trim() || 'modello';
+  wrap.add(mesh);
+  return wrap;
+}
+
+/** Scrive un formato e lo manda a Download/Foto3D/<cartella>. Torna il messaggio. */
+async function svWrite(fmt, base, unit, withColor, folder = 'Convertiti') {
+  const F = ED.FORMATS[fmt], name = `${base}${fmt === 'stla' || fmt === 'plya' ? ' testo' : ''}.${F.ext}`;
+  busy('Preparo ' + F.label + '…', name, 0.2); await tick();
+  let blob;
+  if (F.space === 'gfx') {
+    const sceneOut = svGfxScene(fmt, withColor);
+    if (fmt === 'usdz') {
+      const {USDZExporter} = await import('three/addons/exporters/USDZExporter.js');
+      blob = new Blob([await new USDZExporter().parse(sceneOut)], {type: F.mime});
+    } else {
+      const {GLTFExporter} = await import('three/addons/exporters/GLTFExporter.js');
+      const out = await new GLTFExporter().parseAsync(sceneOut, {binary: fmt === 'glb', onlyVisible: true});
+      blob = fmt === 'glb' ? new Blob([out], {type: F.mime}) : new Blob([JSON.stringify(out)], {type: F.mime});
+    }
+  } else {
+    const g = svGeometry('print', unit, withColor && F.colors);
+    const nm = base;
+    switch (fmt) {
+      case 'stl': blob = ED.writeStl(g, nm); break;
+      case 'stla': blob = ED.writeStlAscii(g, nm); break;
+      case '3mf': { const {zipSync} = await import('three/addons/libs/fflate.module.js'); blob = ED.write3mf(g, unit, nm, zipSync); break }
+      case 'obj': blob = ED.writeObj(g, nm); break;
+      case 'ply': blob = ED.writePly(g, false); break;
+      case 'plya': blob = ED.writePly(g, true); break;
+      case 'off': blob = ED.writeOff(g); break;
+      case 'amf': blob = ED.writeAmf(g, unit, nm); break;
+      case 'wrl': blob = ED.writeWrl(g, nm); break;
+    }
+    g.dispose();
+  }
+  busy('Salvo…', name, 0.6);
+  return sendFile(blob, name, F.mime, folder);
+}
+
+$('#sv-go').onclick = async () => {
+  if (!model || !svSel.size) return;
+  let has = false; model.traverse(o => { if (o.isMesh) has = true });
+  if (!has) { $('#sv-msg').innerHTML = '<span class="warn">È una nuvola di punti: da qui si salvano solo mesh.</span>'; return }
+  const base = ($('#sv-name').value.trim() || svBase()).replace(/[\\/:*?"<>|]+/g, '-').slice(0, 80);
+  const unit = $('#sv-unit').value, col = $('#sv-col').checked && state.hasOrig;
+  const msgs = [];
+  $('#sv-go').disabled = true;
+  for (const f of [...svSel]) {
+    try { msgs.push(escapeHtml(await svWrite(f, base, unit, col))) }
+    catch (e) { msgs.push(`<span class="warn">${ED.FORMATS[f].label}: ${escapeHtml(e && e.message ? e.message : String(e))}</span>`) }
+  }
+  busy(''); $('#sv-go').disabled = false;
+  $('#sv-msg').innerHTML = msgs.join('<br>');
+};
+svHint();
 
 /* ====================================================================== video 360° (giro completo attorno al modello)
    La telecamera gira attorno al centro della vista alla stessa distanza e alla stessa altezza di adesso; la vista

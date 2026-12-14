@@ -111,6 +111,8 @@ val scaricaLibrerie by tasks.registering {
         "three-mesh-bvh@0.7.6/build/index.module.js" to "lib/three-mesh-bvh/build/index.module.js",
         // Banco 2D: unisci/sottrai/interseca e percorsi della fresa con raccordi veri
         "clipper-lib@6.4.2/clipper.js" to "lib/clipper/clipper.js",
+        // visore: unisci / fora con una forma (operazioni booleane su mesh)
+        "three-bvh-csg@0.0.16/build/index.module.js" to "lib/three-bvh-csg/build/index.module.js",
     ) + listOf(
         "controls/OrbitControls.js", "loaders/GLTFLoader.js", "utils/BufferGeometryUtils.js",
         "loaders/OBJLoader.js", "loaders/PLYLoader.js", "loaders/FBXLoader.js", "libs/fflate.module.js",
@@ -120,6 +122,8 @@ val scaricaLibrerie by tasks.registering {
         // GLB compressi (Draco, Meshopt) e luce d'ambiente per i colori originali
         "loaders/DRACOLoader.js", "libs/draco/gltf/draco_decoder.js", "libs/meshopt_decoder.module.js",
         "environments/RoomEnvironment.js",
+        // visore: salva / converti in GLB, GLTF, USDZ
+        "exporters/GLTFExporter.js", "exporters/USDZExporter.js", "utils/TextureUtils.js",
     ).associate { "three@0.160.0/examples/jsm/$it" to "lib/three/examples/jsm/$it" }
     val assets = file("src/main/assets")
     outputs.upToDateWhen { files.values.all { File(assets, it).length() > 0 } }

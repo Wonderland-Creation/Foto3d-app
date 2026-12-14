@@ -80,6 +80,26 @@ sezione, misura tra due punti, colori dei filamenti e viste rapide.
 - Da altre app: «Apri con → Foto3D» o «Condividi → Foto3D» su un file 3D. Le foto condivise invece
   vanno, come prima, in «Nuovo».
 
+### Scheda «Modifica»
+Vale per qualsiasi file aperto, non solo per i modelli generati. I file in più parti (OBJ, GLB, FBX…) alla prima
+modifica diventano un pezzo solo: texture e colori restano come colori sui vertici (sui modelli con pochi triangoli
+le texture fini si perdono; il GLB salvato *senza* modifiche tiene invece le texture originali).
+- **Misure**: X, Y, Z in mm, proporzionali o libere, o in percentuale.
+- **Ruota e specchia**: a 90° o di un angolo qualsiasi attorno a X, Y, Z; specchio lungo un asse (le facce restano
+  verso l'esterno). **Appoggia una faccia sul piatto**: tocchi la faccia che deve stare sotto.
+- **Taglia** con un piano orizzontale o verticale: tieni sotto, sopra o dividi in due pezzi staccati; il taglio si
+  chiude con una faccia piatta (anche con fori e più pezzi). L'anteprima nasconde la parte che va via.
+- **Forme**: cilindro, cubo, sfera, cono, prisma esagonale, anello, o un altro file 3D. Si sposta/ruota/scala con le
+  frecce e poi: Unisci, Fora, Tieni la parte comune, Aggiungi senza fondere. La forma resta per altri fori.
+- **Mesh**: riduci triangoli, chiudi i buchi, togli i frammenti staccati, gira le facce, controlla se è chiusa.
+- Annulla / Ripeti / Torna all'originale per ogni passo.
+
+### Scheda «Salva» (convertitore)
+Si scelgono uno o più formati: STL (binario o testo), 3MF (con colori), OBJ, PLY (binario o testo), GLB, GLTF,
+USDZ, OFF, AMF, WRL. Unità a scelta (mm, cm, m, pollici) per i formati da stampa, con Z verso l'alto e il pezzo
+al centro del piatto; GLB, GLTF e USDZ in metri con Y verso l'alto. I file vanno in Download/Foto3D/Convertiti.
+FBX e STEP non si scrivono: FBX è chiuso (Autodesk), STEP non si ricava da una mesh di triangoli.
+
 ### Scheda «Scolpisci» (scalpello a mano)
 Un dito scolpisce, due dita girano e ingrandiscono la vista (anche a scalpello acceso: il tratto appena
 iniziato dal primo dito si toglie da solo quando appoggi il secondo). Sul PC: tasto sinistro scolpisce,

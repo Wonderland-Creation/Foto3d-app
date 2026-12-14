@@ -89,7 +89,8 @@ fun ViewerScreen(vm: AppViewModel) {
 }
 
 /**
- * Ponte del visore: riceve a pezzi il «Video 360°» (salvato in Film/Foto3D) e il modello scolpito (Download/Foto3D/Scolpite).
+ * Ponte del visore: riceve a pezzi il «Video 360°» (salvato in Film/Foto3D) e i modelli scolpiti o convertiti
+ * (Download/Foto3D/Scolpite, Download/Foto3D/Convertiti).
  * Gira sul thread del ponte JavaScript (non quello dell'interfaccia), quindi può scrivere su disco.
  */
 private class ViewerBridge(private val ctx: Context) {
@@ -141,23 +142,32 @@ private class ViewerBridge(private val ctx: Context) {
     fun filePezzo(b64: String) { fOut?.write(Base64.decode(b64, Base64.DEFAULT)) }
 
     @JavascriptInterface
-    fun fileFine(nome: String, mime: String): String {
+    fun fileFine(nome: String, mime: String): String = fileFineIn(nome, mime, "Scolpite")
+
+    /** Come fileFine, ma nella sottocartella scelta dalla pagina (solo quelle note: niente percorsi arbitrari). */
+    @JavascriptInterface
+    fun fileFineIn(nome: String, mime: String, cartella: String): String {
         fOut?.close(); fOut = null
         val f = fTmp ?: return "Salvataggio non riuscito."
         fTmp = null
-        val safe = nome.replace(Regex("[\\\\/:*?\"<>|]+"), "-").ifBlank { "modello scolpito.stl" }
+        val dir = cartella.takeIf { it in CARTELLE } ?: "Scolpite"
+        val safe = nome.replace(Regex("[\\\\/:*?\"<>|]+"), "-").ifBlank { "modello.stl" }
         return try {
             val cv = ContentValues().apply {
                 put(MediaStore.Downloads.DISPLAY_NAME, safe)
                 put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
-                put(MediaStore.Downloads.RELATIVE_PATH, "Download/Foto3D/Scolpite")
+                put(MediaStore.Downloads.RELATIVE_PATH, "Download/Foto3D/$dir")
             }
             val uri = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv)
                 ?: return "Salvataggio non riuscito."
             ctx.contentResolver.openOutputStream(uri)?.use { o -> f.inputStream().use { it.copyTo(o) } }
-            "Salvato in Download/Foto3D/Scolpite: $safe"
+            "Salvato in Download/Foto3D/$dir: $safe"
         } catch (e: Throwable) {
             "Salvataggio non riuscito: ${e.message ?: e.javaClass.simpleName}"
         } finally { f.delete() }
+    }
+
+    private companion object {
+        val CARTELLE = setOf("Scolpite", "Convertiti", "Modificati")
     }
 }

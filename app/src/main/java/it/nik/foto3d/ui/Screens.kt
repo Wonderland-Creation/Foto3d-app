@@ -195,7 +195,7 @@ private fun subtitle(s: Screen) = when (s) {
     Screen.History -> "I tuoi modelli"
     Screen.Settings -> "Motori, modelli e qualità"
     is Screen.Detail -> "Modello"
-    Screen.Viewer -> "Apri e misura file 3D"
+    Screen.Viewer -> "Apri, modifica e converti file 3D"
     Screen.Images -> "Dal testo a un'immagine, offline"
     is Screen.Compose -> "Aggiungi oggetti al modello"
     Screen.Library -> "Modelli veri da cui attingere"
@@ -545,7 +545,7 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
         if (has3mf) Button({ vm.shareIntent(j.id, "3mf")?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) { Text("Invia 3MF (Bambu Handy, Studio…)") }
         OutlinedButton({ vm.shareIntent(j.id, "stl")?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) { Text("Invia STL") }
         OutlinedButton({ vm.saveToDownloads(j.id) }, Modifier.fillMaxWidth()) { Text("Salva in Download/Foto3D") }
-        OutlinedButton({ vm.openViewer(j.id) }, Modifier.fillMaxWidth()) { Text("Apri nel visore (misure, sezione, colori)") }
+        OutlinedButton({ vm.openViewer(j.id) }, Modifier.fillMaxWidth()) { Text("Apri nel visore (misure, modifica, converti)") }
         OutlinedButton({ vm.fixFromJob(j.id) }, Modifier.fillMaxWidth()) { Text("Clean Studio · pulisci e confronta con la foto") }
         if (vm.hasDiagnostics(j.id)) OutlinedButton({ vm.shareDiagnostics(j.id)?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) {
             Text("Condividi diagnosi scontorno (zip)")
