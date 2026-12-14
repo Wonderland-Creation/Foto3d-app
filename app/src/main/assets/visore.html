@@ -1940,13 +1940,14 @@ async function ensureEditable() {
   if (!has) { edMsg('<span class="warn">Questo file è una nuvola di punti (o solo linee): non ha una superficie da modificare. Prima trasformala in mesh con «Migliora una mesh».</span>'); return false }
   busy('Preparo il modello per le modifiche…', 'unisco le parti e tengo i colori', 0.2); await tick();
   const inv = pivot.matrixWorld.clone().invert();
+  const hadMoves = edit.undo.length;   // misure/rotazioni fatte sul file intatto: restano, l'annulla riparte da qui
   const r = ED.flatten(model, inv, flatOpts());
   busy('Preparo il modello per le modifiche…', 'saldo i vertici', 0.6); await tick();
   const g = ED.weld(r.geo); r.geo.dispose();
   edApply(g, true);
   edit.undo = []; edit.redo = []; edit.orig = ED.snapshot(g);
   busy('');
-  if (r.parts > 1 || r.textured) edMsg(`Il file aveva ${r.parts} part${r.parts > 1 ? 'i' : 'e'}: ora è un pezzo solo${r.textured ? ', con le texture riportate come colori sui vertici' : ''}.`);
+  if (r.parts > 1 || r.textured || hadMoves) edMsg(`${r.parts > 1 ? `Il file aveva ${r.parts} parti: ora è un pezzo solo` : 'Modello unito in un pezzo solo'}${r.textured ? ', con le texture riportate come colori sui vertici' : ''}.${hadMoves ? ' Le modifiche di prima restano; «Annulla» riparte da qui.' : ''}`);
   edButtons();
   return true;
 }
@@ -2041,19 +2042,23 @@ function edButtons() {
   const tris = state.tris >= 1e6 ? fmt(state.tris / 1e6, 2) + ' mln' : Math.round(state.tris || 0).toLocaleString('it-IT');
   $('#ed-state').innerHTML = !model ? '–' : pts && !parts ? '<span class="warn">Nuvola di punti: niente superficie da modificare.</span>'
     : model.userData.edEditable ? `Pezzo unico · ${tris} triangoli${edit.undo.length ? ` · ${edit.undo.length} modific${edit.undo.length > 1 ? 'he' : 'a'}` : ''}`
-    : parts > 1 ? `File in ${parts} parti · ${tris} triangoli: alla prima modifica diventano un pezzo solo.` : `${tris} triangoli`;
+    : edit.undo.length ? `${parts > 1 ? `File in ${parts} parti` : 'Modello'} · ${tris} triangoli · ${edit.undo.length} modific${edit.undo.length > 1 ? 'he' : 'a'} (materiali e texture intatti)`
+    : parts > 1 ? `File in ${parts} parti · ${tris} triangoli. Misure, rotazioni e specchio non toccano le texture; taglio, forme e riparazioni lo uniscono in un pezzo solo.` : `${tris} triangoli`;
   const n = Math.round((state.tris || 0) * +$('#ed-red').value / 100);
   $('#ed-redv').textContent = $('#ed-red').value;
   $('#ed-redn').textContent = n >= 1e6 ? fmt(n / 1e6, 2) + ' mln' : n.toLocaleString('it-IT');
 }
 
+/** Stato per annulla/ripeti: la geometria (modello unito) o solo la matrice dell'oggetto (file intatto). */
+const edState = () => model.userData.edEditable ? ED.snapshot(edit.geo) : {mat: model.matrix.toArray(), bytes: 128};
+const edRestore = u => { if (u.mat) edSetMat(u.mat); else edApply(ED.restore(u)) };
 $('#ed-undo').onclick = () => {
   const u = edit.undo.pop(); if (!u || !model) return;
-  edit.redo.push(ED.snapshot(edit.geo)); edApply(ED.restore(u)); edMsg('Annullato.');
+  edit.redo.push(edState()); edRestore(u); edMsg('Annullato.');
 };
 $('#ed-redo').onclick = () => {
   const u = edit.redo.pop(); if (!u || !model) return;
-  edit.undo.push(ED.snapshot(edit.geo)); edApply(ED.restore(u)); edMsg('Rifatto.');
+  edit.undo.push(edState()); edRestore(u); edMsg('Rifatto.');
 };
 let edResetArmed = 0;
 $('#ed-reset').onclick = () => {
@@ -2064,7 +2069,7 @@ $('#ed-reset').onclick = () => {
     return;
   }
   edResetArmed = 0; $('#ed-reset').textContent = 'Torna all\'originale';
-  edPush(ED.snapshot(edit.geo)); edApply(ED.restore(edit.orig));
+  edPush(edState()); edRestore(edit.orig);
   edMsg('Tornato al modello di partenza (si può annullare).');
 };
 
@@ -2074,7 +2079,38 @@ function edWorld(W) {
   const T = new THREE.Matrix4().makeTranslation(c.x, c.y, c.z).multiply(W).multiply(new THREE.Matrix4().makeTranslation(-c.x, -c.y, -c.z));
   return P.clone().invert().multiply(T).multiply(P);
 }
-const edTransform = (label, W, msg) => edRun(label, g => ({geo: ED.bake(g.clone(), edWorld(W)), msg}));
+/**
+ * Misure, rotazioni, specchio. Sul modello già unito si cambiano i vertici; sul file intatto (più parti, texture,
+ * materiali) si cambia solo la posizione dell'oggetto: niente si perde, e GLB/GLTF/USDZ escono con le texture vere.
+ */
+function edTransform(label, W, msg) {
+  if (!model || !state.box) return;
+  if (model.userData.edEditable) return edRun(label, g => ({geo: ED.bake(g.clone(), edWorld(W)), msg}));
+  let has = false; model.traverse(o => { if (o.isMesh) has = true });
+  if (!has) { edMsg('<span class="warn">Questo file è una nuvola di punti: non ha una superficie da modificare.</span>'); return }
+  if (model.matrixAutoUpdate) { model.updateMatrix(); model.matrixAutoUpdate = false }
+  const s = edState();
+  if (!edit.orig) edit.orig = s;
+  edPush(s);
+  model.matrix.premultiply(edWorld(W));
+  edAfterMatrix();
+  edMsg(msg);
+}
+function edSetMat(arr) {
+  model.matrixAutoUpdate = false;
+  model.matrix.fromArray(arr);
+  edAfterMatrix();
+}
+function edAfterMatrix() {
+  model.matrixWorldNeedsUpdate = true;
+  state.vol = null;   // il volume letto dal file non vale più (scala)
+  clearMeasure();
+  const before = state.box.clone();
+  place(false);
+  const d0 = before.getSize(new THREE.Vector3()).length(), d1 = state.box.getSize(new THREE.Vector3()).length();
+  if (Math.abs(d1 / (d0 || 1) - 1) > 0.1) refit();
+  edSizeFields(); edButtons(); edCutLabel();
+}
 
 /* --- misure */
 function edSizeFields() {
@@ -2127,7 +2163,7 @@ function edFlatOn(on) {
   $('#ed-flat').textContent = on ? 'Tocca la faccia da mettere sotto…' : 'Appoggia una faccia sul piatto';
   if (on) { state.measure = false; $('#t-measure').classList.remove('on') }
 }
-$('#ed-flat').onclick = async () => { if (!edit.flat && !(await ensureEditable())) return; edFlatOn(!edit.flat); if (edit.flat) await ensureBVH() };
+$('#ed-flat').onclick = async () => { if (!model) return; edFlatOn(!edit.flat); if (edit.flat) await ensureBVH() };
 let edDown = null;
 renderer.domElement.addEventListener('pointerdown', e => { edDown = [e.clientX, e.clientY] });
 renderer.domElement.addEventListener('pointerup', async e => {
@@ -2136,20 +2172,24 @@ renderer.domElement.addEventListener('pointerup', async e => {
   const rc = renderer.domElement.getBoundingClientRect(), ray = new THREE.Raycaster();
   ray.setFromCamera(new THREE.Vector2((e.clientX - rc.left) / rc.width * 2 - 1, -(e.clientY - rc.top) / rc.height * 2 + 1), camera);
   ray.firstHitOnly = true;
-  const hit = ray.intersectObject(model, false)[0];
-  if (!hit || !hit.face) return;
+  const hit = ray.intersectObject(model, true).find(h => h.face && !h.object.userData.scMask);
+  if (!hit) return;
   // normale media della zona intorno (le scansioni hanno facce piatte «rugose»): triangoli vicini con normale simile
-  const g = edit.geo, P = g.attributes.position.array, I = g.index.array, inv = model.matrixWorld.clone().invert();
-  const hp = hit.point.clone().applyMatrix4(inv), n0 = hit.face.normal.clone(), r = scDiag() / 15 / unitScale();
+  const obj = hit.object, g = obj === model && edit.geo ? edit.geo : obj.geometry;
+  const P = g.attributes.position.array, I = g.index ? g.index.array : null, nI = I ? I.length : P.length / 3;
+  const inv = obj.matrixWorld.clone().invert();
+  const hp = hit.point.clone().applyMatrix4(inv), n0 = hit.face.normal.clone(), r = scDiag() / 15 / (obj.matrixWorld.getMaxScaleOnAxis() || 1);
   const acc = new THREE.Vector3(), a = new THREE.Vector3(), b = new THREE.Vector3(), c = new THREE.Vector3(), nn = new THREE.Vector3();
-  for (let t = 0; t < I.length; t += 3) {
-    a.fromArray(P, I[t] * 3); if (a.distanceToSquared(hp) > r * r) continue;
-    b.fromArray(P, I[t + 1] * 3); c.fromArray(P, I[t + 2] * 3);
+  const vi = k => I ? I[k] : k;
+  for (let t = 0; t < nI; t += 3) {
+    a.fromArray(P, vi(t) * 3); if (a.distanceToSquared(hp) > r * r) continue;
+    b.fromArray(P, vi(t + 1) * 3); c.fromArray(P, vi(t + 2) * 3);
     nn.subVectors(b, a).cross(c.sub(a));   // lungo = 2 × area
     if (nn.lengthSq() && nn.clone().normalize().dot(n0) > 0.97) acc.add(nn);
   }
   const nl = acc.lengthSq() ? acc.normalize() : n0;
-  const nw = nl.clone().transformDirection(model.matrixWorld);
+  // normale nella vista (con la matrice delle normali: vale anche con scale diverse sugli assi)
+  const nw = nl.clone().applyMatrix3(new THREE.Matrix3().getNormalMatrix(obj.matrixWorld)).normalize();
   edFlatOn(false);
   const q = new THREE.Quaternion().setFromUnitVectors(nw, new THREE.Vector3(0, -1, 0));
   edTransform('Appoggio sul piatto', new THREE.Matrix4().makeRotationFromQuaternion(q), 'Fatto: la faccia toccata ora è appoggiata sul piatto.');
@@ -2208,7 +2248,9 @@ $('#ed-cut').onclick = () => {
       geo = ED.concat([A.geo, B.geo]); loops = A.loops;
     } else { const r = keep === 'below' ? below() : above(); geo = r.geo; loops = r.loops }
     edPreview(false);
-    return {geo, msg: `Tagliato${keep === 'split' ? ' in due pezzi (staccati per stamparli)' : ''}${cap ? `: ${loops} tapp${loops === 1 ? 'o' : 'i'} piatt${loops === 1 ? 'o' : 'i'} sul taglio` : ', taglio aperto'}.`};
+    const how = !loops ? ': il piano non attraversava il modello, è stata tolta solo la parte oltre il piano'
+      : cap ? `: ${loops} tapp${loops === 1 ? 'o' : 'i'} piatt${loops === 1 ? 'o' : 'i'} sul taglio` : ', taglio aperto';
+    return {geo, msg: `Tagliato${keep === 'split' ? ' in due pezzi (staccati per stamparli)' : ''}${how}.`};
   });
 };
 

@@ -81,9 +81,10 @@ sezione, misura tra due punti, colori dei filamenti e viste rapide.
   vanno, come prima, in «Nuovo».
 
 ### Scheda «Modifica»
-Vale per qualsiasi file aperto, non solo per i modelli generati. I file in più parti (OBJ, GLB, FBX…) alla prima
-modifica diventano un pezzo solo: texture e colori restano come colori sui vertici (sui modelli con pochi triangoli
-le texture fini si perdono; il GLB salvato *senza* modifiche tiene invece le texture originali).
+Vale per qualsiasi file aperto, non solo per i modelli generati. Misure, rotazioni, specchio e «appoggia sul
+piatto» non toccano il file: parti, materiali e texture restano veri (anche nel GLB, GLTF e USDZ salvati).
+Taglio, forme e riparazioni invece uniscono il file in un pezzo solo: texture e colori diventano colori sui
+vertici (sui modelli con pochi triangoli le texture fini si perdono).
 - **Misure**: X, Y, Z in mm, proporzionali o libere, o in percentuale.
 - **Ruota e specchia**: a 90° o di un angolo qualsiasi attorno a X, Y, Z; specchio lungo un asse (le facce restano
   verso l'esterno). **Appoggia una faccia sul piatto**: tocchi la faccia che deve stare sotto.
