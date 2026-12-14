@@ -638,6 +638,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     var macEngines by mutableStateOf<List<MacClient.Engine>?>(null)
     var macMessage by mutableStateOf("Non verificato")
+
+    // PC: server privato a parte (motori che restano solo sul PC di casa), stesso protocollo del Mac
+    var pcUrl by mutableStateOf(prefs.getString("pcUrl", "") ?: "")
+        private set
+    var pcEngines by mutableStateOf<List<MacClient.Engine>?>(null)
+    var pcMessage by mutableStateOf("Non verificato")
+
+    /** Server che fa girare un motore remoto: «pc:…» il PC, altrimenti il Mac. */
+    private fun remoteUrl(engine: String) = if (engine.startsWith("pc:")) pcUrl else macUrl
+    private fun remoteName(engine: String) = if (engine.startsWith("pc:")) "PC" else "Mac"
     /** A che punto sono i lavori sul Mac (fase, avanzamento, quanto manca). Dichiarato prima di init: lo usa il polling. */
     val macRun = mutableStateMapOf<String, MacRun>()
     /** Rinvii automatici già fatti per lavoro (Mac riavviato o lavoro perso). */
@@ -669,6 +679,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             else j
         }
         checkMac()
+        checkPc()
         viewModelScope.launch { delay(4000); fetchHeadV2() }  // dopo l'avvio, senza rallentarlo
         // lavori sul Mac rimasti a metà: se le foto non erano arrivate si rimandano da sole, altrimenti si riprende a seguirli
         jobs.values.filter { it.isRunning && !it.isPhone }.forEach { reviveMac(it.id) }
@@ -1239,6 +1250,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------ opzioni
     fun engineOptions(): List<EngineOption> {
         val list = ArrayList<EngineOption>()
+        pcEngines?.forEach { list.add(EngineOption("pc:${it.id}", "PC · ${it.label}", it.note, true)) }
         macEngines?.forEach { list.add(EngineOption("mac:${it.id}", "Mac · ${it.label}", it.note, true)) }
         list.add(EngineOption("phone-sg", "Telefono · TripoSG (alta fedeltà)",
             if (sgReady) "Forma molto più precisa · ${sgTokens} gettoni · ${sgSteps} passi · ${if (sgFull && sgHasFull) "piena precisione" else if (sgPrec == "q16" && sgHasQ16) "16 bit" else if (sgPrec == "q8" && sgHasQ8) "8 bit" else "veloce"}"
@@ -1256,6 +1268,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         list.add(EngineOption("phone-mech", "Telefono · Pezzo meccanico (misure)",
             "Viti, perni, alberi, distanziali: cilindri e filetti ISO esatti dalla sagoma. Metti la quota reale.", true))
         if (macEngines == null) list.add(EngineOption("mac:trellis", "Mac · TRELLIS.2", "Mac non raggiungibile", false))
+        if (pcEngines == null && pcUrl.isNotBlank()) list.add(EngineOption("pc:?", "PC · motori privati", "PC non raggiungibile", false))
         return list
     }
 
@@ -1265,6 +1278,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (engineKey == "phone-sg") Up.PZ else defaultUp()  // TripoSG lavora già nel sistema dell'app
 
     fun updateMacUrl(u: String) { macUrl = u; prefs.edit().putString("macUrl", u.trim()).apply() }
+    fun updatePcUrl(u: String) { pcUrl = u; prefs.edit().putString("pcUrl", u.trim()).apply() }
+
+    fun checkPc() {
+        if (pcUrl.isBlank()) { pcEngines = null; pcMessage = "Indirizzo del PC non impostato"; return }
+        pcMessage = "Verifica…"
+        viewModelScope.launch(Dispatchers.IO) {
+            val r = runCatching { MacClient(pcUrl).engines() }
+            withContext(Dispatchers.Main) {
+                pcEngines = r.getOrNull()
+                pcMessage = if (r.isSuccess) "Collegato ✓ · " + r.getOrNull().orEmpty().joinToString { it.label }
+                    else "Non raggiungibile (${r.exceptionOrNull()?.message ?: "errore"})"
+            }
+        }
+    }
     fun setRes(r: Int) { resolution = r; prefs.edit().putInt("res", r).apply() }
     var refineSurface by mutableStateOf(prefs.getBoolean("refine", true))
         private set
@@ -1746,7 +1773,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             j.isLike -> likeReady
             j.isSg -> sgReady
             j.isPhone -> phoneReady
-            else -> macUrl.isNotBlank()
+            else -> remoteUrl(j.engine).isNotBlank()
         }
 
     /** Rifà da capo un lavoro fermato o finito male: stesse foto, stesso motore e parametri; via i file a metà. */
@@ -3260,7 +3287,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     step(id, "Invio foto al Mac…" + if (attempt > 1) " (tentativo $attempt di 5)" else "")
                     setMac(id) { macStage(it, 0) }
                 }
-                rid = MacClient(macUrl).submit(photos, 0, j.engine.removePrefix("mac:"), j.name, j.params) { p ->
+                rid = MacClient(remoteUrl(j.engine)).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params) { p ->
                     Stop.check()
                     viewModelScope.launch(Dispatchers.Main) { progress[id] = p; macRun[id]?.let { macRun[id] = it.copy(stagePct = p) } }
                 }
@@ -3323,7 +3350,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val j = jobs[id] ?: return
             val rid = j.remoteId ?: return resendMac(id, "riferimento mancante")
             val s = try {
-                MacClient(macUrl).status(rid)
+                MacClient(remoteUrl(j.engine)).status(rid)
             } catch (e: MacClient.Gone) {
                 return resendMac(id, "non lo conosce più, forse è stato riavviato")
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -3333,7 +3360,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val down = ((System.currentTimeMillis() - since) / 1000).toInt()
                 if (down > 2 * 3600) throw Exception("Il Mac non risponde da 2 ore (${e.message}). Quando è di nuovo acceso, «Rifai».")
                 withContext(Dispatchers.Main) {
-                    jobs[id]?.let { update(it.copy(step = "Mac non raggiungibile da ${fmtTime(down)}: riprovo da solo (acceso, stessa Wi-Fi?)"), false) }
+                    jobs[id]?.let { update(it.copy(step = "${remoteName(j.engine)} non raggiungibile da ${fmtTime(down)}: riprovo da solo (acceso, stessa Wi-Fi?)"), false) }
                 }
                 delay(if (down < 60) 2000 else 10_000); continue
             }
@@ -3367,7 +3394,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     }
                     val shown = when {
                         q > 0 -> "In coda sul Mac, posizione $q"
-                        serverStep.isNotBlank() -> "Mac: $serverStep"
+                        serverStep.isNotBlank() -> "${remoteName(j.engine)}: $serverStep"
                         else -> "Calcolo sul Mac…"
                     }
                     withContext(Dispatchers.Main) {
@@ -3390,7 +3417,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val j = jobs[id] ?: return
         val rid = j.remoteId ?: return
         val dir = store.dir(id)
-        val c = MacClient(macUrl)
+        val c = MacClient(remoteUrl(j.engine))
         withContext(Dispatchers.Main) { step(id, "Scarico il modello…") }
         val r = s.getJSONObject("result")
         val files = r.optJSONArray("files")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
@@ -3762,9 +3789,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             work(id, Dispatchers.IO) {
                 try {
-                    MacClient(macUrl).reprocess(j.remoteId ?: throw Exception("Lavoro Mac senza riferimento"), params)
+                    MacClient(remoteUrl(j.engine)).reprocess(j.remoteId ?: throw Exception("Lavoro ${remoteName(j.engine)} senza riferimento"), params)
                     pollMac(id)
-                } catch (e: Throwable) { withContext(Dispatchers.Main) { fail(id, Exception("Mac: ${e.message}")) } }
+                } catch (e: Throwable) { withContext(Dispatchers.Main) { fail(id, Exception("${remoteName(j.engine)}: ${e.message}")) } }
             }
         }
     }

@@ -268,7 +268,7 @@ private fun HomeScreen(vm: AppViewModel) {
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { vm.pickVideo(it) }
     val options = vm.engineOptions()
     var engineKey by rememberSaveable { mutableStateOf(vm.defaultEngine()) }
-    LaunchedEffect(vm.macEngines, vm.phoneReady, vm.sgReady) {
+    LaunchedEffect(vm.macEngines, vm.pcEngines, vm.phoneReady, vm.sgReady) {
         if (options.none { it.key == engineKey && it.enabled }) engineKey = vm.defaultEngine()
     }
     var name by rememberSaveable { mutableStateOf("") }
@@ -910,6 +910,21 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Button({ vm.checkMac() }) { Text("Verifica") }
                 Spacer(Modifier.width(12.dp))
                 Text(vm.macMessage, style = MaterialTheme.typography.bodyMedium)
+            }
+        }
+
+        Section("PC (motori privati)", Ico.Laptop) {
+            OutlinedTextField(
+                vm.pcUrl, { vm.updatePcUrl(it) }, Modifier.fillMaxWidth(),
+                label = { Text("Indirizzo del PC") }, placeholder = { Text("192.168.1.30:8010") }, singleLine = true,
+                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
+            )
+            Hint("È l'indirizzo che mostra avvia.bat sul PC (cartella Foto3D-PC). I motori del PC restano sul PC: " +
+                "l'app manda solo le foto e riceve il modello.")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Button({ vm.checkPc() }) { Text("Verifica") }
+                Spacer(Modifier.width(12.dp))
+                Text(vm.pcMessage, style = MaterialTheme.typography.bodyMedium)
             }
         }
 
