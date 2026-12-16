@@ -471,7 +471,7 @@ private fun DetailScreen(vm: AppViewModel, id: String) {
                     }
                     Hint(if (j.isPhone) "Puoi uscire dall'app o spegnere lo schermo: il calcolo continua e l'avanzamento è nella notifica. " +
                             "Non chiuderla dalle app recenti."
-                         else "Puoi chiudere l'app: il Mac continua e il risultato lo ritrovi nello Storico.")
+                         else "Puoi chiudere l'app: il ${vm.remoteName(j.engine)} continua e il risultato lo ritrovi nello Storico.")
                     StopButtons(vm, j)
                 }
                 val img = remember(id) {
@@ -771,7 +771,7 @@ private fun StopButtons(vm: AppViewModel, j: Job) {
     val ghost = !vm.isComputing(j.id)
     Spacer(Modifier.height(12.dp))
     if (ghost && !j.isPhone) {
-        Hint("Nessuno sta seguendo questo lavoro sul Mac (app chiusa a metà). «Riprendi»: se le foto non erano arrivate le rimanda, " +
+        Hint("Nessuno sta seguendo questo lavoro sul ${vm.remoteName(j.engine)} (app chiusa a metà). «Riprendi»: se le foto non erano arrivate le rimanda, " +
             "altrimenti riprende a seguirlo.")
         Button({ vm.reviveMac(j.id) }, Modifier.fillMaxWidth()) { Text("Riprendi") }
         Spacer(Modifier.height(8.dp))
