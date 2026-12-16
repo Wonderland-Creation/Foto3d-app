@@ -922,8 +922,15 @@ private fun SettingsScreen(vm: AppViewModel) {
                 label = { Text("Indirizzo del PC") }, placeholder = { Text("192.168.1.30:8010") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
-            Hint("È l'indirizzo che mostra avvia.bat sul PC (cartella Foto3D-PC). I motori del PC restano sul PC: " +
+            Hint("È l'indirizzo che mostra l'icona «Foto3D PC» sul PC (cartella Foto3D-PC). I motori del PC restano sul PC: " +
                 "l'app manda solo le foto e riceve il modello.")
+            Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
+                Switch(vm.pcGpu, { vm.updatePcGpu(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Usa la scheda video del PC «a pezzi»", Modifier.weight(1f))
+            }
+            Hint("Il modello non sta nella scheda video: i suoi pezzi ci salgono uno alla volta. Molto più veloce del " +
+                "solo processore. Se la scheda non basta, il PC rifà da solo sul processore. Spenta: sempre processore.")
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 Button({ vm.checkPc() }) { Text("Verifica") }
                 Spacer(Modifier.width(12.dp))

@@ -1281,6 +1281,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateMacUrl(u: String) { macUrl = u; prefs.edit().putString("macUrl", u.trim()).apply() }
     fun updatePcUrl(u: String) { pcUrl = u; prefs.edit().putString("pcUrl", u.trim()).apply() }
+    /** Opzione: il PC usa la sua scheda video «a pezzi» (blocchi del modello caricati uno alla volta), se ce la fa. */
+    var pcGpu by mutableStateOf(prefs.getBoolean("pcGpu", true))
+        private set
+    fun updatePcGpu(on: Boolean) { pcGpu = on; prefs.edit().putBoolean("pcGpu", on).apply() }
 
     fun checkPc() {
         if (pcUrl.isBlank()) { pcEngines = null; pcMessage = "Indirizzo del PC non impostato"; return }
@@ -3290,7 +3294,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     step(id, "Invio foto al $rn…" + if (attempt > 1) " (tentativo $attempt di 5)" else "")
                     setMac(id) { macStage(it, 0) }
                 }
-                rid = MacClient(remoteUrl(j.engine)).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params) { p ->
+                val extra = if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()
+                rid = MacClient(remoteUrl(j.engine)).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra) { p ->
                     Stop.check()
                     viewModelScope.launch(Dispatchers.Main) { progress[id] = p; macRun[id]?.let { macRun[id] = it.copy(stagePct = p) } }
                 }
