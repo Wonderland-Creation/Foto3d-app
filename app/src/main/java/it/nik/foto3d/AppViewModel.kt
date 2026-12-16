@@ -1402,6 +1402,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ------------------------------------------------------------------ foto
+    /** Un PNG scontornato (sfondo trasparente) salvato in JPEG diventava NERO dove era trasparente: il motore del
+     *  Mac/PC vedeva il soggetto su fondo nero e ricostruiva solo i contorni (16/12/2026, neonato in bianco e nero).
+     *  La parte trasparente diventa bianca, come lo sfondo che si aspettano i motori. */
+    private fun onWhite(b: Bitmap): Bitmap {
+        if (!b.hasAlpha()) return b
+        val out = Bitmap.createBitmap(b.width, b.height, Bitmap.Config.ARGB_8888)
+        android.graphics.Canvas(out).apply { drawColor(android.graphics.Color.WHITE); drawBitmap(b, 0f, 0f, null) }
+        b.recycle()
+        return out
+    }
+
     fun pickPhotos(uris: List<Uri>) {
         if (uris.isEmpty()) return
         viewModelScope.launch(Dispatchers.IO) {
@@ -1409,7 +1420,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val files = ArrayList<File>(); val th = ArrayList<ImageBitmap>()
             for ((i, u) in uris.take(8).withIndex()) {
                 try {
-                    val bmp = Segmenter.decode(ctx, u, 2048) // già raddrizzata secondo l'EXIF
+                    val bmp = onWhite(Segmenter.decode(ctx, u, 2048)) // già raddrizzata secondo l'EXIF
                     val f = File(dir, "photo_$i.jpg")
                     f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
                     copyFocal(u, f)
