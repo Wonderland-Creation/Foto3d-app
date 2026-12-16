@@ -15,11 +15,23 @@ RIQUADRO_PIENO = 0.83        # il soggetto riempie il suo rettangolo come un qua
 RIQUADRO_BORDO = 0.65        # ...e ne occupa anche il contorno: è un riquadro, non una figura
 
 
+def bordo_uniforme(img: Image.Image) -> bool:
+    """Foto già scontornata (bordo tutto bianco, grigio o trasparente): la forma lunga è solo la tela."""
+    a = np.asarray(img.convert("RGBA")).astype(np.float32)
+    if a.shape[0] < 8 or a.shape[1] < 8:
+        return False
+    ring = np.concatenate([a[0], a[-1], a[:, 0], a[:, -1]])
+    if (ring[:, 3] < 16).mean() > 0.95:
+        return True
+    rgb = ring[:, :3]
+    return float((np.abs(rgb - np.median(rgb, axis=0)).max(axis=1) < 12).mean()) > 0.95
+
+
 def verifica_foto(img: Image.Image):
     """None se va bene, altrimenti il motivo in parole."""
     w, h = img.size
     r = max(w, h) / max(1, min(w, h))
-    if r >= RAPPORTO_SCREENSHOT:
+    if r >= RAPPORTO_SCREENSHOT and not bordo_uniforme(img):
         return (f"La foto è {w}×{h} (rapporto {r:.2f}:1): sembra uno screenshot del telefono, non una foto. "
                 "Il motore ricostruirebbe lo schermo e verrebbe una lastra. Manda l'immagine vera "
                 "(dalla galleria dell'app o ritagliata sul soggetto).")

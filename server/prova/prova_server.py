@@ -14,7 +14,13 @@ tmp = Path(tempfile.mkdtemp())
 from PIL import Image  # noqa: E402
 
 Image.new("RGB", (600, 800), (200, 100, 50)).save(tmp / "foto.jpg")
-Image.new("RGB", (600, 1400)).save(tmp / "screen.jpg")
+import numpy as np  # noqa: E402
+# screenshot vero: barra di stato e interfaccia fino ai bordi (non una tela uniforme)
+Image.fromarray(np.random.default_rng(0).integers(0, 255, (1400, 600, 3), dtype=np.uint8)).save(tmp / "screen.jpg")
+# ritaglio già scontornato su tela alta e bianca: NON è uno screenshot
+_t = Image.new("RGB", (688, 1504), "white")
+_t.paste((150, 180, 210), (150, 400, 550, 1200))
+_t.save(tmp / "ritaglio_alto.jpg")
 F = str(QUI / "motore_finto.py")
 PY = sys.executable
 cfg = {"nome": "Prova", "lavori": str(tmp / "lavori"), "engines": {
@@ -72,6 +78,8 @@ ok(c.post(f"/api/jobs/{jid}/reprocess", data=dict(dim_mm="50", flat_base="false"
 ok(abs(server.jobs[jid]["result"]["dimensioni_mm"][2] - 50) < 0.1, "nuova misura 50 mm")
 _, s, _ = lavoro("trellis_stampa", foto="screen.jpg")
 ok(s["status"] == "error" and "screenshot" in s["error"], "screenshot fermato prima del motore")
+_, s, _ = lavoro("trellis_stampa", foto="ritaglio_alto.jpg")
+ok(s["status"] == "done", f"ritaglio su tela alta bianca accettato ({s.get('error')})")
 if os.name != "nt":
     _, s, _ = lavoro("oom")
     ok(s["status"] == "error" and "memoria" in s["error"], "memoria finita spiegata")
