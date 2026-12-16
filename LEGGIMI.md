@@ -251,7 +251,8 @@ Il Mac non serve. Se vuoi usarlo come motore in più (TRELLIS.2, qualità alta) 
    generatore di immagini (SDXS) per il telefono, circa 3 GB, e controlla che diano gli stessi risultati
    degli originali.
 2. Crea l'APK con **Android Studio** sul Mac (Open → cartella del repository → Build → Build APK(s)) e installalo.
-3. Avvia `start.sh`. Nell'app: Opzioni → indirizzo del Mac → Verifica, poi **«Scarica modello dal Mac»** e
+3. Avvia il server (icona **Foto3D server**, vedi `server/LEGGIMI.md`; il vecchio `start.sh` funziona ancora).
+   Nell'app: Opzioni → indirizzo del Mac → Verifica, poi **«Scarica modello dal Mac»** e
    **«Scarica il generatore dal Mac»**.
 Da quel momento il telefono genera 3D e immagini da solo: senza internet, senza Mac, senza GitHub.
 

@@ -1,0 +1,52 @@
+{
+  "nome": "Mac",
+  "porta": 8000,
+  "lavori": "~/foto3d-server/lavori",
+  "mobile_dir": "~/foto3d/mobile",
+  "engines": {
+    "trellis_stampa": {
+      "label": "TRELLIS.2 – stampa",
+      "note": "Solo forma, senza colori: il più indicato per stampare",
+      "python": "~/foto3d/trellis-mac/.venv/bin/python",
+      "cwd": "~/foto3d/trellis-mac",
+      "args": ["generate.py", "{image}", "--no-texture", "--output", "{outdir}/raw"],
+      "up_axis": "y",
+      "fasi": 2,
+      "output_ext": ".glb",
+      "timeout_s": 14400
+    },
+    "trellis_hd": {
+      "label": "TRELLIS.2 – alta definizione",
+      "note": "Più dettaglio, più lento e più memoria (sperimentale)",
+      "python": "~/foto3d/trellis-mac/.venv/bin/python",
+      "cwd": "~/foto3d/trellis-mac",
+      "args": ["generate.py", "{image}", "--no-texture", "--pipeline-type", "1024_cascade", "--output", "{outdir}/raw"],
+      "up_axis": "y",
+      "fasi": 3,
+      "output_ext": ".glb",
+      "timeout_s": 21600
+    },
+    "trellis": {
+      "label": "TRELLIS.2 – con colori",
+      "note": "Forma + texture: molto più lento, utile per vedere i colori",
+      "python": "~/foto3d/trellis-mac/.venv/bin/python",
+      "cwd": "~/foto3d/trellis-mac",
+      "args": ["generate.py", "{image}", "--output", "{outdir}/raw"],
+      "up_axis": "y",
+      "fasi": 3,
+      "output_ext": ".glb",
+      "timeout_s": 21600
+    },
+    "triposr": {
+      "label": "TripoSR – veloce",
+      "note": "30-60 s, retro meno dettagliato",
+      "python": "~/foto3d/TripoSR/.venv/bin/python",
+      "cwd": "~/foto3d/TripoSR",
+      "args": ["run.py", "{image}", "--output-dir", "{outdir}", "--device", "cpu", "--model-save-format", "glb"],
+      "up_axis": "z",
+      "output_ext": ".glb",
+      "timeout_s": 1800
+    }
+  },
+  "postprocess": {"default_max_mm": 80}
+}

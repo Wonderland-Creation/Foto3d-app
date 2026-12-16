@@ -1,0 +1,103 @@
+"""Prova del server senza motori veri: python prova/prova_server.py (gira su Mac, Windows e Linux).
+Un motore finto stampa barre di tqdm e scrive un modello; si controllano avanzamento, risultato, misure,
+foto-screenshot, memoria finita (non su Windows), tempo massimo, motore non pronto e ripresa dopo un riavvio."""
+import json
+import os
+import sys
+import tempfile
+import time
+from pathlib import Path
+
+QUI = Path(__file__).resolve().parent
+sys.path.insert(0, str(QUI.parent))
+tmp = Path(tempfile.mkdtemp())
+from PIL import Image  # noqa: E402
+
+Image.new("RGB", (600, 800), (200, 100, 50)).save(tmp / "foto.jpg")
+Image.new("RGB", (600, 1400)).save(tmp / "screen.jpg")
+F = str(QUI / "motore_finto.py")
+PY = sys.executable
+cfg = {"nome": "Prova", "lavori": str(tmp / "lavori"), "engines": {
+    "trellis_stampa": {"label": "Finto", "python": PY, "cwd": str(tmp), "args": [F, "{image}", "{outdir}/raw", "ok"],
+                       "up_axis": "y", "fasi": 2, "timeout_s": 120},
+    "oom": {"label": "Pesante", "python": PY, "args": [F, "{image}", "{outdir}", "oom"]},
+    "lento": {"label": "Lento", "python": PY, "args": [F, "{image}", "{outdir}", "lento"], "timeout_s": 3},
+    "rotto": {"label": "Rotto", "python": str(tmp / "non-esiste" / "python")},
+}}
+(tmp / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
+os.environ["FOTO3D_CONFIG"] = str(tmp / "config.json")
+
+from fastapi.testclient import TestClient  # noqa: E402
+import server  # noqa: E402
+
+server.start()
+c = TestClient(server.app)
+errori = []
+
+
+def ok(cond, msg):
+    print(("OK   " if cond else "ERRORE ") + msg, flush=True)
+    if not cond:
+        errori.append(msg)
+
+
+def lavoro(engine, foto="foto.jpg", **kw):
+    with open(tmp / foto, "rb") as fh:
+        r = c.post("/api/jobs", files=[("files", fh)], data=dict(engine=engine, **kw))
+    if r.status_code != 200:
+        return r.status_code, r.json(), []
+    jid = r.json()["id"]
+    visti = []
+    for _ in range(600):
+        s = c.get(f"/api/jobs/{jid}").json()
+        visti.append(s)
+        if s["status"] in ("done", "error"):
+            break
+        time.sleep(0.1)
+    return jid, s, visti
+
+
+conf = c.get("/api/config").json()
+ok(conf["name"] == "Prova" and len(conf["engines"]) == 4, "config: nome e motori")
+ok(conf["engines"][3]["note"].startswith("NON PRONTO"), "motore senza Python segnalato")
+jid, s, visti = lavoro("trellis_stampa", dim_mm="120")
+ok(s["status"] == "done", f"lavoro finito ({s.get('error')})")
+r = s.get("result") or {}
+ok(abs(r.get("dimensioni_mm", [0, 0, 0])[2] - 120) < 0.6, f"altezza 120 mm con la base piana: {r.get('dimensioni_mm')}")
+ok(r.get("chiusa") is True, "superficie chiusa")
+ok(any("pezzetti" in a for a in r.get("avvisi", [])), "briciola tolta")
+ok(any("fase 2 di 2" in (v.get("step") or "") for v in visti), "fasi lette dalle barre di tqdm")
+ok(c.get(f"/api/jobs/{jid}/files/modello.stl").status_code == 200, "STL scaricabile")
+ok(c.post(f"/api/jobs/{jid}/reprocess", data=dict(dim_mm="50", flat_base="false")).json()["ok"], "rifinitura di nuovo")
+ok(abs(server.jobs[jid]["result"]["dimensioni_mm"][2] - 50) < 0.1, "nuova misura 50 mm")
+_, s, _ = lavoro("trellis_stampa", foto="screen.jpg")
+ok(s["status"] == "error" and "screenshot" in s["error"], "screenshot fermato prima del motore")
+if os.name != "nt":
+    _, s, _ = lavoro("oom")
+    ok(s["status"] == "error" and "memoria" in s["error"], "memoria finita spiegata")
+t0 = time.time()
+_, s, _ = lavoro("lento")
+ok(s["status"] == "error" and "tempo massimo" in s["error"] and time.time() - t0 < 25, f"tempo massimo ({s.get('error')})")
+code, body, _ = lavoro("rotto")
+ok(code == 503, "motore non pronto rifiutato subito")
+ok(c.get("/api/jobs/nessuno").status_code == 404, "lavoro sconosciuto = 404 (l'app rimanda)")
+
+# riavvio: un lavoro lasciato «running» riparte da solo
+j = dict(server.jobs[jid])
+j.update(id="riavvio", status="running", started=time.time(), riprese=0)
+d = tmp / "lavori" / "riavvio"
+d.mkdir()
+(d / "input_0.jpg").write_bytes((tmp / "foto.jpg").read_bytes())
+(d / "job.json").write_text(json.dumps(j), encoding="utf-8")
+server.jobs.clear()
+server.load_jobs()
+ok(server.jobs["riavvio"]["status"] == "queued", "lavoro interrotto rimesso in coda")
+server.wake.set()
+for _ in range(300):
+    if server.jobs["riavvio"]["status"] in ("done", "error"):
+        break
+    time.sleep(0.1)
+ok(server.jobs["riavvio"]["status"] == "done", "lavoro ripreso e finito dopo il riavvio")
+print(json.dumps(c.get("/api/salute").json(), ensure_ascii=False))
+print("TUTTO OK" if not errori else f"{len(errori)} ERRORI", flush=True)
+sys.exit(1 if errori else 0)

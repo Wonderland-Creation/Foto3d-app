@@ -908,7 +908,8 @@ private fun SettingsScreen(vm: AppViewModel) {
                 label = { Text("Indirizzo del Mac") }, placeholder = { Text("192.168.1.23:8000") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
-            Hint("È l'indirizzo che mostra start.sh sul Mac. Fuori casa: indirizzo Tailscale del Mac.")
+            Hint("È l'indirizzo che mostra l'icona «Foto3D server» sul Mac (o il vecchio start.sh). Fuori casa: indirizzo Tailscale del Mac. " +
+                "Mentre calcola il Mac non va in stop da solo; un lavoro interrotto da un riavvio riparte da solo sul Mac.")
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 Button({ vm.checkMac() }) { Text("Verifica") }
                 Spacer(Modifier.width(12.dp))

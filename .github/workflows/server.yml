@@ -1,0 +1,33 @@
+# Prova del server Foto3D (quello del Mac e del PC) su macOS, Windows e Linux, con un motore finto.
+name: Prova server
+on:
+  push:
+    paths: ["server/**", ".github/workflows/server.yml"]
+  workflow_dispatch:
+jobs:
+  prova:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+        python: ["3.9", "3.12"]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with: { python-version: "${{ matrix.python }}" }
+      - name: Librerie del server
+        run: python -m pip install -q -r server/requirements.txt httpx
+      - name: Prova
+        working-directory: server
+        shell: bash
+        run: |
+          python prova/prova_server.py 2>&1 | tee prova.txt || { echo "::error title=Prova server ${{ matrix.os }} ${{ matrix.python }}::$(grep -E 'ERRORE|Error|Traceback' -A3 prova.txt | head -n 30 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Installatore del Mac (casa finta)
+        if: runner.os == 'macOS'
+        shell: bash
+        run: |
+          export HOME="$RUNNER_TEMP/casa"; mkdir -p "$HOME/Desktop"
+          bash server/mac/installa-mac.command </dev/null
+          test -x "$HOME/foto3d-server/venv/bin/python" && test -f "$HOME/foto3d-server/config.json" && test -x "$HOME/Desktop/Foto3D server.command"
+          bash -n "$HOME/foto3d-server/avvia.sh"

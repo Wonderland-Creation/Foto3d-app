@@ -1269,7 +1269,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             else likeWhy, likeOk))
         list.add(EngineOption("phone-mech", "Telefono · Pezzo meccanico (misure)",
             "Viti, perni, alberi, distanziali: cilindri e filetti ISO esatti dalla sagoma. Metti la quota reale.", true))
-        if (macEngines == null) list.add(EngineOption("mac:trellis", "Mac · TRELLIS.2", "Mac non raggiungibile", false))
+        if (macEngines == null && macUrl.isNotBlank()) list.add(EngineOption("mac:trellis", "Mac · TRELLIS.2", "Mac non raggiungibile", false))
         if (pcEngines == null && pcUrl.isNotBlank()) list.add(EngineOption("pc:?", "PC · motori privati", "PC non raggiungibile", false))
         return list
     }

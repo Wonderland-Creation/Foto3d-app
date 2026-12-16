@@ -8,8 +8,8 @@ on:
   push:
     # i rami di prova si compilano con «Verifica ramo» (senza pubblicare)
     branches: [main]
-    # il banco di prova ha il suo workflow: cambiarlo non deve ricompilare l'app
-    paths-ignore: ["tools/bench/**", ".github/workflows/banco.yml"]
+    # il banco di prova ha il suo workflow e il server gira sul Mac/PC: cambiarli non deve ricompilare l'app
+    paths-ignore: ["tools/bench/**", ".github/workflows/banco.yml", "server/**"]
   workflow_dispatch:
 permissions:
   contents: write
