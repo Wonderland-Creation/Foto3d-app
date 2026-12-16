@@ -26,4 +26,11 @@ class RemoteCheckTest {
     @Test fun missingDimsIsRejected() {
         assertNotNull(RemoteCheck.verdict("Mac", emptyList(), emptyList()))
     }
+
+    @Test fun degenerateCrossOfPlanesIsRejected() {
+        val v = RemoteCheck.verdict("PC", listOf(99.4f, 100f, 99f),
+            listOf("Nessuna quota: lato più lungo portato a 100 mm", "Modello degenere: occupa solo il 1.2% del suo ingombro (piani o lastre, non una figura)"))
+        assertNotNull(v)
+        assertTrue(v!!.contains("1.2%"))
+    }
 }

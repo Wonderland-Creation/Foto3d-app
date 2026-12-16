@@ -21,6 +21,11 @@ object RemoteCheck {
     fun verdict(machine: String, dimsMm: List<Float>, warnings: List<String>): String? {
         val d = dimsMm.filter { it.isFinite() && it > 0f }.sorted()
         if (d.size < 3) return "$PREFIX: il $machine non ha mandato le misure del modello, quindi non si può controllare. «Rifai»."
+        // il server misura quanto il modello riempie il suo ingombro: sotto il 2,5% sono piani, non una figura
+        warnings.firstOrNull { it.startsWith("Modello degenere") }?.let { w ->
+            return "$PREFIX: il $machine ha restituito una forma senza senso (${w.substringAfter(": ")}). " +
+                "Il motore ha prodotto numeri sbagliati: «Rifai». Se capita di nuovo, dimmelo."
+        }
         val ratio = d[0] / d[2]
         if (ratio >= FLAT_RATIO) return null
         val env = warnings.firstNotNullOfOrNull { missingModule.find(it)?.groupValues?.get(1) }
