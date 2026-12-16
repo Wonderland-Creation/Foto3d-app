@@ -11,6 +11,8 @@ jobs:
       matrix:
         os: [macos-latest, windows-latest, ubuntu-latest]
         python: ["3.9", "3.12"]
+        exclude:
+          - { os: ubuntu-latest, python: "3.9" }   # il runner Ubuntu non ha più il 3.9 (il Mac sì)
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5

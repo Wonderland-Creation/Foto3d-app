@@ -87,4 +87,4 @@ for e in server.available():
 "
 echo
 echo "Fatto. Per avviare: doppio clic su «Foto3D server» sulla Scrivania."
-read -r -p "Invio per chiudere"
+read -r -p "Invio per chiudere" || true
