@@ -120,6 +120,7 @@ fun App(vm: AppViewModel) {
             Screen.Library -> Screen.History
             Screen.Drawing -> Screen.Home
             Screen.MeshFix -> Screen.Home
+            Screen.Statue -> Screen.Home
             else -> Screen.Home
         }
     }
@@ -131,6 +132,7 @@ fun App(vm: AppViewModel) {
                 Screen.Library -> ({ vm.screen = Screen.History })
                 Screen.Drawing -> ({ vm.screen = Screen.Home })
                 Screen.MeshFix -> ({ vm.screen = Screen.Home })
+                Screen.Statue -> ({ vm.screen = Screen.Home })
                 else -> null
             }
             TopAppBar(
@@ -159,7 +161,7 @@ fun App(vm: AppViewModel) {
                     selectedTextColor = MaterialTheme.colorScheme.primary,
                 )
                 listOf(
-                    Triple(s == Screen.Home || s == Screen.Drawing || s == Screen.MeshFix, Ico.Camera, "Nuovo") to Screen.Home,
+                    Triple(s == Screen.Home || s == Screen.Drawing || s == Screen.MeshFix || s == Screen.Statue, Ico.Camera, "Nuovo") to Screen.Home,
                     Triple(s == Screen.History || s is Screen.Detail || s is Screen.Compose || s == Screen.Library, Ico.Stack, "Storico") to Screen.History,
                     Triple(s == Screen.Images, Ico.Sparkle, "Immagini") to Screen.Images,
                     Triple(s == Screen.Viewer, Ico.Cube, "Visore") to Screen.Viewer,
@@ -185,6 +187,7 @@ fun App(vm: AppViewModel) {
                 Screen.Library -> LibraryScreen(vm)
                 Screen.Drawing -> DrawingScreen(vm)
                 Screen.MeshFix -> MeshFixScreen(vm)
+                Screen.Statue -> StatueScreen(vm)
             }
         }
     }
@@ -201,6 +204,7 @@ private fun subtitle(s: Screen) = when (s) {
     Screen.Library -> "Modelli veri da cui attingere"
     Screen.Drawing -> "Banco 2D · disegno in millimetri"
     Screen.MeshFix -> "Clean Studio · diagnosi, pulizia, confronto"
+    Screen.Statue -> "Statua · forma pulita e definita"
 }
 
 @Composable
@@ -381,6 +385,9 @@ private fun HomeScreen(vm: AppViewModel) {
             OutlinedButton({ vm.screen = Screen.MeshFix }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Text("Clean Studio · pulisci e confronta una mesh")
             }
+            OutlinedButton({ vm.screen = Screen.Statue }, Modifier.fillMaxWidth().padding(top = 8.dp)) {
+                Text("Statua · forma grezza → figura pulita e definita")
+            }
         }
         Spacer(Modifier.height(24.dp))
     }
@@ -550,6 +557,7 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
         OutlinedButton({ vm.saveToDownloads(j.id) }, Modifier.fillMaxWidth()) { Text("Salva in Download/Foto3D") }
         OutlinedButton({ vm.openViewer(j.id) }, Modifier.fillMaxWidth()) { Text("Apri nel visore (misure, modifica, converti)") }
         OutlinedButton({ vm.fixFromJob(j.id) }, Modifier.fillMaxWidth()) { Text("Clean Studio · pulisci e confronta con la foto") }
+        OutlinedButton({ vm.stFromJob(j.id) }, Modifier.fillMaxWidth()) { Text("Statua · pulita e definita come una statuina") }
         if (vm.hasDiagnostics(j.id)) OutlinedButton({ vm.shareDiagnostics(j.id)?.let(ctx::startActivity) }, Modifier.fillMaxWidth()) {
             Text("Condividi diagnosi scontorno (zip)")
         }

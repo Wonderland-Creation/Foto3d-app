@@ -65,6 +65,7 @@ import it.nik.foto3d.engine.WebModels
 import it.nik.foto3d.mesh.Mesh
 import it.nik.foto3d.mesh.MeshIO
 import it.nik.foto3d.mesh.MeshImprove
+import it.nik.foto3d.mesh.Statue
 import it.nik.foto3d.mesh.MeshCheck
 import it.nik.foto3d.mesh.MeshDeviation
 import it.nik.foto3d.mesh.MeshRepair
@@ -104,6 +105,8 @@ sealed interface Screen {
     data object Drawing : Screen
     /** Miglioratore di mesh: pulizia, superficie rifatta chiusa, spigoli vivi */
     data object MeshFix : Screen
+    /** Statua: dalla forma grezza a una figura da statuina, pulita e definita */
+    data object Statue : Screen
 }
 
 /** Cosa mostrare nel visore 3D: un file dell'app (lavoro) o un file arrivato da un'altra app. */
@@ -4309,6 +4312,166 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     fixBusy = null
                     fixStep = if (e is OutOfMemoryError) "Memoria insufficiente: scegli un dettaglio più basso" else "Errore: ${e.message}"
                 }
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ Statua: forma pulita e definita
+    var stSrc by mutableStateOf<Uri?>(null)
+        private set
+    var stName by mutableStateOf("")
+        private set
+    /** 0 = leggera, 1 = media, 2 = forte */
+    var stLevel by mutableStateOf(prefs.getInt("stLevel", 1))
+        private set
+    fun updateStLevel(v: Int) { stLevel = v; prefs.edit().putInt("stLevel", v).apply() }
+    /** Pulizia: 0 = fine (tiene di più), 1 = media, 2 = forte (via anche le pieghe piccole) */
+    var stClean by mutableStateOf(prefs.getInt("stClean", 1))
+        private set
+    fun updateStClean(v: Int) { stClean = v; prefs.edit().putInt("stClean", v).apply() }
+    var stRes by mutableStateOf(prefs.getInt("stRes", 256))
+        private set
+    fun updateStRes(v: Int) { stRes = v; prefs.edit().putInt("stRes", v).apply() }
+    var stBusy by mutableStateOf<Float?>(null)
+        private set
+    var stStep by mutableStateOf("")
+        private set
+    var stNotes by mutableStateOf<List<String>>(emptyList())
+        private set
+    var stDevLines by mutableStateOf<List<String>>(emptyList())
+        private set
+    /** Visore: 0 = prima, 1 = dopo, 2 = differenze */
+    var stView by mutableStateOf(0)
+    var stMeshVersion by mutableStateOf(0)
+        private set
+    var stOut by mutableStateOf<File?>(null)
+        private set
+    private var stInMesh: Mesh? = null
+    private var stOutMesh: Mesh? = null
+    private var stHeat: FloatArray? = null
+    val stHasOut get() = stMeshVersion >= 0 && stOutMesh != null
+
+    fun stShown(): Mesh? {
+        stMeshVersion
+        return when (stView) {
+            0 -> stInMesh
+            1 -> stOutMesh ?: stInMesh
+            else -> stOutMesh?.let { m -> stHeat?.let { Mesh(m.pos, m.idx, it) } } ?: stInMesh
+        }
+    }
+
+    private fun stLoad(uri: Uri, name: String) {
+        stSrc = uri; stName = name; stOut = null; stNotes = emptyList(); stDevLines = emptyList()
+        stInMesh = null; stOutMesh = null; stHeat = null; stView = 0; stMeshVersion++
+        stStep = "Leggo il file…"
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val m = withContext(Dispatchers.IO) { fixRead(uri, name) }
+                withContext(Dispatchers.Main) {
+                    if (stSrc != uri) return@withContext
+                    stInMesh = m; stMeshVersion++
+                    stStep = "${"%,d".format(m.tCount)} triangoli: scegli quanto e premi «Fai la statua»."
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    stStep = if (e is OutOfMemoryError) "File troppo grande per la memoria del telefono" else "Non riesco a leggere il file: ${e.message}"
+                }
+            }
+        }
+    }
+
+    fun stPick(uri: Uri) {
+        val name = runCatching {
+            ctx.contentResolver.query(uri, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                if (c.moveToFirst()) c.getString(0) else null
+            }
+        }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/') ?: "modello"
+        stLoad(uri, name)
+    }
+
+    /** Apre la Statua con il modello di un lavoro. */
+    fun stFromJob(id: String) {
+        val j = jobs[id] ?: return
+        val f = listOf("preview.bin", "modello.stl").map { store.file(id, it) }.firstOrNull { it.exists() } ?: run {
+            toast = "Questo lavoro non ha ancora un modello"; return
+        }
+        screen = Screen.Statue
+        stLoad(Uri.fromFile(f), "${safeName(j)}.${if (f.extension == "bin") "stl" else f.extension}")
+    }
+
+    fun stRun() {
+        val uri = stSrc ?: return
+        if (stBusy != null) return
+        val name = stName
+        val base = when (stLevel) { 0 -> Statue.Options.LEGGERA; 2 -> Statue.Options.FORTE; else -> Statue.Options.MEDIA }
+        val o = Statue.Options(res = stRes, pulizia = when (stClean) { 0 -> 0.008f; 2 -> 0.018f; else -> 0.012f },
+            scala = base.scala, definizione = base.definizione, piani = base.piani, pieghe = base.pieghe)
+        stBusy = 0f; stStep = "Preparo…"; stNotes = emptyList(); stOut = null
+        viewModelScope.launch(Dispatchers.Default) {
+            try {
+                val t0 = System.currentTimeMillis()
+                val input = stInMesh ?: withContext(Dispatchers.IO) { fixRead(uri, name) }
+                val needMb = o.res.toLong() * o.res * o.res * 6 / 1_000_000 + input.tCount.toLong() * 80 / 1_000_000
+                awaitMemory(needMb, "") { msg -> viewModelScope.launch(Dispatchers.Main) { stStep = msg } }
+                val res = Statue.run(input, o) { st, p -> viewModelScope.launch(Dispatchers.Main) { stStep = st; stBusy = p * 0.85f } }
+                withContext(Dispatchers.Main) { stStep = "Misuro quanto è cambiata la forma…"; stBusy = 0.88f }
+                val dev = MeshDeviation.compare(input, res.mesh)
+                val heat = MeshDeviation.heat(dev.perVertex, dev.scale)
+                withContext(Dispatchers.Main) { stStep = "Salvo i file…" }
+                val fileBase = name.substringBeforeLast('.').replace(Regex("[^\\p{L}\\p{N} _-]"), "_").take(40).ifBlank { "modello" } + "_statua"
+                val dir = File(ctx.filesDir, "statue/" + System.currentTimeMillis()).apply { mkdirs() }
+                val m = res.mesh
+                MeshIO.writeStl(m, File(dir, "$fileBase.stl"))
+                runCatching { MeshIO.write3mf(m, File(dir, "$fileBase.3mf"), fileBase) }
+                runCatching { ScanExport.writeGlb(m, File(dir, "$fileBase.glb")) }
+                runCatching { ScanExport.writeObj(m, File(dir, "$fileBase.obj")) }
+                val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
+                withContext(Dispatchers.Main) {
+                    stOut = dir; stBusy = null; stNotes = res.notes
+                    stInMesh = input; stOutMesh = m; stHeat = heat; stDevLines = dev.lines()
+                    stView = 1; stMeshVersion++
+                    stStep = "Fatto in ${fmtTime(secs)}" + if (!res.watertight) " · attenzione: superficie non chiusa" else ""
+                }
+            } catch (e: Throwable) {
+                withContext(Dispatchers.Main) {
+                    stBusy = null
+                    stStep = if (e is OutOfMemoryError) "Memoria insufficiente: scegli un dettaglio più basso" else "Errore: ${e.message}"
+                }
+            }
+        }
+    }
+
+    fun stFile(ext: String): File? = stOut?.listFiles()?.firstOrNull { it.extension.equals(ext, true) }
+
+    fun stShare(ext: String): Intent? {
+        val f = stFile(ext) ?: return null
+        val uri = FileProvider.getUriForFile(ctx, "${ctx.packageName}.files", f)
+        val send = Intent(Intent.ACTION_SEND).apply {
+            type = when (ext) { "3mf" -> "model/3mf"; "glb" -> "model/gltf-binary"; "obj" -> "model/obj"; else -> "model/stl" }
+            putExtra(Intent.EXTRA_STREAM, uri)
+            addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+        return Intent.createChooser(send, "Invia ${ext.uppercase()} a…")
+    }
+
+    fun stSave() {
+        val dir = stOut ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val saved = ArrayList<String>()
+            for (f in dir.listFiles().orEmpty().sortedBy { it.extension }) {
+                val cv = ContentValues().apply {
+                    put(MediaStore.Downloads.DISPLAY_NAME, f.name)
+                    put(MediaStore.Downloads.MIME_TYPE, "application/octet-stream")
+                    put(MediaStore.Downloads.RELATIVE_PATH, "Download/Foto3D/Statue")
+                }
+                runCatching {
+                    val u = ctx.contentResolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv) ?: return@runCatching
+                    ctx.contentResolver.openOutputStream(u)?.use { out -> f.inputStream().use { it.copyTo(out) } }
+                    saved.add(f.extension.uppercase())
+                }
+            }
+            withContext(Dispatchers.Main) {
+                toast = if (saved.isEmpty()) "Salvataggio non riuscito" else "Salvati in Download/Foto3D/Statue: ${saved.joinToString()}"
             }
         }
     }
