@@ -29,6 +29,7 @@ import it.nik.foto3d.engine.MultiViewEngine
 import it.nik.foto3d.engine.Catalog
 import it.nik.foto3d.engine.DepthEngine
 import it.nik.foto3d.engine.Fidelity
+import it.nik.foto3d.engine.RemoteCheck
 import it.nik.foto3d.engine.HeadGraft
 import it.nik.foto3d.engine.SeedScreen
 import it.nik.foto3d.engine.HairSegmenter
@@ -647,7 +648,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Server che fa girare un motore remoto: «pc:…» il PC, altrimenti il Mac. */
     private fun remoteUrl(engine: String) = if (engine.startsWith("pc:")) pcUrl else macUrl
-    private fun remoteName(engine: String) = if (engine.startsWith("pc:")) "PC" else "Mac"
+    /** «PC» o «Mac»: chi calcola il lavoro. Tutti i testi dei lavori remoti passano da qui, mai «Mac» scritto fisso. */
+    fun remoteName(engine: String) = if (engine.startsWith("pc:")) "PC" else "Mac"
     /** A che punto sono i lavori sul Mac (fase, avanzamento, quanto manca). Dichiarato prima di init: lo usa il polling. */
     val macRun = mutableStateMapOf<String, MacRun>()
     /** Rinvii automatici già fatti per lavoro (Mac riavviato o lavoro perso). */
@@ -707,7 +709,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     mac != null -> {
                         val pct = macOverall(mac.id)
                         val left = macRemaining(mac.id)
-                        Notice(true, "${mac.name} — ${mac.step.ifBlank { "sul Mac" }}" +
+                        Notice(true, "${mac.name} — ${mac.step.ifBlank { "sul ${remoteName(mac.engine)}" }}" +
                             (pct?.let { " · ${(it * 100).toInt()}%" } ?: "") +
                             (left?.takeIf { it > 0 }?.let { " · mancano ~${fmtTime(roundEta(it))}" } ?: ""),
                             pct?.let { (it * 100).toInt() } ?: -1, macRun[mac.id]?.startedAt ?: runStart(mac.id))
@@ -3260,7 +3262,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             try {
                 submitAndPoll(id)
             } catch (e: Throwable) {
-                withContext(Dispatchers.Main) { fail(id, if (e is CancellationException) e else Exception(e.message ?: "Errore col Mac")) }
+                withContext(Dispatchers.Main) { fail(id, if (e is CancellationException) e else Exception(e.message ?: "Errore col ${jobs[id]?.let { remoteName(it.engine) } ?: "computer"}")) }
             } finally {
                 polling.remove(id)
             }
@@ -3275,7 +3277,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val j = jobs[id] ?: return
         val dir = store.dir(id)
         val photos = (0 until 8).map { File(dir, "input_$it.jpg") }.filter { it.exists() }
-        if (photos.isEmpty()) throw Exception("Foto del lavoro non trovate sul telefono: non si può mandare al Mac.")
+        val rn = remoteName(j.engine)
+        if (photos.isEmpty()) throw Exception("Foto del lavoro non trovate sul telefono: non si può mandare al $rn.")
         val sent = (macResends[id] ?: 0) + 1
         setMac(id) { MacRun(sent = sent, startedAt = macRun[id]?.startedAt ?: j.created) }
         var rid: String? = null
@@ -3284,7 +3287,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         for (attempt in 1..5) {
             try {
                 withContext(Dispatchers.Main) {
-                    step(id, "Invio foto al Mac…" + if (attempt > 1) " (tentativo $attempt di 5)" else "")
+                    step(id, "Invio foto al $rn…" + if (attempt > 1) " (tentativo $attempt di 5)" else "")
                     setMac(id) { macStage(it, 0) }
                 }
                 rid = MacClient(remoteUrl(j.engine)).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params) { p ->
@@ -3303,9 +3306,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        val remote = rid ?: throw Exception("Invio al Mac fallito dopo 5 tentativi: ${last?.message}. " +
-            "Controlla che il Mac sia acceso, sulla stessa Wi-Fi e con Foto3D avviato, poi «Rifai».")
-        withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(remoteId = remote, step = "Foto arrivate al Mac")) } }
+        val remote = rid ?: throw Exception("Invio al $rn fallito dopo 5 tentativi: ${last?.message}. " +
+            "Controlla che il $rn sia acceso, sulla stessa Wi-Fi e con il server Foto3D avviato, poi «Rifai».")
+        withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(remoteId = remote, step = "Foto arrivate al $rn")) } }
         setMac(id) { macStage(it, 1) }
         pollLoop(id)
     }
@@ -3313,10 +3316,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Il Mac ha perso il lavoro: rimanda le foto (al massimo 3 volte), altrimenti errore chiaro. */
     private suspend fun resendMac(id: String, why: String) {
         val n = (macResends[id] ?: 0) + 1
-        if (n > 3) throw Exception("Il Mac ha perso il lavoro per la terza volta ($why). Riavvia Foto3D sul Mac e premi «Rifai».")
+        val rn = jobs[id]?.let { remoteName(it.engine) } ?: "computer"
+        if (n > 3) throw Exception("Il $rn ha perso il lavoro per la terza volta ($why). Riavvia il server Foto3D sul $rn e premi «Rifai».")
         macResends[id] = n
         withContext(Dispatchers.Main) {
-            jobs[id]?.let { update(it.copy(remoteId = null, step = "Il Mac ha perso il lavoro ($why): lo rimando da capo…")) }
+            jobs[id]?.let { update(it.copy(remoteId = null, step = "Il $rn ha perso il lavoro ($why): lo rimando da capo…")) }
         }
         delay(2000)
         submitAndPoll(id)
@@ -3358,7 +3362,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val since = macRun[id]?.unreachableSince?.takeIf { it > 0 } ?: System.currentTimeMillis()
                 setMac(id) { it.copy(unreachableSince = since) }
                 val down = ((System.currentTimeMillis() - since) / 1000).toInt()
-                if (down > 2 * 3600) throw Exception("Il Mac non risponde da 2 ore (${e.message}). Quando è di nuovo acceso, «Rifai».")
+                if (down > 2 * 3600) throw Exception("Il ${remoteName(j.engine)} non risponde da 2 ore (${e.message}). Quando è di nuovo acceso, «Rifai».")
                 withContext(Dispatchers.Main) {
                     jobs[id]?.let { update(it.copy(step = "${remoteName(j.engine)} non raggiungibile da ${fmtTime(down)}: riprovo da solo (acceso, stessa Wi-Fi?)"), false) }
                 }
@@ -3372,12 +3376,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     fetchMacResult(id, s); return
                 }
                 st == "error" -> {
-                    val msg = s.optString("error", "Errore sul Mac")
+                    val msg = s.optString("error", "Errore sul ${remoteName(j.engine)}")
                     if (Regex("interrott|riavvi|restart|killed|lost|perso", RegexOption.IGNORE_CASE).containsMatchIn(msg))
                         return resendMac(id, msg)
                     throw Exception(msg)
                 }
-                macLost(st, s) -> return resendMac(id, "calcolo interrotto sul Mac")
+                macLost(st, s) -> return resendMac(id, "calcolo interrotto sul ${remoteName(j.engine)}")
                 else -> {
                     val q = s.optInt("queue_pos")
                     val el = if (s.has("elapsed_s")) s.optInt("elapsed_s") else null
@@ -3393,9 +3397,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         macStage(it, if (q > 0) 1 else 2).copy(queuePos = q, elapsedS = el, stagePct = pct, etaS = eta, serverStep = serverStep)
                     }
                     val shown = when {
-                        q > 0 -> "In coda sul Mac, posizione $q"
+                        q > 0 -> "In coda sul ${remoteName(j.engine)}, posizione $q"
                         serverStep.isNotBlank() -> "${remoteName(j.engine)}: $serverStep"
-                        else -> "Calcolo sul Mac…"
+                        else -> "Calcolo sul ${remoteName(j.engine)}…"
                     }
                     withContext(Dispatchers.Main) {
                         pct?.let { progress[id] = it }
@@ -3434,11 +3438,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (r.isNull("volume_cm3")) null else r.getDouble("volume_cm3"),
             if (r.isNull("grammi_pla_pieno")) null else r.getInt("grammi_pla_pieno"),
             warn, if (s.isNull("generate_s")) j.stats?.genSeconds else s.optInt("generate_s"))
+        val bad = RemoteCheck.verdict(remoteName(j.engine), dims, warn)
         withContext(Dispatchers.Main) {
-            jobs[id]?.let { update(it.copy(status = "done", step = "Pronto", error = null, stats = stats)) }
+            jobs[id]?.let {
+                if (bad != null) update(it.copy(status = "error", step = "Scartato", error = bad, stats = stats))
+                else update(it.copy(status = "done", step = "Pronto", error = null, stats = stats))
+            }
             macRun.remove(id); macResends.remove(id)
             meshVersion++
         }
+    }
+
+    /** Risultato remoto scartato dal controllo ma con il modello scaricato: si può tenere lo stesso (es. un oggetto davvero piatto). */
+    fun canKeepAnyway(j: Job) = j.status == "error" && j.error?.startsWith(RemoteCheck.PREFIX) == true &&
+        j.stats != null && store.file(j.id, "preview.bin").exists()
+
+    fun keepAnyway(id: String) {
+        val j = jobs[id] ?: return
+        if (!canKeepAnyway(j)) return
+        val st = j.stats!!
+        update(j.copy(status = "done", step = "Pronto (tenuto nonostante il controllo)", error = null,
+            stats = st.copy(warnings = listOf("Tenuto a mano: il controllo l'aveva scartato.") + st.warnings)))
+        meshVersion++
     }
 
     // ------------------------------------------------------------------ correzioni

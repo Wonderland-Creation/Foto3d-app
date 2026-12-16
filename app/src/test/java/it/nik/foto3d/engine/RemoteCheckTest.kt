@@ -1,0 +1,29 @@
+package it.nik.foto3d.engine
+
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class RemoteCheckTest {
+    @Test fun slabFromHunyuanIsRejected() {
+        val v = RemoteCheck.verdict("PC", listOf(95.6f, 10.6f, 100f), listOf("Base piana non riuscita (ModuleNotFoundError): modello intero"))
+        assertNotNull(v)
+        assertTrue(v!!.startsWith(RemoteCheck.PREFIX))
+        assertTrue(v.contains("PC"))
+        assertTrue(!v.contains("Mac"))
+    }
+
+    @Test fun missingModuleNameIsReported() {
+        val v = RemoteCheck.verdict("PC", listOf(80f, 4f, 80f), listOf("ModuleNotFoundError: No module named 'timm'"))!!
+        assertTrue(v.contains("«timm»"))
+    }
+
+    @Test fun realFigureIsKept() {
+        assertNull(RemoteCheck.verdict("PC", listOf(42f, 30f, 100f), emptyList()))
+    }
+
+    @Test fun missingDimsIsRejected() {
+        assertNotNull(RemoteCheck.verdict("Mac", emptyList(), emptyList()))
+    }
+}

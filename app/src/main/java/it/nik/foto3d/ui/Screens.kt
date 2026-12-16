@@ -487,6 +487,9 @@ private fun DetailScreen(vm: AppViewModel, id: String) {
                 Section("Errore") {
                     Text(j.error ?: "Errore sconosciuto", color = MaterialTheme.colorScheme.error, fontWeight = FontWeight.SemiBold)
                 }
+                if (vm.canKeepAnyway(j)) {
+                    OutlinedButton({ vm.keepAnyway(id) }, Modifier.fillMaxWidth().padding(bottom = 10.dp)) { Text("Tienilo comunque (l'oggetto è davvero piatto)") }
+                }
                 if (vm.canResume(j)) {
                     Button({ vm.resume(id) }, Modifier.fillMaxWidth().padding(bottom = 4.dp)) { Text("Riprendi da dove era arrivato") }
                     Hint("Punto salvato: ${vm.resumePoint(j)}.")
@@ -1342,7 +1345,7 @@ private fun LibraryEntry(vm: AppViewModel) {
 }
 
 
-/** A che punto è il lavoro sul Mac: fasi (invio, coda, calcolo, download), percentuale, tempo trascorso e quanto manca. */
+/** A che punto è il lavoro sul Mac o sul PC: fasi (invio, coda, calcolo, download), percentuale, tempo trascorso e quanto manca. */
 @Composable
 private fun MacRunInfo(vm: AppViewModel, j: it.nik.foto3d.data.Job) {
     var now by remember { mutableStateOf(System.currentTimeMillis()) }
@@ -1355,17 +1358,18 @@ private fun MacRunInfo(vm: AppViewModel, j: it.nik.foto3d.data.Job) {
         overall?.let { append("${(it * 100).toInt()}% · ") }
         append("in corso da ${AppViewModel.fmtTime(elapsed)}")
         when {
-            r.unreachableSince > 0 -> append(" · in attesa del Mac")
+            r.unreachableSince > 0 -> append(" · in attesa del ${vm.remoteName(j.engine)}")
             left != null && left > 0 -> append(" · mancano circa ${AppViewModel.fmtTime(AppViewModel.roundEta(left))}")
             left == null && r.stage == 2 -> append(" · tempo rimanente: lo stimo dopo il primo lavoro finito con questo motore")
         }
     }
     Spacer(Modifier.height(8.dp))
     Text(line, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
-    if (r.sent > 1) Hint("Foto rimandate da sole ${r.sent - 1} ${if (r.sent == 2) "volta" else "volte"}: il Mac aveva perso il lavoro.")
+    val rn = vm.remoteName(j.engine)
+    if (r.sent > 1) Hint("Foto rimandate da sole ${r.sent - 1} ${if (r.sent == 2) "volta" else "volte"}: il $rn aveva perso il lavoro.")
     Spacer(Modifier.height(6.dp))
     val stageSecs = ((now - r.stageStart) / 1000).toInt().coerceAtLeast(0)
-    val names = listOf("Invio foto al Mac", "In coda sul Mac", "Calcolo sul Mac", "Scarico il modello")
+    val names = listOf("Invio foto al $rn", "In coda sul $rn", "Calcolo sul $rn", "Scarico il modello")
     names.forEachIndexed { i, n ->
         val cur = i == r.stage
         val done = i < r.stage
