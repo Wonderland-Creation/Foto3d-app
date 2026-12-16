@@ -369,9 +369,22 @@ TQDM_N = re.compile(r"\|\s*(\d+)/(\d+)\s*\[")
 MESH_EXT = (".glb", ".gltf", ".obj", ".ply", ".stl", ".off")
 
 
+def prepare_photo(src: Path) -> Path:
+    """Come il vecchio server del Mac: foto girata secondo l'EXIF del telefono, RGB, lato massimo 2048, PNG.
+    Senza questo una foto in verticale può arrivare al motore coricata."""
+    from PIL import Image, ImageOps
+    dst = src.with_name(src.stem + "_motore.png")
+    if not dst.exists():
+        img = ImageOps.exif_transpose(Image.open(src))
+        img = img.convert("RGBA" if img.mode in ("RGBA", "LA", "P") else "RGB")
+        img.thumbnail((2048, 2048))
+        img.save(dst)
+    return dst
+
+
 def command(j, c, d):
     """Riga di comando del motore e cartella di lavoro."""
-    img = str(d / j["inputs"][j["main"]])
+    img = str(prepare_photo(d / j["inputs"][j["main"]]))
     if c["kind"] == "worker":
         cc = {k: v for k, v in c.items() if k not in ("kind", "worker", "legacy")}
         if j.get("gpu") == "no":
@@ -417,7 +430,8 @@ def run_one(jid):
         try:
             from PIL import Image
             from controllo_foto import verifica_foto
-            if (why := verifica_foto(Image.open(d / j["inputs"][j["main"]]))):
+            from PIL import ImageOps
+            if (why := verifica_foto(ImageOps.exif_transpose(Image.open(d / j["inputs"][j["main"]])))):
                 raise RuntimeError(why)
         except ImportError:
             pass
