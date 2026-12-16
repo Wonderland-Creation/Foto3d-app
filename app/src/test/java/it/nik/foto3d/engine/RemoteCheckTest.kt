@@ -33,4 +33,12 @@ class RemoteCheckTest {
         assertNotNull(v)
         assertTrue(v!!.contains("1.2%"))
     }
+
+    @Test fun fragmentedModelIsRejected() {
+        val v = RemoteCheck.verdict("Mac", listOf(60f, 45f, 100f),
+            listOf("Modello a pezzi: 9 parti staccate, la più grande ha solo il 31% della forma (il motore non ha riconosciuto la figura)"))
+        assertNotNull(v)
+        assertTrue(v!!.contains("9 parti"))
+        assertTrue(v.startsWith(RemoteCheck.PREFIX))
+    }
 }

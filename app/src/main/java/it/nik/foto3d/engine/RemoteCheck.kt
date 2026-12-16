@@ -26,6 +26,12 @@ object RemoteCheck {
             return "$PREFIX: il $machine ha restituito una forma senza senso (${w.substringAfter(": ")}). " +
                 "Il motore ha prodotto numeri sbagliati: «Rifai». Se capita di nuovo, dimmelo."
         }
+        // il server conta i pezzi staccati: se il più grande è meno di metà della forma, non è una figura
+        warnings.firstOrNull { it.startsWith("Modello a pezzi") }?.let { w ->
+            return "$PREFIX: il $machine ha restituito brandelli staccati invece di una figura (${w.substringAfter(": ")}). " +
+                "Prova una foto col soggetto di fronte, su uno sfondo diverso e uniforme, ritagliata stretta. " +
+                "Per le persone va meglio «Somiglianza». Se ti serve lo stesso, «Tienilo comunque»."
+        }
         val ratio = d[0] / d[2]
         if (ratio >= FLAT_RATIO) return null
         val env = warnings.firstNotNullOfOrNull { missingModule.find(it)?.groupValues?.get(1) }

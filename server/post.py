@@ -57,6 +57,24 @@ def drop_crumbs(m: trimesh.Trimesh, warn: list) -> trimesh.Trimesh:
     return trimesh.util.concatenate(keep)
 
 
+def fragments(m: trimesh.Trimesh):
+    """Modello a pezzi: il motore non ha capito la figura e ha ricostruito brandelli staccati (16/12/2026: neonato
+    fotografato dall'alto sulla coperta, TRELLIS.2 ha dato braccia-tubo e lastre di coperta separate).
+    Una figura vera ha un pezzo principale; gli accessori staccati sono pochi e piccoli."""
+    try:
+        parts = m.split(only_watertight=False)
+    except Exception:
+        return None
+    if len(parts) < 4:
+        return None
+    n = len(m.faces)
+    big = max(len(p.faces) for p in parts) / n
+    if big >= 0.5:
+        return None
+    return (f"Modello a pezzi: {len(parts)} parti staccate, la più grande ha solo il {big:.0%} della forma "
+            "(il motore non ha riconosciuto la figura: di solito soggetto e sfondo si confondono)")
+
+
 def flat_cut(m: trimesh.Trimesh, cut: float, warn: list) -> trimesh.Trimesh:
     """Base piana: taglio con chiusura; se mancano le librerie per chiudere il taglio, schiaccia il fondo
     (i vertici sotto la quota salgono alla quota: superficie chiusa com'era, fondo piatto)."""
@@ -87,6 +105,9 @@ def finish(d: Path, p: dict, raw: str = "grezzo.glb", up: str = "y", cfg: dict |
 
     if cfg.get("togli_briciole", True):
         m = drop_crumbs(m, warn)
+    frag = fragments(m)
+    if frag:
+        warn.append(frag)
     try:
         trimesh.repair.fix_normals(m)
         trimesh.repair.fill_holes(m)
