@@ -93,7 +93,10 @@ def main():
     esegui(PY, "-m", "pip", "install", "--upgrade", "pip")
     esegui(PY, "-m", "pip", "install", *TORCH)
     passo("Installo le librerie dei motori e del server")
-    esegui(PY, "-m", "pip", "install", "-r", SERVER / "requirements.txt", *LIBRERIE)
+    req = SERVER / "requirements.txt"
+    if not req.exists():  # cartelle del PC messe insieme a mano: si usa la copia accanto all'installatore
+        req = QUI / "requirements.txt"
+    esegui(PY, "-m", "pip", "install", "-r", req, *LIBRERIE)
     for nome, url in CODICE.items():
         scarica_codice(nome, url)
 

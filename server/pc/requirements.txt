@@ -1,0 +1,14 @@
+# librerie del server Foto3D (non dei motori: ogni motore ha il suo ambiente)
+fastapi>=0.110
+uvicorn>=0.29
+python-multipart
+numpy
+pillow
+trimesh>=4.4
+# per chiudere il taglio della base piana e scrivere il 3MF
+mapbox-earcut
+manifold3d
+shapely
+networkx
+lxml
+scipy
