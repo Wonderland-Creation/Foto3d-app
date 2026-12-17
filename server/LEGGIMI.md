@@ -20,6 +20,18 @@ Per aggiornare: rifai il punto 2 con la cartella nuova. `config.json` e i lavori
 Nella cartella `Documenti\Foto3D-PC` vanno sostituiti `server.py`, `post.py` e `controllo_foto.py`; il resto
 (motori privati, `config.json`, `AVVIA-FOTO3D.bat`) resta com'è. Hunyuan3D-2.1 e i suoi script restano solo sul PC.
 
+### TripoSR e TripoSG sul PC (anche con 4 GB di scheda video)
+1. Cartella `server` sul PC (anche una nuova, es. sul MSI), doppio clic su `pc\INSTALLA-TRIPO.bat`. Serve internet e circa 20 GB liberi;
+   se manca Python 3.11 propone di installarlo con winget. Non serve Visual Studio né CUDA: `diso` e `torchmcubes` sono sostituiti da scikit-image.
+2. Fa tutto in `server\motori-tripo` (ambiente, codice, pesi) e aggiunge `triposr_pc` e `triposg_pc` a `config.json`
+   senza toccare i motori che ci sono (copia in `config.json.prima-di-tripo`). Rilanciabile.
+3. Si avvia con `AVVIA-TRIPO.bat` oppure col tuo `AVVIA-FOTO3D.bat`; nell'app: Opzioni → PC → Verifica.
+- **TripoSR**: blocchi da 2048; se la memoria finisce li riduce, poi passa al processore.
+- **TripoSG**: un pezzo alla volta sulla scheda, 16 bit; se escono numeri non validi o la memoria finisce rifà in 32 bit
+  a blocchi (lento). Passi e risoluzione si cambiano negli `args` di `config.json` (`--passi 30`, `--risoluzione 385`, `--precisione 32`).
+- Provati qui solo su processore con modelli in miniatura (forma, orientamento, chiusura della mesh, config e server): i tempi e
+  le strade «16 bit» e «a blocchi» sulla GTX 1650 vanno misurati sul PC.
+
 ## Cosa fa in più del vecchio server
 - **Niente stop durante il calcolo**: sul Mac `caffeinate` finché il motore lavora, su Windows lo stesso con il
   sistema. Con il coperchio del Mac chiuso (senza alimentatore e monitor esterno) lo stop arriva lo stesso.
