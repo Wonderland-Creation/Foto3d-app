@@ -107,9 +107,10 @@ def main():
 
     passo("Aggiungo i due motori a config.json")
     aggiungi_motori(SERVER / "config.json")
-    (SERVER / "AVVIA-TRIPO.bat").write_text(
-        f'@echo off\r\ncd /d "%~dp0"\r\n"{PY}" server.py\r\npause\r\n', encoding="mbcs" if os.name == "nt" else "utf-8",
-        newline="")
+    if not (SERVER / "AVVIA-FOTO3D.bat").exists():  # dove c'è già l'avvio del PC (con il controllo librerie) si usa quello
+        (SERVER / "AVVIA-TRIPO.bat").write_text(
+            f'@echo off\r\ncd /d "%~dp0"\r\n"{PY}" server.py\r\npause\r\n', encoding="mbcs" if os.name == "nt" else "utf-8",
+            newline="")
     (BASE / ".installato").write_text("ok")
     cuda = subprocess.run([str(PY), "-c", "import torch;print(torch.cuda.get_device_name(0) if torch.cuda.is_available() else '')"],
                           capture_output=True, text=True).stdout.strip()
