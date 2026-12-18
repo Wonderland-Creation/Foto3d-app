@@ -270,6 +270,12 @@ private fun StatusPill(status: String) {
 private fun HomeScreen(vm: AppViewModel) {
     val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(8)) { vm.pickPhotos(it) }
     val videoPicker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { vm.pickVideo(it) }
+    // riquadri facoltativi accanto alla foto principale: annullare la scelta non deve togliere la foto già messa
+    val slotPick = mapOf(
+        1 to rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.setViewPhoto(1, u) },
+        2 to rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.setViewPhoto(2, u) },
+        3 to rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { u -> if (u != null) vm.setViewPhoto(3, u) },
+    )
     val options = vm.engineOptions()
     var engineKey by rememberSaveable { mutableStateOf(vm.defaultEngine()) }
     LaunchedEffect(vm.macEngines, vm.pcEngines, vm.phoneReady, vm.sgReady) {
@@ -302,8 +308,10 @@ private fun HomeScreen(vm: AppViewModel) {
                         Icon(Ico.Camera, null, Modifier.size(32.dp), tint = cs.onPrimary)
                     }
                     Spacer(Modifier.height(12.dp))
-                    Text("Scegli una o più foto", style = MaterialTheme.typography.titleMedium, color = cs.onPrimaryContainer)
+                    Text("Foto principale · vista frontale", style = MaterialTheme.typography.titleMedium, color = cs.onPrimaryContainer)
                     Text("oggetto intero · sfondo uniforme · luce diffusa", style = MaterialTheme.typography.bodySmall,
+                        color = cs.onPrimaryContainer.copy(alpha = 0.75f))
+                    Text("poi, se vuoi, sinistra · destra · dietro", style = MaterialTheme.typography.bodySmall,
                         color = cs.onPrimaryContainer.copy(alpha = 0.75f))
                 }
             }
@@ -324,6 +332,15 @@ private fun HomeScreen(vm: AppViewModel) {
                             .clickable { vm.mainPhoto = i }
                     ) {
                         Image(bmp, null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                        // vista di questa foto: la principale è il davanti, le altre quella scelta nei riquadri
+                        val viewName = if (main) "Davanti" else when (vm.pickedTags.getOrNull(i) ?: 0) {
+                            1 -> "Sinistra"; 2 -> "Destra"; 3 -> "Dietro"; else -> null
+                        }
+                        viewName?.let {
+                            Text(it, Modifier.align(Alignment.TopStart).padding(4.dp).clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                                color = Color.White, style = MaterialTheme.typography.labelSmall)
+                        }
                         // lente: apre la foto a schermo intero con lo zoom
                         Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).size(28.dp).clip(RoundedCornerShape(14.dp))
                             .background(Color.Black.copy(alpha = 0.55f)).clickable { zoomAt = i }, contentAlignment = Alignment.Center) {
@@ -334,6 +351,35 @@ private fun HomeScreen(vm: AppViewModel) {
             }
             zoomAt?.let { z -> ZoomViewer(vm.picked.toList(), z) { zoomAt = null } }
             if (vm.thumbs.size > 1) Hint("La foto con il bordo arancio è quella da cui parte la generazione: tocca per cambiarla.")
+            Text("Altre viste (facoltative)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            Row(Modifier.padding(top = 6.dp), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                listOf(1 to "Sinistra", 2 to "Destra", 3 to "Dietro").forEach { (tag, label) ->
+                    val at = vm.pickedTags.indexOf(tag)
+                    Box(
+                        Modifier.size(96.dp).clip(RoundedCornerShape(16.dp))
+                            .border(BorderStroke(if (at >= 0) 2.dp else 1.dp, if (at >= 0) cs.primary else cs.outlineVariant), RoundedCornerShape(16.dp))
+                            .clickable { slotPick[tag]?.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) },
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        if (at >= 0 && at < vm.thumbs.size) {
+                            Image(vm.thumbs[at], null, Modifier.fillMaxSize(), contentScale = ContentScale.Crop)
+                            Text(label, Modifier.align(Alignment.TopStart).padding(4.dp).clip(RoundedCornerShape(8.dp))
+                                .background(Color.Black.copy(alpha = 0.55f)).padding(horizontal = 6.dp, vertical = 2.dp),
+                                color = Color.White, style = MaterialTheme.typography.labelSmall)
+                            // togli: il riquadro torna vuoto e il modello si fa senza quella vista
+                            Box(Modifier.align(Alignment.BottomEnd).padding(4.dp).size(28.dp).clip(RoundedCornerShape(14.dp))
+                                .background(Color.Black.copy(alpha = 0.55f)).clickable { vm.setViewPhoto(tag, null) },
+                                contentAlignment = Alignment.Center) { Text("✕", color = Color.White) }
+                        } else Column(horizontalAlignment = Alignment.CenterHorizontally) {
+                            Text("+", style = MaterialTheme.typography.headlineMedium, color = cs.primary)
+                            Text(label, style = MaterialTheme.typography.labelMedium, color = cs.onSurfaceVariant)
+                        }
+                    }
+                }
+            }
+            Hint("La principale è il davanti. Le altre viste sono facoltative: «sinistra» e «destra» sono i lati del soggetto " +
+                "(la sua sinistra e la sua destra). Non serve scattare dal punto preciso né alla stessa scala; meglio la stessa distanza " +
+                "e la stessa posa. Se una foto non combacia con la sagoma della principale viene ignorata e lo trovi nelle note del modello.")
             Row {
                 TextButton(pick) { Text("Cambia foto") }
                 TextButton(pickVideo, enabled = vm.videoBusy == null) { Text("Da un video") }

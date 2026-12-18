@@ -26,6 +26,11 @@ Copyright © 2026 Wonderland-Creation. Tutti i diritti riservati (vedi `LICENSE`
 - **Più foto dello stesso oggetto** (davanti, lati, retro, dall'alto): l'app trova da sola da che lato è
   ogni foto, le usa per colori, sagoma e forma. Le foto con il soggetto tagliato dal bordo vanno bene: conta
   solo la parte dentro la foto.
+- **Riquadri facoltativi** accanto alla foto principale (il davanti): *Sinistra*, *Destra* (i lati del soggetto) e
+  *Dietro*. Indicare la vista evita lo scambio sinistra/destra, che dalla sola sagoma non si distingue: la foto si
+  cerca solo attorno a quel lato (±45°, non serve scattare dal punto preciso né alla stessa scala). Se non combacia
+  con la sagoma della principale viene ignorata e il modello si fa senza; la cosa si legge nelle note del modello.
+  Le foto scelte in blocco (o i fotogrammi da video) restano senza indicazione e si provano tutti i lati, come prima.
 - **Risultato**: anteprima 3D, dimensioni, volume, grammi di PLA. *Invia 3MF* (Bambu Handy/Studio),
   *Invia STL* o *Salva in Download/Foto3D*.
 - **Colori / Bianco (per la stampa)**, sotto l'anteprima: «Bianco» vale per anteprima, OBJ, PLY e GLB (STL e

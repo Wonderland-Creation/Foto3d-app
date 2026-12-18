@@ -4,6 +4,7 @@ import it.nik.foto3d.mesh.ShadeSample
 
 import android.graphics.Bitmap
 import kotlin.math.abs
+import kotlin.math.atan2
 import kotlin.math.cos
 import kotlin.math.exp
 import kotlin.math.floor
@@ -33,10 +34,14 @@ class PhotoColor(
     private val estimatedBase: Boolean = true,
     /** retro senza foto: prende i colori della foto principale «in trasparenza» invece di restare neutro */
     private val fillBack: Boolean = false,
+    /** viste scelte a mano (vedi [Photo.tag]) già scartate prima dell'allineamento (scontorno non riuscito) */
+    val skippedTags: List<Int> = emptyList(),
 ) {
 
     /** Una foto: pixel a piena risoluzione + preparazione (maschera e corrispondenza con la foto). */
-    class Photo(bmp: Bitmap, val prep: Segmenter.Prepared, val scale: Float, val isMain: Boolean) {
+    class Photo(bmp: Bitmap, val prep: Segmenter.Prepared, val scale: Float, val isMain: Boolean,
+                /** vista indicata a mano: 0 = non indicata (si prova ogni lato), 1 = lato sinistro del soggetto, 2 = lato destro, 3 = dietro */
+                val tag: Int = 0) {
         val w = bmp.width
         val h = bmp.height
         val px = IntArray(w * h).also { bmp.getPixels(it, 0, w, 0, 0, w, h) }
@@ -240,7 +245,7 @@ class PhotoColor(
                 val mm = msk[c]; val o = occ[c]; if (mm && o) inter++; if (mm || o) uni++ }
             return inter.toFloat() / max(1, uni)
         }
-        val angles = if (ph.isMain) mainAngles else (0 until 8).toList()
+        val angles = if (ph.isMain) mainAngles else tagAngles(ph) ?: (0 until 8).toList()
         data class Cand(val f: Fit, val iou: Float)
         val cands = ArrayList<Cand>()
         class Dir(val dx: Float, val dy: Float, val hx: Float, val hy: Float, val yA: Float, val yB: Float, var c: Cand)
@@ -299,6 +304,24 @@ class PhotoColor(
         if (!estimatedBase) return cands.filter { it.iou >= best - 0.03f }.maxByOrNull { it.f.dx }?.f
         return cands.filter { it.iou >= best - 0.04f }.minByOrNull { colorError(ph, it.f, world, base) }?.f
     }
+
+    /**
+     * Vista indicata a mano (sinistra, destra, dietro): si prova solo attorno a quel lato, ±45° (le foto a mano libera
+     * non sono mai esattamente a 90°), partendo dalla direzione trovata per la principale. Il «sinistra» è quello del
+     * soggetto: la fotocamera della principale lo guarda in faccia, il suo lato sinistro sta a +90° (nel verso in cui
+     * qui cresce l'angolo: la destra dell'immagine è la direzione ruotata di +90°). null = nessuna indicazione, o la
+     * principale non si è allineata: si provano tutte e 8 le direzioni come prima.
+     */
+    private fun tagAngles(ph: Photo): List<Int>? {
+        if (ph.tag == 0) return null
+        val mf = fits.entries.firstOrNull { it.key.isMain }?.value ?: return null
+        val am = Math.round(atan2(mf.dy, mf.dx) / (Math.PI.toFloat() / 4)).mod(8)
+        val offs = when (ph.tag) { 1 -> intArrayOf(1, 2, 3); 2 -> intArrayOf(7, 6, 5); 3 -> intArrayOf(3, 4, 5); else -> return null }
+        return offs.map { (am + it) % 8 }
+    }
+
+    /** Viste scelte a mano che non si sono allineate alla sagoma (e che quindi non contano): scontorno o allineamento falliti. */
+    fun unusedTags(): List<Int> = skippedTags + views.filter { !it.isMain && it.tag != 0 && fits[it] == null }.map { it.tag }
 
     private fun colorError(ph: Photo, f: Fit, world: FloatArray, base: FloatArray): Double {
         val n = world.size / 3

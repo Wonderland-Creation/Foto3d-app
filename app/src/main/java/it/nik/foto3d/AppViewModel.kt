@@ -618,6 +618,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // foto scelte
     val picked = mutableStateListOf<File>()
     val thumbs = mutableStateListOf<ImageBitmap>()
+    /** Vista indicata a mano per ogni foto di [picked] (stesso ordine): 0 = nessuna, 1 = lato sinistro del soggetto, 2 = destro, 3 = dietro. */
+    val pickedTags = mutableStateListOf<Int>()
     var mainPhoto by mutableStateOf(0)
 
     // lavori
@@ -1434,9 +1436,57 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 } catch (e: Throwable) { System.gc() }
             }
             withContext(Dispatchers.Main) {
-                picked.clear(); picked.addAll(files); thumbs.clear(); thumbs.addAll(th); mainPhoto = 0
+                picked.clear(); picked.addAll(files); thumbs.clear(); thumbs.addAll(th); mainPhoto = 0; pickedTags.clear(); pickedTags.addAll(files.map { 0 })
                 lastQuery = null; lastQueryKey = null; libMatches.clear(); libSearchMsg = ""; webHits.clear(); webMsg = ""; webQuery = ""
                 if (files.isEmpty()) toast = "Nessuna foto leggibile"
+            }
+        }
+    }
+
+    /** Vista indicata a mano di ogni foto del lavoro, come viste.json: indice di input_N.jpg → vista (la principale, input_0, non ne ha). */
+    private fun writeViewTags(dir: File, order: List<File>) {
+        val o = JSONObject()
+        order.forEachIndexed { i, f ->
+            val t = pickedTags.getOrNull(picked.indexOf(f)) ?: 0
+            if (i > 0 && t != 0) o.put(i.toString(), t)
+        }
+        if (o.length() > 0) File(dir, "viste.json").writeText(o.toString())
+    }
+
+    /**
+     * Riquadri facoltativi accanto alla foto principale (quella frontale): [tag] 1 = lato sinistro del soggetto, 2 = destro,
+     * 3 = dietro. uri = null toglie la foto di quel riquadro. Una foto che poi non combacia con la principale viene ignorata
+     * dal motore e la cosa si legge nelle note del modello: il lavoro parte comunque.
+     */
+    fun setViewPhoto(tag: Int, uri: Uri?) {
+        if (tag !in 1..3) return
+        if (uri != null && picked.isEmpty()) { toast = "Scegli prima la foto principale (davanti)"; return }
+        viewModelScope.launch(Dispatchers.IO) {
+            var file: File? = null; var thumb: ImageBitmap? = null
+            if (uri != null) try {
+                val dir = File(ctx.cacheDir, "picked").apply { mkdirs() }
+                val bmp = onWhite(Segmenter.decode(ctx, uri, 2048)) // già raddrizzata secondo l'EXIF
+                val f = File(dir, "vista_${tag}_${System.nanoTime()}.jpg")
+                f.outputStream().use { bmp.compress(Bitmap.CompressFormat.JPEG, 92, it) }
+                copyFocal(uri, f)
+                val s = 240f / maxOf(bmp.width, bmp.height)
+                thumb = Bitmap.createScaledBitmap(bmp, maxOf(1, (bmp.width * s).toInt()), maxOf(1, (bmp.height * s).toInt()), true).asImageBitmap()
+                file = f
+                bmp.recycle()
+            } catch (e: Throwable) { System.gc() }
+            val newFile = file; val newThumb = thumb
+            withContext(Dispatchers.Main) {
+                if (uri != null && newFile == null) { toast = "Foto non leggibile"; return@withContext }
+                val old = pickedTags.indexOfFirst { it == tag }
+                if (old >= 0 && old < picked.size) {
+                    picked.removeAt(old); thumbs.removeAt(old); pickedTags.removeAt(old)
+                    if (old < mainPhoto) mainPhoto-- else if (old == mainPhoto) mainPhoto = 0
+                    mainPhoto = mainPhoto.coerceIn(0, maxOf(0, picked.size - 1))
+                }
+                if (newFile != null && newThumb != null) {
+                    if (picked.size >= 8) { toast = "Al massimo 8 foto"; return@withContext }
+                    picked.add(newFile); thumbs.add(newThumb); pickedTags.add(tag)
+                }
             }
         }
     }
@@ -1548,7 +1598,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             withContext(Dispatchers.Main) {
                 videoBusy = null
                 if (files.isNotEmpty()) {
-                    picked.clear(); picked.addAll(files); thumbs.clear(); thumbs.addAll(th); mainPhoto = 0
+                    picked.clear(); picked.addAll(files); thumbs.clear(); thumbs.addAll(th); mainPhoto = 0; pickedTags.clear(); pickedTags.addAll(files.map { 0 })
                     lastQuery = null; lastQueryKey = null; libMatches.clear(); libSearchMsg = ""; webHits.clear(); webMsg = ""; webQuery = ""
                     toast = "Dal video: ${files.size} fotogrammi"
                 } else toast = "Video non leggibile" + (err?.let { ": $it" } ?: "")
@@ -1585,8 +1635,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // la foto principale diventa input_0
         val order = listOf(picked[mainPhoto]) + picked.filterIndexed { i, _ -> i != mainPhoto }
         order.forEachIndexed { i, f -> f.copyTo(File(dir, "input_$i.jpg"), overwrite = true) }
+        writeViewTags(dir, order)
         update(job)
-        picked.clear(); thumbs.clear(); mainPhoto = 0
+        picked.clear(); thumbs.clear(); pickedTags.clear(); mainPhoto = 0
         screen = Screen.Detail(id)
         if (job.isLike) runLike(id) else if (job.isLib) runLib(id) else if (job.isMech) runMech(id) else if (job.isSg) runSg(id) else if (job.isPhone) runPhone(id) else runMac(id)
     }
@@ -2201,11 +2252,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val dir = store.dir(id).apply { mkdirs() }
         val order = listOf(picked[mainPhoto]) + picked.filterIndexed { i, _ -> i != mainPhoto }
         order.forEachIndexed { i, f -> f.copyTo(File(dir, "input_$i.jpg"), overwrite = true) }
+        writeViewTags(dir, order)
         File(dir, "lib.json").writeText(JSONObject().put("item", m.item.id).put("view", m.view).put("aspect", m.aspect.toDouble())
             .put("score", m.score.toDouble()).put("az", m.azimuth.toDouble()).put("el", m.elevation.toDouble())
             .put("mirror", m.mirrored).put("trust", m.trust).toString())
         update(job)
-        picked.clear(); thumbs.clear(); mainPhoto = 0; libMatches.clear()
+        picked.clear(); thumbs.clear(); pickedTags.clear(); mainPhoto = 0; libMatches.clear()
         screen = Screen.Detail(id)
         runLib(id)
     }
@@ -2908,6 +2960,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun photoColorizer(dir: File, n: Int, sgMode: Boolean = false, show: ((String, Float) -> Unit)? = null): PhotoColor? {
         val r = if (sgMode) sg.bounds else engine.radius
         val files = (0 until 8).map { File(dir, "input_$it.jpg") }.filter { it.exists() }
+        // viste indicate a mano (viste.json, scritto alla creazione del lavoro): indice di input_N → 1 sinistra, 2 destra, 3 dietro
+        val tags = runCatching { JSONObject(File(dir, "viste.json").readText()) }.getOrNull()
+        fun tagOf(i: Int) = if (i == 0) 0 else tags?.optInt(i.toString(), 0) ?: 0
+        val skipped = ArrayList<Int>()
         return try {
             val views = ArrayList<PhotoColor.Photo>()
             for ((k, f) in files.withIndex()) {
@@ -2924,6 +2980,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (!prep.segmented && i > 0) {
                         File(dir, "diagnosi/vista_${i}_SCARTATA.txt").writeText(
                             "vista non usata per i colori: ${prep.reason.ifEmpty { "scontorno non riuscito" }}\n")
+                        tagOf(i).takeIf { it != 0 }?.let { skipped.add(it) }
                         show?.invoke("$tag: scartata (scontorno non riuscito)", (k + 1f) / files.size)
                         continue
                     }
@@ -2932,10 +2989,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     // e 8 foto a 4096 non stanno nella memoria di un telefono
                     val hi = Segmenter.decode(f, if (i == 0) 4096 else 2048)
                     val scale = hi.width.toFloat() / photo.width
-                    views.add(PhotoColor.Photo(hi, prep, scale, isMain = i == 0))
+                    views.add(PhotoColor.Photo(hi, prep, scale, isMain = i == 0, tag = tagOf(i)))
                     hi.recycle()  // i pixel sono già copiati nella vista
                 } catch (e: Throwable) {
                     if (e is kotlinx.coroutines.CancellationException) throw e  // «Ferma»: non va inghiottito
+                    if (i > 0) tagOf(i).takeIf { it != 0 }?.let { skipped.add(it) }
                     if (e is OutOfMemoryError) { System.gc(); show?.invoke("$tag: saltata, memoria piena", (k + 1f) / files.size) }
                     runCatching { File(dir, "diagnosi").mkdirs(); File(dir, "diagnosi/vista_${i}_ERRORE.txt").writeText("$e\n") }
                 }
@@ -2944,7 +3002,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // TripoSG: la foto principale è sempre «davanti», il motore non stima colori, il retro si riempie dal davanti
                 // TripoSG mette l'oggetto nel suo orientamento «naturale» (non quello della foto): si provano tutte
                 // le direzioni attorno; niente colori stimati; il retro senza foto si riempie dal davanti
-                mainAngles = if (sgMode) (0 until 8).toList() else listOf(0, 4), estimatedBase = !sgMode, fillBack = sgMode)
+                mainAngles = if (sgMode) (0 until 8).toList() else listOf(0, 4), estimatedBase = !sgMode, fillBack = sgMode,
+                skippedTags = skipped)
         } catch (e: Throwable) {
             if (e is kotlinx.coroutines.CancellationException) throw e
             null
@@ -3011,6 +3070,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             if (pc.photoCount > 1) notesExtra.add("Foto allineate al modello: ${pc.fittedCount} di ${pc.photoCount}" +
                 (if (pc.fittedCount < pc.photoCount) " (le altre non combaciano con la sagoma e sono state ignorate)." else "."))
+            pc.unusedTags().takeIf { it.isNotEmpty() }?.let { un ->
+                val nm = mapOf(1 to "sinistra", 2 to "destra", 3 to "dietro")
+                notesExtra.add("Vista " + un.joinToString(", ") { nm[it] ?: "?" } + " non usata: la sagoma non combacia con quella della foto " +
+                    "principale (posa diversa, soggetto tagliato, foto troppo da vicino o scontorno non riuscito). Il modello è stato fatto senza.")
+            }
             if (fitSilhouette && !pure) {
                 showP("Rifilo la sagoma sulle foto…", 0f)
                 val g2 = grid.copyOf()
