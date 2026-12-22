@@ -244,7 +244,10 @@ VARIANTI = [("pieno", 1.0, 1.2, 90, 0, 0), ("fine", 0.6, 1.2, 30, 0.5, 0), ("d15
 
 
 def run(cmd, what, d):
-    print(subprocess.run(shlex.split(cmd) + [what, str(d)], check=True, capture_output=True, text=True).stdout, flush=True)
+    r = subprocess.run(shlex.split(cmd) + [what, str(d)], capture_output=True, text=True)
+    print(r.stdout, flush=True)
+    if r.returncode:
+        raise RuntimeError(f"banco {what}: {r.stderr[-1500:]}")
 
 
 def photo_scores(d):

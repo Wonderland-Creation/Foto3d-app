@@ -1,21 +1,23 @@
 {
  "giri": [
   "48953668394",
-  "49005884722"
+  "49005884722",
+  "51155793955"
  ],
  "oggetti": [
   "max-planck",
-  "igea",
+  "fandisk",
+  "maggiolino",
   "lee-perry-smith",
   "bimba",
   "happy",
   "armadillo",
-  "lucy"
+  "igea"
  ],
  "reti": [
   "sapiens",
   "moge",
   "moge_b"
  ],
- "nota": "secondo giro: rilievo solo dettaglio, gusci solo a parete sottile, MoGe-2 convertita se serve; reti una per processo; senza la ViT-L (la conversione non sta nel server)"
+ "nota": "terzo giro: come il secondo, più i pezzi senza viso con quattro semi (il voto sa scegliere il seme?)"
 }

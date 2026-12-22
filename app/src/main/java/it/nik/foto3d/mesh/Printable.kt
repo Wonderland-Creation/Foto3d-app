@@ -201,7 +201,7 @@ object Printable {
                 else -> {
                     val adj = Sculpt.adjacency(mesh)
                     val maxCells = (normalMaxMm / mmPerCell).coerceIn(1.5f, 8f)
-                    val rep = Sculpt.normalDetail(mesh, nor, adj, fixed, ns, normalStrength, maxCells)
+                    val rep = Sculpt.normalDetail(mesh, nor, adj, fixed, ns, normalStrength, maxCells, lowWave = 30f, feather = 8)
                     // la base resta piana: nessun vertice sotto il piano di taglio
                     if (!baseLevel.isNaN()) {
                         val a = p.up.axis

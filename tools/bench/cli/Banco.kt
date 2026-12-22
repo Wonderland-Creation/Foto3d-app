@@ -133,7 +133,7 @@ private fun lato(d: File, campo: FloatArray, n: Int, r: Float, dens: (FloatArray
 
 private fun misura(d: File) {
     val ph = Foto(d)
-    val nets = d.listFiles()!!.filter { it.name.startsWith("normali_") }.sortedBy { it.name }.map { it.name.removePrefix("normali_").removeSuffix(".f32") to normalMap(it) }
+    val nets = d.listFiles()!!.filter { it.name.startsWith("normali_") && it.name.endsWith(".f32") }.sortedBy { it.name }.map { it.name.removePrefix("normali_").removeSuffix(".f32") to normalMap(it) }
     val out = StringBuilder()
     for (f in d.listFiles()!!.filter { it.name.startsWith("mesh_") && it.name.endsWith(".bin") }.sortedBy { it.name }) {
         val m = load(f)

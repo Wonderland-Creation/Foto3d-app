@@ -303,7 +303,7 @@ class PhotoColor(
         val ph = views.firstOrNull { it.isMain } ?: return null
         val f = fits[ph] ?: return null
         if (f.iou < 0.7f) return null
-        return NormalAlign.targets(world, meshNor, f.view, ph.prep.mask, tolerance, photoMap(ph), nm)
+        return NormalAlign.targets(world, meshNor, f.view, ph.prep.mask, tolerance, photoMap(ph), nm, grazing = 0.5f)
     }
 
     /**

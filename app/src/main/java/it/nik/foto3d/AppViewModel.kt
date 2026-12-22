@@ -2902,7 +2902,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /**
      * Rilievo dalle normali (IA): normali della superficie stimate dalla foto da una rete (Sapiens per le persone,
      * MoGe-2 per gli oggetti), il viso anche da solo ad alta risoluzione; la mesh si scolpisce finché le normali
-     * coincidono. Come Unique3D / Hi3DGen / PSHuman. Vale anche con «TripoSG originale» (aggiunge solo dettaglio).
+     * coincidono. Come Unique3D / Hi3DGen / PSHuman. Vale anche con «TripoSG originale»: aggiunge solo il dettaglio fine,
+     * senza toccare la forma grande (al banco il rilievo pieno di prima peggiorava le normali di 2-5 punti su tutti i soggetti).
      */
     var normalRelief by mutableStateOf(prefs.getBoolean("normalRelief", true))
         private set
@@ -2976,7 +2977,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun updateSolidShells(on: Boolean) { solidShells = on; prefs.edit().putBoolean("solidShells", on).apply() }
 
     /** Foto di sinistra e destra: correggono anche la profondità della forma, non solo i colori (vedi PhotoAlign.depthFromSide). */
-    var sideDepth by mutableStateOf(prefs.getBoolean("sideDepth", true))
+    var sideDepth by mutableStateOf(prefs.getBoolean("sideDepth", false))
         private set
     fun updateSideDepth(on: Boolean) { sideDepth = on; prefs.edit().putBoolean("sideDepth", on).apply() }
 
