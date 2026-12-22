@@ -52,6 +52,19 @@ class ShellsTest {
         assertTrue(Shells.repair(turned, n, 0f, r, Up.NZ, null).filled > 10_000)
     }
 
+    /** Dove la buccia si attacca a una parte piena (la calotta di una testa) non resta nessuna crepa fra le due. */
+    @Test
+    fun noCrackWhereTheWallMeetsASolidPart() {
+        val wall = shell { _, _, _ -> -9f }
+        val g = field { x, y, z -> min(wall(x, y, z), max(sphere(x, y, z, 0.6f - 1.6f * cell), 0.2f + 0.1f * x - z)) }
+        // la parete lì vicino ha buchini appena sotto la soglia
+        for (q in g.indices) if (g[q] > 0f && g[q] < 0.25f && (q * 7919) % 5 == 0) g[q] = -0.3f
+        assertTrue(Shells.repair(g, n, 0f, r, Up.PZ, null).filled > 10_000)
+        var holes = 0
+        for (q in g.indices) { val x = -r + cell * (q % n); val y = -r + cell * ((q / n) % n); val z = -r + cell * (q / (n * n)); if (sphere(x, y, z, 0.6f) < -1.2f * cell && g[q] <= 0f) holes++ }
+        assertEquals(0, holes)
+    }
+
     @Test
     fun aWindowKeepsTheInsideEmpty() {
         val g = field(shell { x, y, z -> min(0.35f - sqrt(y * y + z * z), 9f).let { if (x > 0f) it else -9f } })

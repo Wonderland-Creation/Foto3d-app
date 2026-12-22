@@ -213,14 +213,14 @@ object Shells {
         val out = BitSet(N)
         for (p in 0 until N) if (!has(p, W) && !has(p, IN)) out.set(p)
         fun near(p: Int, ok: (Int) -> Boolean) = ok(p - 1) || ok(p + 1) || ok(p - n) || ok(p + n) || ok(p - n * n) || ok(p + n * n)
-        /** Strati alterni di pieno e aria attraverso i nodi [free] ancora di nessuno; a pari distanza vince il pieno. */
-        fun share(layers: Int, free: (Int) -> Boolean) {
+        /** Strati alterni di pieno e aria attraverso i nodi [free] ancora di nessuno; a pari distanza vince il pieno. L'aria passa solo dai nodi [air]. */
+        fun share(layers: Int, air: (Int) -> Boolean = { true }, free: (Int) -> Boolean) {
             for (layer in 0 until layers) {
                 val add = IntList(1 shl 12); val addO = IntList(1 shl 12)
                 for (c in 1 until n - 1) for (b in 1 until n - 1) for (a in 1 until n - 1) {
                     val p = a + n * (b + n * c)
                     if (has(p, IN) || out.get(p) || !free(p)) continue
-                    if (near(p) { has(it, IN) }) add.add(p) else if (near(p) { out.get(it) }) addO.add(p)
+                    if (near(p) { has(it, IN) }) add.add(p) else if (air(p) && near(p) { out.get(it) }) addO.add(p)
                 }
                 if (add.size == 0 && addO.size == 0) break
                 for (p in add.toArray()) set(p, IN)
@@ -228,11 +228,21 @@ object Shells {
             }
         }
         share(40) { !has(it, T) }
-        // la faccia interna della parete: nodi appena fuori più vicini al pieno che all'aria
-        share(4) { g[it] <= 0f }
+        // la faccia interna della parete: nodi appena fuori più vicini al pieno che all'aria. Fino in fondo: dove la parete si
+        // attacca a una parte piena la fascia è larga molte celle, e fermandosi prima restava una crepa lungo tutta l'attaccatura.
+        // Un nodo appena sotto la soglia è (quasi) parete: da lì l'aria di fuori non entra
+        share(40, { g[it] < -0.5f * k }) { g[it] <= 0f }
+        // ma la faccia esterna resta dov'è: il nodo appena fuori, con la parete vera subito dietro, torna aria
+        val peel = IntList(1 shl 12)
+        for (c in 1 until n - 1) for (b in 1 until n - 1) for (a in 1 until n - 1) {
+            val p = a + n * (b + n * c)
+            if (g[p] <= 0f && !out.get(p) && st.any { d -> (out.get(p + d) && g[p - d] > 0f) || (out.get(p - d) && g[p + d] > 0f) }) peel.add(p)
+        }
+        for (p in peel.toArray()) out.set(p)
         var filled = 0
         val solid = BitSet(N)
-        for (p in 0 until N) if (has(p, IN) && g[p] <= 0f) { g[p] = 0.5f * k; solid.set(p); filled++ }
+        // quel che nessuno dei due raggiunge è un buchino chiuso dentro il pieno
+        for (p in 0 until N) if (g[p] <= 0f && !out.get(p)) { g[p] = 0.5f * k; solid.set(p); filled++ }
         return filled to solid
     }
 

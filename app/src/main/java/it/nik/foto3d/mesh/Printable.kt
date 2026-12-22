@@ -182,7 +182,7 @@ object Printable {
             // superficie VERA chiedendo al modello la densità lungo la normale: dettagli più fini della griglia
             taubin(mesh, if (sculpt) 2 else 3, fixed, p.up.axis)
             progress("Rifinitura sulla superficie vera…", 0.66f)
-            runCatching { refine(mesh, fixed, n, thr, radius, densityFn, p, baseLevel, solidFn) }
+            runCatching { refine(mesh, fixed, n, thr, radius, densityFn, p, baseLevel, solidFn, if (solidFn != null) 2.5f * Shells.slope(field, n) else 0f) }
                 .onFailure { warnings.add("Rifinitura saltata: ${it.message}") }
             // con lo scalpello niente levigatura finale: cancellerebbe proprio gli spigoli e i dettagli appena ripresi
             if (sculpt) runCatching { sculptPass(mesh, fixed, n, thr, radius, densityFn, shadeFn, shadeStrength, shadeExclude, shadeDenoise, p, baseLevel, warnings, progress, mmPerCell) }
@@ -366,7 +366,7 @@ object Printable {
      */
     private fun refine(m: Mesh, fixed: BooleanArray, n: Int, thr: Float, radius: Float,
                        densityFn: (FloatArray) -> FloatArray, p: PrintParams, baseLevel: Float,
-                       solidFn: ((FloatArray) -> BooleanArray)? = null) {
+                       solidFn: ((FloatArray) -> BooleanArray)? = null, crestMin: Float = 0f) {
         val nv = m.vCount
         val nor = FloatArray(nv * 3)
         for (t in 0 until m.tCount) {
@@ -380,6 +380,18 @@ object Printable {
         val ns = offs.size
         val scale = 2f * radius / (n - 1)
         val batch = 40000  // vertici per blocco: limita la memoria
+        val loose = FloatArray(if (solidFn != null) nv else 0); val top = FloatArray(1)
+        /** Cima della cresta attorno al passo [last] (profilo a tenda, passi di mezza cella), se arriva almeno a [low]; o NaN. */
+        fun crest(d: FloatArray, base: Int, ns: Int, last: Int, low: Float, top: FloatArray): Float {
+            var c = -1
+            for (k in maxOf(1, last - 2)..minOf(ns - 2, last + 3)) { val f = d[base + k]
+                if (f > low && f >= d[base + k - 1] && f >= d[base + k + 1] && (c < 0 || f > d[base + c])) c = k }
+            if (c < 0) return Float.NaN
+            val lo = d[base + c - 1]; val hi = d[base + c + 1]; val m = d[base + c] - minOf(lo, hi)
+            val t = if (m > 1e-6f) ((hi - lo) / (2f * m)).coerceIn(-0.5f, 0.5f) else 0f
+            top[0] = d[base + c] + m * abs(t)
+            return offs[c] + 0.5f * t
+        }
         var v0 = 0
         while (v0 < nv) {
             val v1 = minOf(nv, v0 + batch)
@@ -402,8 +414,18 @@ object Printable {
                     var last = -1
                     for (k in 0 until ns) if (sol[base + k]) last = k
                     if (last >= 0) {
-                        for (k in last + 1..minOf(ns - 1, last + 3)) if (d[base + k] > thr) last = k
-                        for (k in 0..last) if (d[base + k] <= thr) d[base + k] = thr + 1e-3f
+                        var wall = if (d[base + last] > thr) last else -1
+                        for (k in last + 1..minOf(ns - 1, last + 3)) if (d[base + k] > thr) wall = k
+                        if (wall < 0) {
+                            // parete così sottile che il campo non arriva alla soglia: la superficie sta sulla cresta, non sul nodo
+                            // pieno più vicino (che farebbe gradini di mezza cella accanto ai punti dove la soglia c'è)
+                            val t = crest(d, base, ns, last, thr - crestMin, top)
+                            if (!t.isNaN()) for (a in 0..2) m.pos[v * 3 + a] += t * nor[v * 3 + a]
+                            // più la cresta è bassa, meno il motore è sicuro di dove passa la parete
+                            loose[v] = if (t.isNaN()) 1f else ((thr - top[0]) / crestMin * 1.6f - 0.3f).coerceIn(0f, 1f)
+                            continue
+                        }
+                        for (k in 0..wall) if (d[base + k] <= thr) d[base + k] = thr + 1e-3f
                     }
                 }
                 var best = Float.NaN
@@ -423,6 +445,27 @@ object Printable {
                 }
             }
             v0 = v1
+        }
+        if (solidFn != null) relax(m, fixed, loose)
+    }
+
+    /**
+     * Dove la parete di un guscio riempito è troppo debole per dire dove passa ([loose] = 0..1, incertezza), i vertici seguono
+     * i vicini sicuri invece di fare grumi: media coi vicini, pesata dall'incertezza.
+     */
+    private fun relax(m: Mesh, fixed: BooleanArray, loose: FloatArray, rounds: Int = 12) {
+        val nv = m.vCount
+        val sum = FloatArray(nv * 3); val cnt = IntArray(nv); val w = loose.copyOf()
+        // anche chi sta a un passo da un punto incerto si ammorbidisce un po': niente gradino al confine
+        for (t in 0 until m.tCount) for (e in 0..2) { val a = m.idx[t * 3 + e]; val b = m.idx[t * 3 + (e + 1) % 3]
+            w[a] = maxOf(w[a], 0.4f * loose[b]); w[b] = maxOf(w[b], 0.4f * loose[a]) }
+        if (w.none { it > 0f }) return
+        repeat(rounds) {
+            sum.fill(0f); cnt.fill(0)
+            for (t in 0 until m.tCount) for (e in 0..2) { val a = m.idx[t * 3 + e]; val b = m.idx[t * 3 + (e + 1) % 3]
+                if (w[a] > 0f) { for (x in 0..2) sum[a * 3 + x] += m.pos[b * 3 + x]; cnt[a]++ }
+                if (w[b] > 0f) { for (x in 0..2) sum[b * 3 + x] += m.pos[a * 3 + x]; cnt[b]++ } }
+            for (v in 0 until nv) if (cnt[v] > 0 && !fixed[v]) for (x in 0..2) m.pos[v * 3 + x] += 0.6f * w[v] * (sum[v * 3 + x] / cnt[v] - m.pos[v * 3 + x])
         }
     }
 
