@@ -15,8 +15,7 @@
  "reti": [
   "sapiens",
   "moge",
-  "moge_b",
-  "moge_l"
+  "moge_b"
  ],
- "nota": "secondo giro: rilievo solo dettaglio, gusci solo a parete sottile, MoGe-2 convertita se serve; reti una per processo"
+ "nota": "secondo giro: rilievo solo dettaglio, gusci solo a parete sottile, MoGe-2 convertita se serve; reti una per processo; senza la ViT-L (la conversione non sta nel server)"
 }
