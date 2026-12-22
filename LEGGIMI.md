@@ -334,7 +334,7 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
 - **16 bit che faceva chiudere l'app**: modalità snella, memoria contata al netto della soglia di Android, dopo un
   minuto di attesa si passa all'8 bit; se il 16 bit chiude comunque l'app, da lì si usa l'8 bit (Opzioni → Riprova).
 
-## Gusci vuoti, rilievo e reti delle normali (22 dicembre 2026)
+## Gusci vuoti, rilievo e reti delle normali (22-23 dicembre 2026)
 
 - **Gusci vuoti** (`mesh/Shells.kt`): TripoSG spesso non dà un pieno ma una buccia più sottile di una cella della griglia. La
   griglia la prendeva a tratti (sulla testa di Max Planck 3.257 frammenti) e la pulizia li buttava: viso sparito. Ora le
@@ -342,6 +342,14 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
   sotto con la parete sottile (il taglio di un busto). Tazze, vasi, finestre e basi cave a parete spessa restano com'erano.
   Max Planck: distanza media dalla mesh vera da 5,6% a 1,3%, F-score 1% da 35 a 61. Costa due o tre secondi. Vale anche con
   «Rielabora» sui modelli già fatti; si spegne in Opzioni.
+  Dove la parete si attacca a una parte già piena non restano più crepe, la superficie segue la cresta della parete anche se
+  il campo lì non arriva alla soglia, e i punti di cui il motore non è sicuro seguono i vicini invece di fare grumi (normali
+  di Max Planck 0,881 → 0,906, Igea 0,823 → 0,843).
+- **Lamiere aperte** (carrozzerie, vestiti, foglie): non hanno un dentro da riempire e finivano in briciole, o in «Superficie
+  vuota». Ora si ingrossano fino a due celle, e i tratti in cui il motore vede la parete ma con poca forza (la portiera del
+  maggiolino) si chiudono; finestrini e passaruota restano aperti. Maggiolino vero: F-score 1% da 14 a 69.
+- **Fedeltà**: si misura sul pezzo FINITO, dopo tutti i ritocchi: sagoma 35%, altre foto 15%, forma (normali lente) 30%,
+  dettaglio (normali veloci) 20%. I voti vecchi non sono confrontabili e spariscono finché non si preme «Rielabora».
 - **Rilievo dalle normali**: quello di prima, al 100%, peggiorava le normali su tutti i soggetti del banco (la rete sbaglia un
   poco la forma grande, e al bordo della zona vista restava una cicatrice). Ora si toglie la parte lenta prima di
   integrare e verso il bordo il rilievo sfuma: resta solo il dettaglio fine.

@@ -119,6 +119,34 @@ class ShellsTest {
         assertEquals(2.1f * cell, abs(vol) / area, 0.6f * cell)
     }
 
+    /** Una lamiera piana con un tratto debole (cima sotto la soglia) e un'apertura vera: il primo si chiude, la seconda resta. */
+    @Test
+    fun aWeakPatchInASheetIsClosedButAWindowStaysOpen() {
+        val z0 = 0.3f * cell
+        // come TripoSG: tenda di 1,2 per cella, poi subito vuoto pieno
+        fun f(x: Float, y: Float, z: Float): Float {
+            val h = abs(z - z0) / cell
+            val out = max(max(abs(x), abs(y)) - 0.7f, 0.2f - sqrt((x - 0.35f) * (x - 0.35f) + y * y)) / cell   // bordo e finestra tonda
+            val top = if (sqrt((x + 0.35f) * (x + 0.35f) + y * y) < 0.2f) -2.2f else 0.3f
+            return (top - 1.2f * min(h, 1f) - 5f * max(h - 1f, 0f) - 3f * max(out, 0f)).coerceIn(-12f, 12f)
+        }
+        val g = FloatArray(n * n * n) { p -> f(-r + cell * (p % n), -r + cell * ((p / n) % n), -r + cell * (p / (n * n))) }
+        val dens = { p: FloatArray -> FloatArray(p.size / 3) { f(p[it * 3], p[it * 3 + 1], p[it * 3 + 2]) } }
+        val rep = Shells.repair(g, n, 0f, r, Up.PZ, dens)
+        assertTrue("deboli ${rep.weak?.nodes}", (rep.weak?.nodes ?: 0) > 60)
+        val res = Printable.build(g, n, 0f, r, PrintParams(null, "max", false, 0f, Up.PZ), null, { _, _ -> },
+            densityFn = { p -> val v = dens(p); val a = rep.added(n, r)!!(p); FloatArray(v.size) { v[it] + a[it] } })
+        fun covered(cx: Float, rad: Float): Float {
+            var tot = 0; var hit = 0
+            for (i in -4..4) for (j in -4..4) { val x = cx + i * rad / 5; val y = j * rad / 5; if ((x - cx) * (x - cx) + y * y > rad * rad) continue
+                tot++
+                for (v in 0 until res.world.size / 3) if (abs(res.world[v * 3] - x) < cell && abs(res.world[v * 3 + 1] - y) < cell) { hit++; break } }
+            return hit.toFloat() / tot
+        }
+        assertTrue("tratto debole coperto ${covered(-0.35f, 0.17f)}", covered(-0.35f, 0.17f) > 0.95f)
+        assertTrue("finestra coperta ${covered(0.35f, 0.12f)}", covered(0.35f, 0.12f) == 0f)
+    }
+
     @Test
     fun aSolidWithASharpEdgeIsNotThickened() {
         val g = field { x, y, z -> max(max(abs(x), abs(y)), abs(z)) - 0.5f }

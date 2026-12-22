@@ -80,7 +80,7 @@ private fun forma(d: File) {
     val t0 = System.currentTimeMillis()
     val rep = Shells.repair(campo, n, 0f, r, Up.PZ, dens)
     println("gusci: pareti ritrovate %d (chiesti %d punti), riempite %d celle (%.0f%% del pieno di prima), %.1f s".format(rep.rescued, rep.asked, rep.filled, rep.share * 100, (System.currentTimeMillis() - t0) / 1000.0))
-    rep.sheet?.let { sh -> println("lamiere: ${sh.nodes} nodi ingrossati"); val e = Shells.added(sh, n, r); val d0 = dens; dens = { p -> val v = d0(p); val a = e(p); for (i in v.indices) v[i] += a[i]; v } }
+    rep.added(n, r)?.let { e -> println("lamiere: ${rep.sheet?.nodes ?: 0} nodi ingrossati, ${rep.weak?.nodes ?: 0} di parete debole"); val d0 = dens; dens = { p -> val v = d0(p); val a = e(p); for (i in v.indices) v[i] += a[i]; v } }
     val res = Printable.build(campo, n, 0f, r, PrintParams(null, "max", false, 0f, Up.PZ),
         colorFn = null, progress = { _, _ -> }, densityFn = dens, solidFn = rep.solid?.let { Shells.inSolid(it, n, r) })
     println("dopo: ${res.warnings}")

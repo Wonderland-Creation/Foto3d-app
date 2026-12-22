@@ -3107,16 +3107,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val g = grid0.copyOf()
             val rep = Shells.repair(g, n, thr, r, p.up, dens)
             report.put("gusci", JSONObject().put("pareti_ritrovate", rep.rescued).put("punti_chiesti", rep.asked)
-                .put("celle_riempite", rep.filled).put("quota_riempita", rep.share.toDouble()).put("nodi_lamiera", rep.sheet?.nodes ?: 0))
-            if (rep.rescued == 0 && rep.filled == 0 && rep.sheet == null) return@runCatching
+                .put("celle_riempite", rep.filled).put("quota_riempita", rep.share.toDouble()).put("nodi_lamiera", rep.sheet?.nodes ?: 0)
+                .put("nodi_deboli", rep.weak?.nodes ?: 0))
+            if (rep.rescued == 0 && rep.filled == 0 && rep.sheet == null && rep.weak == null) return@runCatching
             grid = g
             solidFn = rep.solid?.let { Shells.inSolid(it, n, r) }
-            rep.sheet?.let { sh ->
-                val add = Shells.added(sh, n, r)
-                densFn = { pts -> val d = dens(pts); val a = add(pts); for (q in d.indices) d[q] += a[q]; d }
-                if (rep.share < 0.02f && sh.nodes > n * n / 8) notesExtra.add("Lamiere sottili (carrozzeria, vestito, foglie…): portate ad almeno due celle della griglia, " +
-                    "così non si sbriciolano e si stampano.")
-            }
+            rep.added(n, r)?.let { add -> densFn = { pts -> val d = dens(pts); val a = add(pts); for (q in d.indices) d[q] += a[q]; d } }
+            if (rep.share < 0.02f && (rep.sheet?.nodes ?: 0) > n * n / 8) notesExtra.add("Lamiere sottili (carrozzeria, vestito, foglie…): portate ad almeno due celle della griglia, " +
+                "così non si sbriciolano e si stampano." + (if ((rep.weak?.nodes ?: 0) > 500) " Chiusi anche i tratti dove il motore era incerto." else ""))
             if (rep.share >= 0.02f) notesExtra.add("Il motore aveva fatto un guscio vuoto: l'interno ora è pieno (+${(rep.share * 100).roundToInt()}% di materiale), " +
                 "così le pareti sottili non si perdono e il pezzo si stampa.")
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; report.put("errore_gusci", it.message ?: "") }

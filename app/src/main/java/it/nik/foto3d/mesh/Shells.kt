@@ -23,9 +23,15 @@ import kotlin.math.min
  * densità di TripoSR.
  */
 object Shells {
-    class Report(val rescued: Int, val asked: Int, val filled: Int, val share: Float, val solid: BitSet?, val sheet: Sheet? = null)
+    class Report(val rescued: Int, val asked: Int, val filled: Int, val share: Float, val solid: BitSet?, val sheet: Sheet? = null, val weak: Sheet? = null) {
+        /** Quanto le riparazioni hanno alzato il campo nei punti dati: va aggiunto anche a quel che dice il motore. null = niente. */
+        fun added(n: Int, r: Float): ((FloatArray) -> FloatArray)? {
+            val f = listOfNotNull(weak, sheet).map { added(it, n, r) }
+            return if (f.isEmpty()) null else { p -> val o = f[0](p); if (f.size > 1) { val b = f[1](p); for (i in o.indices) o[i] += b[i] }; o }
+        }
+    }
 
-    /** Lamiere ingrossate: peso 0..100 per nodo e quanto si aggiunge al campo dove il peso è pieno. */
+    /** Campo alzato: peso 0..100 per nodo e quanto si aggiunge dove il peso è pieno. */
     class Sheet(val weight: ByteArray, val gain: Float, val nodes: Int)
 
     private const val W: Int = 1      // parete (o quasi)
@@ -50,9 +56,9 @@ object Shells {
             if (q % n != n - 1 && (g[q] > 0f) != (g[q + 1] > 0f)) s.add(abs(g[q + 1] - g[q]))
             q += step
         }
-        if (s.size < 50) return 0f
-        s.sort()
         val far = floatArrayOf(g[0], g[n - 1], g[g.size - 1], g[g.size - n]).map { abs(it) }.sorted()[1]
+        if (s.size < 50) return 0.1f * far     // forma quasi tutta persa: vale la pendenza tipica
+        s.sort()
         return max(s[s.size / 2], 0.1f * far)
     }
 
@@ -89,6 +95,99 @@ object Shells {
         for (q in ids.indices) if (v[q] > 0f) { g[ids[q]] = 0.15f * k; found++ }
         return found to ids.size
     }
+
+    /**
+     * Pareti deboli: tratti in cui il campo ha una cresta netta (ai due lati, a due celle, è vuoto pieno) ma la cima resta
+     * sotto la soglia, attaccati a pareti vere. Il motore la parete lì la «vede», solo con meno forza: portiere, vetri, cofani e
+     * guance uscivano bucati. Si alza il campo attorno alla cresta quanto basta perché la cima superi la soglia; le aperture
+     * vere (finestrini, ruote) non hanno cresta e restano aperte. Cambia [g] sul posto; null = niente.
+     */
+    fun strengthen(g: FloatArray, n: Int, k: Float): Sheet? {
+        val N = g.size
+        val st = intArrayOf(1, n, n * n)
+        val top = WEAK_TOP * k
+        val cand = BitSet(N)
+        for (c in 2 until n - 2) for (b in 2 until n - 2) for (a in 2 until n - 2) {
+            val p = a + n * (b + n * c); val v = g[p]
+            if (v > 0.1f * k || v < -WEAK_LOW * k) continue
+            for (x in 0..2) if (g[p - st[x]] <= v && g[p + st[x]] <= v && max(g[p - 2 * st[x]], g[p + 2 * st[x]]) < v - WEAK_DROP * k) { cand.set(p); break }
+        }
+        // l'orlo di un'apertura ha anche lui una cresta che sfuma nel vuoto per una o due celle: si toglie, se no finestrini e
+        // passaruota si stringono. Un nodo è sull'orlo quando la parete attorno (vera o debole) sta quasi tutta da una parte
+        val all = cand.clone() as BitSet
+        repeat(WEAK_PEEL) {
+            val edge = IntList(1 shl 12)
+            var p = cand.nextSetBit(0)
+            while (p >= 0) {
+                var cnt = 0; var sx = 0; var sy = 0; var sz = 0
+                for (dc in -2..2) for (db in -2..2) for (da in -2..2) { val q = p + da + n * (db + n * dc)
+                    if (cand.get(q) || (g[q] > 0.1f * k && g[q] < 1.5f * k)) { cnt++; sx += da; sy += db; sz += dc } }
+                if (sx * sx + sy * sy + sz * sz > WEAK_SIDE * WEAK_SIDE * cnt * cnt) edge.add(p)
+                p = cand.nextSetBit(p + 1)
+            }
+            for (q in edge.toArray()) cand.clear(q)
+        }
+        // quel che resta è il cuore dei tratti deboli: da lì si riprende fino al loro bordo
+        repeat(WEAK_PEEL + 1) {
+            val more = IntList(1 shl 12)
+            var p = cand.nextSetBit(0)
+            while (p >= 0) {
+                for (dc in -1..1) for (db in -1..1) for (da in -1..1) { val q = p + da + n * (db + n * dc); if (all.get(q) && !cand.get(q)) more.add(q) }
+                p = cand.nextSetBit(p + 1)
+            }
+            for (q in more.toArray()) cand.set(q)
+        }
+        // solo i tratti attaccati a una parete vera, non i granelli
+        val ok = BitSet(N); var nodes = 0
+        val stack = IntList(1 shl 12); val seen = BitSet(N)
+        var s = cand.nextSetBit(0)
+        while (s >= 0) {
+            if (!seen.get(s)) {
+                val comp = IntList(64); var touch = 0
+                stack.clear(); stack.add(s); seen.set(s)
+                while (stack.size > 0) {
+                    val p = stack.pop(); comp.add(p)
+                    for (dc in -1..1) for (db in -1..1) for (da in -1..1) { val q = p + da + n * (db + n * dc)
+                        if (g[q] > 0.1f * k) touch++ else if (cand.get(q) && !seen.get(q)) { seen.set(q); stack.add(q) } }
+                }
+                if (touch >= 4 && comp.size >= 6) { for (p in comp.toArray()) ok.set(p); nodes += comp.size }
+            }
+            s = cand.nextSetBit(s + 1)
+        }
+        if (nodes < 60) return null
+        // di quanto alzare: media pesata sulle creste vicine (0 dove la parete c'è già), così non fa gradini
+        val gain = (WEAK_LOW + WEAK_TOP) * k
+        val w = ByteArray(N)
+        val done = BitSet(N)
+        var c0 = ok.nextSetBit(0)
+        while (c0 >= 0) {
+            for (dc in -2..2) for (db in -2..2) for (da in -2..2) {
+                val p = c0 + da + n * (db + n * dc)
+                if (done.get(p)) continue
+                done.set(p)
+                val x = p % n; val y = (p / n) % n; val z = p / (n * n)
+                if (x < 2 || y < 2 || z < 2 || x > n - 3 || y > n - 3 || z > n - 3) continue
+                var sw = 0f; var sl = 0f
+                for (ec in -2..2) for (eb in -2..2) for (ea in -2..2) {
+                    val q = p + ea + n * (eb + n * ec)
+                    val l = if (ok.get(q)) top - g[q] else if (g[q] > 0.1f * k) 0f else continue
+                    val e = NEAR[ea * ea + eb * eb + ec * ec]
+                    sw += e; sl += e * l
+                }
+                if (sw > 0f) w[p] = (100f * sl / sw / gain).toInt().coerceIn(0, 100).toByte()
+            }
+            c0 = ok.nextSetBit(c0 + 1)
+        }
+        for (p in 0 until N) if (w[p] > 0) g[p] += gain * w[p] / 100f
+        return Sheet(w, gain, nodes)
+    }
+
+    private const val WEAK_LOW = 3.5f     // pendenze sotto la soglia: oltre non è una parete debole, è vuoto
+    private const val WEAK_DROP = 2.5f    // quanto deve scendere il campo a due celle, da tutte e due le parti
+    private const val WEAK_TOP = 0.5f     // dove portare la cima
+    private const val WEAK_PEEL = 3       // giri di pulizia dell'orlo
+    private const val WEAK_SIDE = 0.5f    // celle: quanto può essere spostato il baricentro della parete attorno
+    private val NEAR = FloatArray(13) { kotlin.math.exp(-it / 1.6f) }
 
     /**
      * Riempie l'aria chiusa nella buccia. [upAxis] 0..2 e [upSign] dicono dov'è il sopra. [bottom] = quanto in alto può
@@ -318,8 +417,9 @@ object Shells {
             var inside = 0; for (v in field) if (v > 0f) inside++
             val (found, asked) = if (query != null) rescue(field, n, r, k) { p -> query(p).also { d -> if (thr != 0f) for (i in d.indices) d[i] -= thr } } else 0 to 0
             val (filled, solid) = solidify(field, n, k, up.axis, up.sign)
+            val weak = strengthen(field, n, k)     // dopo: nei gusci riempiti la parete ha già il pieno dietro
             val sheet = thicken(field, n, k)
-            return Report(found, asked, filled, filled.toFloat() / max(1, inside), solid, sheet)
+            return Report(found, asked, filled, filled.toFloat() / max(1, inside), solid, sheet, weak)
         } finally { if (thr != 0f) for (i in field.indices) field[i] += thr }
     }
 
