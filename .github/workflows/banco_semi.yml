@@ -1,0 +1,71 @@
+# Banco dei semi: per ogni oggetto quattro semi fanno solo i primi passi; il voto dell'app (sagoma e normali della foto)
+# sulla forma stimata riconosce il seme che alla fine dà la forma migliore? Parte quando cambia tools/bench/giro_semi.json.
+name: Banco dei semi
+on:
+  push:
+    branches-ignore: [main]
+    paths: ["tools/bench/giro_semi.json"]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: banco-semi
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+jobs:
+  elenco:
+    runs-on: ubuntu-latest
+    outputs:
+      oggetti: ${{ steps.o.outputs.oggetti }}
+      reti: ${{ steps.o.outputs.reti }}
+      finali: ${{ steps.o.outputs.finali }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: o
+        run: python3 -c "import json;g=json.load(open('tools/bench/giro_semi.json'));print('oggetti='+json.dumps(g['oggetti']));print('reti='+g['reti']);print('finali='+g['finali'])" >> "$GITHUB_OUTPUT"
+  misura:
+    needs: elenco
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        oggetto: ${{ fromJSON(needs.elenco.outputs.oggetti) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: actions/cache/restore@v4
+        with: { path: reti, key: "reti-${{ hashFiles('tools/normali.py') }}-${{ needs.elenco.outputs.reti }}", fail-on-cache-miss: true }
+      - name: Programmi e codice dell'app
+        run: |
+          sudo fallocate -l 12G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 >/dev/null && sudo swapon /swapfile2
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
+          pip install -q bpy==5.0.1 onnxruntime==1.32.0 numpy scipy scikit-image pillow mediapipe
+          E=app/src/main/java/it/nik/foto3d/engine
+          kotlinc -nowarn -include-runtime -d banco.jar app/src/main/java/it/nik/foto3d/mesh/*.kt $E/{ShapeGuide,PhotoAlign,NormalAlign,NormalMap,Fidelity,SeedScreen,Thresholds,PhotoMeasure}.kt tools/bench/cli/Banco.kt
+      - name: Modelli veri e foto
+        run: |
+          mkdir -p modelli
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/alecjacobson/common-3d-test-models c3d && (cd c3d && git sparse-checkout set data) && cp c3d/data/*.obj modelli/
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/mrdoob/three.js threejs && (cd threejs && git sparse-checkout set examples/models/gltf/LeePerrySmith) && cp threejs/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb modelli/
+          python tools/bench/render.py modelli rese "${{ matrix.oggetto }}"
+      - name: TripoSG e bontà vera delle forme finite
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p sg fin; (cd sg && gh release download triposg-v1 --repo "$GITHUB_REPOSITORY" -p meta.json -p image_encoder.onnx -p vae_latents.onnx -p vae_query.onnx -p transformer_q8n.onnx -p transformer_q8n.onnx.data)
+          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task
+          gh run download "${{ needs.elenco.outputs.finali }}" --repo "$GITHUB_REPOSITORY" -n "banco-${{ matrix.oggetto }}" -D fin || echo "forme finite non ancora pronte"
+      - name: Misura
+        env: { FOTO3D_FACE_TASK: "face_landmarker.task" }
+        run: |
+          O="${{ matrix.oggetto }}"; mkdir -p ris; F=$( (find fin -name 'risultati_*.json' || true) | head -n 1)
+          { python tools/bench/bench_semi.py sg reti "rese/$O" "${F:--}" lavoro "ris/${O}_semi.json" "java -Xmx8g -jar banco.jar" ; } 2>&1 | tee log.txt || { echo "::error title=Semi $O::$(tail -n 25 log.txt | cut -c1-300 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Numeri (si leggono anche senza login)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view banco-rilievo --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create banco-rilievo --repo "$GITHUB_REPOSITORY" --title "Banco del rilievo e del voto" --notes "Misure dei ritocchi dell'app contro mesh vere." --prerelease || true
+          gh release upload banco-rilievo ris/* --repo "$GITHUB_REPOSITORY" --clobber
