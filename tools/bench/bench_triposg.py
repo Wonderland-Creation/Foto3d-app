@@ -18,6 +18,8 @@ Configurazioni (FOTO3D_BENCH_CONF, separate da virgola), nome = livello:passi:gu
 
   <conf>@<seme>  = stessa configurazione con un altro rumore di partenza (es. «alta@2»): serve a vedere quanto cambia
                    la forma da un seme all'altro e se il voto dell'app sa scegliere quella giusta
+  <conf>^6-9     = ferma dopo 6 e dopo 9 passi e tiene la stima della forma finale a quel punto (risultati <conf>^6 e
+                   <conf>^9): serve a vedere se il seme migliore si riconosce già dopo pochi passi
   <conf>+dg      = la forma di <conf> rifinita con DetailGen3D (mesh + foto → dettaglio), vedi detailgen3d_refine.py
 
 Uso: python bench_triposg.py <cartella TripoSG> <cartella dei rendering> <cartella risultati> [oggetto]
@@ -96,7 +98,7 @@ class Engine:
         gc.collect()
         return c
 
-    def sample(self, cond, tier, steps, cfg_frac, tokens, seed=1234):
+    def sample(self, cond, tier, steps, cfg_frac, tokens, seed=1234, stops=()):
         m = self.meta
         S = m["schedule"].get(str(steps))
         if S is None:
@@ -109,6 +111,7 @@ class Engine:
         c0 = np.zeros_like(cond)
         sess = self.ort.InferenceSession(str(self.d / FILES[tier]), self.so)
         t1 = time.time()
+        early = {}
         for i in range(steps):
             tt = np.array([S["timesteps"][i]], np.float32)
             vc = sess.run(None, {"latents": x, "timestep": tt, "cond": cond})[0]
@@ -118,12 +121,16 @@ class Engine:
             else:
                 v = vc
             x = x + sign * (S["sigmas"][i] - S["sigmas"][i + 1]) * v
+            if i + 1 in stops:  # stima della forma finale da qui (come TripoSgEngine.screen)
+                early[i + 1] = (x + sign * S["sigmas"][i + 1] * v, time.time() - t1)
+                if i + 1 == max(stops):
+                    break
             if i % 10 == 0:
                 log(f"  passo {i + 1}/{steps}")
         sec = time.time() - t1
         del sess
         gc.collect()
-        return x, sec
+        return (early if stops else x), sec
 
     def surface(self, lat, res=RES, keep_field=False):
         """griglia fitta solo vicino alla superficie: grossa a 97, poi res nelle celle attraversate"""
@@ -313,7 +320,9 @@ def main(sgdir: Path, renders: Path, outdir: Path, only: str | None):
                 log(f"{o} · {cname}: {m}")
                 (outdir / f"risultati_{only or 'tutti'}.json").write_text(json.dumps(results, indent=1))
                 continue
-            conf, _, sd = cname.partition("@")
+            cbase, _, st = cname.partition("^")
+            stops = tuple(int(z) for z in st.split("-")) if st else ()
+            conf, _, sd = cbase.partition("@")
             cseed = int(sd) if sd else seed
             spec = PRESETS.get(conf, conf)
             tier, steps, cfg, tok = spec.split(":")
@@ -323,17 +332,18 @@ def main(sgdir: Path, renders: Path, outdir: Path, only: str | None):
                 log(f"{o} · {cname}: livello {tier} non scaricato, salto")
                 continue
             log(f"{o} · {cname} ({tier}, {steps} passi, guida {cfg}, {tok} gettoni)")
-            lat, sec = eng.sample(cond, tier, int(steps), float(cfg), int(tok), cseed)
-            tag = cname.replace(":", "_").replace("@", "_s")  # i nomi con «:» non passano negli artefatti di GitHub
-            np.save(outdir / f"{o}__{tag}__latente.npy", lat)
-            v, f, nq = eng.surface(lat)
-            m = metrics(v, f, gt["v"], gt["f"])
-            m.update({"livello": tier, "passi": int(steps), "guida": float(cfg), "gettoni": int(tok), "seme": cseed,
-                      "secondi_motore": round(sec, 1), "facce": int(len(f))})
-            results[o][cname] = m
-            save_ply(outdir / f"{o}__{tag}.ply", v, f)
-            log(f"{o} · {cname}: {m}")
-            (outdir / f"risultati_{only or 'tutti'}.json").write_text(json.dumps(results, indent=1))
+            lat, sec = eng.sample(cond, tier, int(steps), float(cfg), int(tok), cseed, stops)
+            for name, one, s1 in ([(f"{cbase}^{k}", l, t) for k, (l, t) in lat.items()] if stops else [(cname, lat, sec)]):
+                tag = name.replace(":", "_").replace("@", "_s").replace("^", "_p")  # i nomi con «:» non passano negli artefatti di GitHub
+                np.save(outdir / f"{o}__{tag}__latente.npy", one)
+                v, f, nq = eng.surface(one, 193 if stops else RES)
+                m = metrics(v, f, gt["v"], gt["f"])
+                m.update({"livello": tier, "passi": int(steps), "guida": float(cfg), "gettoni": int(tok), "seme": cseed,
+                          "secondi_motore": round(s1, 1), "facce": int(len(f))})
+                results[o][name] = m
+                save_ply(outdir / f"{o}__{tag}.ply", v, f)
+                log(f"{o} · {name}: {m}")
+                (outdir / f"risultati_{only or 'tutti'}.json").write_text(json.dumps(results, indent=1))
     return results
 
 
