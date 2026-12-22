@@ -1,0 +1,242 @@
+package it.nik.foto3d.mesh
+
+import java.util.BitSet
+import kotlin.math.abs
+import kotlin.math.max
+import kotlin.math.min
+
+/**
+ * Dal guscio al pieno (Kotlin puro).
+ *
+ * TripoSG spesso non dà un solido ma una buccia vuota: busti aperti sul collo, vestiti, carrozzerie. La parete è spessa
+ * meno di una cella della griglia, quindi: 1) la griglia la prende a tratti e la forma va in briciole (che la pulizia poi
+ * butta: visi senza fronte, teste senza nuca); 2) anche quando si salva è troppo sottile da stampare.
+ *
+ *  - [rescue]: dove il campo ha una cresta appena sotto la soglia fra due vuoti, si chiede al motore il valore proprio
+ *    sulla cresta: se lì è «dentro», la parete c'è davvero e torna continua.
+ *  - [solidify]: l'aria chiusa dentro la buccia diventa materiale. È chiusa se non la si raggiunge da fuori, oppure se ci
+ *    si entra solo DA SOTTO, dal fondo dell'oggetto (il taglio di un busto, che la foto non vede). Tazze, vasi e finestre
+ *    restano vuoti: lì l'aria entra dall'alto o di lato.
+ *
+ * [g] = campo meno soglia (positivo = dentro), indice i + n (j + n k). Vale per i campi a distanza (TripoSG), non per le
+ * densità di TripoSR.
+ */
+object Shells {
+    class Report(val rescued: Int, val asked: Int, val filled: Int, val share: Float, val solid: BitSet?)
+
+    private const val W: Int = 1      // parete (o quasi)
+    private const val E: Int = 2      // aria chiusa dentro il suo strato orizzontale
+    private const val A: Int = 4      // aria raggiunta da fuori
+    private const val D: Int = 8      // aria raggiunta da fuori senza salire nelle zone chiuse
+    private const val IN: Int = 16    // da riempire
+    private const val SEEN: Int = 32
+    private const val T: Int = 64     // parete vera (W = la stessa, ingrossata di [GROW] celle per chiudere i buchini)
+    private const val GROW = 2
+
+    /**
+     * Pendenza del campo vicino alla superficie, per cella: mediana sui cambi di segno, ma mai meno di un decimo del valore
+     * nel vuoto (il campo di TripoSG satura a circa ±12; nelle pareti sottili i cambi di segno sono piccoli e ingannano).
+     */
+    fun slope(g: FloatArray, n: Int): Float {
+        val s = ArrayList<Float>()
+        val step = max(1, g.size / 3_000_000)
+        var q = 0
+        while (q < g.size - 1 && s.size < 60_000) {
+            if (q % n != n - 1 && (g[q] > 0f) != (g[q + 1] > 0f)) s.add(abs(g[q + 1] - g[q]))
+            q += step
+        }
+        if (s.size < 50) return 0f
+        s.sort()
+        val far = floatArrayOf(g[0], g[n - 1], g[g.size - 1], g[g.size - n]).map { abs(it) }.sorted()[1]
+        return max(s[s.size / 2], 0.1f * far)
+    }
+
+    /**
+     * Pareti più sottili di una cella: nodi appena fuori che sono il massimo fra i due vicini lungo un asse. Il profilo di
+     * una parete è una tenda: da tre valori si ricava dove sta la cima e quanto è alta; se può arrivare alla soglia si chiede
+     * a [query] (punti nel modello → campo meno soglia) il valore vero lì. Torna (pareti ritrovate, punti chiesti).
+     */
+    fun rescue(g: FloatArray, n: Int, r: Float, k: Float, maxAsk: Int = 400_000, query: (FloatArray) -> FloatArray): Pair<Int, Int> {
+        val st = intArrayOf(1, n, n * n)
+        val cell = 2f * r / (n - 1)
+        val id = IntList(1 shl 14); val pt = FloatList(1 shl 14)
+        for (c in 1 until n - 1) for (b in 1 until n - 1) for (a in 1 until n - 1) {
+            val p = a + n * (b + n * c)
+            val v = g[p]
+            if (v > 0f || v < -1.1f * k) continue
+            var best = -Float.MAX_VALUE; var axis = -1; var off = 0f
+            for (x in 0..2) {
+                val lo = g[p - st[x]]; val hi = g[p + st[x]]
+                if (lo > 0f || hi > 0f || lo > v || hi > v) continue
+                val m = v - min(lo, hi); if (m < 0.35f * k) continue
+                val t = (hi - lo) / (2f * m)
+                val top = v + m * abs(t)
+                if (top > best) { best = top; axis = x; off = t }
+            }
+            if (axis < 0 || best < -0.25f * k) continue
+            id.add(p)
+            pt.add(-r + cell * (a + if (axis == 0) off else 0f)); pt.add(-r + cell * (b + if (axis == 1) off else 0f)); pt.add(-r + cell * (c + if (axis == 2) off else 0f))
+            if (id.size >= maxAsk) break
+        }
+        if (id.size == 0) return 0 to 0
+        val ids = id.toArray(); val v = query(pt.toArray())
+        var found = 0
+        for (q in ids.indices) if (v[q] > 0f) { g[ids[q]] = 0.15f * k; found++ }
+        return found to ids.size
+    }
+
+    /**
+     * Riempie l'aria chiusa nella buccia. [upAxis] 0..2 e [upSign] dicono dov'è il sopra. [bottom] = quanto in alto può
+     * cominciare un'apertura «da sotto» (quota dell'altezza dell'oggetto). Cambia [g] sul posto.
+     */
+    fun solidify(g: FloatArray, n: Int, k: Float, upAxis: Int, upSign: Int, bottom: Float = 0.25f): Pair<Int, BitSet?> {
+        val N = g.size
+        val f = ByteArray(N)
+        val st = intArrayOf(1, n, n * n)
+        val tau = -2f * k
+        for (p in 0 until N) if (g[p] > tau) f[p] = (W or T).toByte()
+        fun has(p: Int, b: Int) = f[p].toInt() and b != 0
+        fun set(p: Int, b: Int) { f[p] = (f[p].toInt() or b).toByte() }
+        // la parete può avere buchini di una o due celle: per decidere cos'è chiuso la si ingrossa
+        repeat(GROW) {
+            for (c in 1 until n - 1) for (b in 1 until n - 1) for (a in 1 until n - 1) {
+                val p = a + n * (b + n * c)
+                if (!has(p, W) && (has(p - 1, W) || has(p + 1, W) || has(p - n, W) || has(p + n, W) || has(p - n * n, W) || has(p + n * n, W))) set(p, SEEN)
+            }
+            for (p in 0 until N) if (has(p, SEEN)) f[p] = ((f[p].toInt() or W) and SEEN.inv()).toByte()
+        }
+        val ua = st[upAxis]; val s1 = st[(upAxis + 1) % 3]; val s2 = st[(upAxis + 2) % 3]
+
+        // aria per strato: quella che non esce di lato è «chiusa nello strato» (passate avanti e indietro, niente pile)
+        for (l in 0 until n) {
+            val o = l * ua
+            fun flat(a: Int, b: Int) = o + a * s1 + b * s2
+            for (a in 0 until n) for (b in intArrayOf(0, n - 1)) { if (!has(flat(a, b), W)) set(flat(a, b), SEEN); if (!has(flat(b, a), W)) set(flat(b, a), SEEN) }
+            var again = true
+            while (again) {
+                again = false
+                for (a in 1 until n) for (b in 1 until n) { val p = flat(a, b); if (!has(p, W or SEEN) && (has(p - s1, SEEN) || has(p - s2, SEEN))) { set(p, SEEN); again = true } }
+                for (a in n - 2 downTo 0) for (b in n - 2 downTo 0) { val p = flat(a, b); if (!has(p, W or SEEN) && (has(p + s1, SEEN) || has(p + s2, SEEN))) { set(p, SEEN); again = true } }
+            }
+            for (a in 0 until n) for (b in 0 until n) { val p = flat(a, b); if (!has(p, W) && !has(p, SEEN)) set(p, E); f[p] = (f[p].toInt() and SEEN.inv()).toByte() }
+        }
+
+        // aria raggiunta dal bordo: A in ogni direzione, D senza salire dentro le zone chiuse dello strato
+        fun flood(bit: Int, up: Boolean) {
+            for (a in 0 until n) for (b in 0 until n) for (e in intArrayOf(0, n - 1)) for (x in 0..2) {
+                val p = e * st[x] + a * st[(x + 1) % 3] + b * st[(x + 2) % 3]; if (!has(p, W)) set(p, bit)
+            }
+            // da q a p: salendo (p sopra q) in una zona chiusa non si passa, se richiesto
+            fun step(p: Int, d: Int, x: Int, sgn: Int): Boolean =
+                has(p + sgn * d, bit) && (up || x != upAxis || sgn == upSign || !has(p, E))
+            var again = true
+            while (again) {
+                again = false
+                for (c in 1 until n) for (b in 1 until n) for (a in 1 until n) { val p = a + n * (b + n * c)
+                    if (!has(p, W or bit) && (step(p, 1, 0, -1) || step(p, n, 1, -1) || step(p, n * n, 2, -1))) { set(p, bit); again = true } }
+                for (c in n - 2 downTo 0) for (b in n - 2 downTo 0) for (a in n - 2 downTo 0) { val p = a + n * (b + n * c)
+                    if (!has(p, W or bit) && (step(p, 1, 0, 1) || step(p, n, 1, 1) || step(p, n * n, 2, 1))) { set(p, bit); again = true } }
+            }
+        }
+        flood(A, true); flood(D, false)
+
+        // sacche candidate, una per una: chiuse davvero, oppure aperte solo vicino al fondo del loro oggetto
+        val stack = IntList(1 shl 14)
+        fun level(p: Int): Int { val c = (p / ua) % n; return if (upSign > 0) c else n - 1 - c }
+        fun spread(start: Int, ok: (Int) -> Boolean, mark: Int, each: (Int) -> Unit) {
+            stack.clear(); stack.add(start); set(start, mark)
+            while (stack.size > 0) {
+                val p = stack.pop(); each(p)
+                for (x in 0..2) { val c = (p / st[x]) % n
+                    if (c > 0) { val q = p - st[x]; if (!has(q, mark) && ok(q)) { set(q, mark); stack.add(q) } }
+                    if (c < n - 1) { val q = p + st[x]; if (!has(q, mark) && ok(q)) { set(q, mark); stack.add(q) } } }
+            }
+        }
+        // fondo e cima di ogni oggetto (parete + sacche attaccate)
+        val pockets = ArrayList<IntArray>()          // un nodo, livello minimo, celle, 1 = chiusa
+        val objects = ArrayList<IntArray>()          // livello minimo, livello massimo
+        val owner = HashMap<Int, Int>()              // primo nodo della sacca → oggetto
+        val seenPocket = BitSet(N)
+        for (s in 0 until N) if (has(s, W) && !has(s, SEEN)) {
+            var lo = n; var hi = -1; val mine = IntList(16)
+            spread(s, { has(it, W) || !has(it, D) }, SEEN) { p ->
+                val l = level(p); if (l < lo) lo = l; if (l > hi) hi = l
+                if (!has(p, W) && !seenPocket.get(p)) mine.add(p)
+            }
+            val obj = objects.size; objects.add(intArrayOf(lo, hi))
+            for (z in mine.toArray()) {
+                if (seenPocket.get(z)) continue
+                var low = n; var cnt = 0; var closed = 1
+                val st2 = IntList(1 shl 10); st2.add(z); seenPocket.set(z)
+                while (st2.size > 0) {
+                    val p = st2.pop(); cnt++; val l = level(p); if (l < low) low = l; if (has(p, A)) closed = 0
+                    for (x in 0..2) { val c = (p / st[x]) % n
+                        for (q in intArrayOf(if (c > 0) p - st[x] else -1, if (c < n - 1) p + st[x] else -1))
+                            if (q >= 0 && !seenPocket.get(q) && !has(q, W) && !has(q, D)) { seenPocket.set(q); st2.add(q) } }
+                }
+                pockets.add(intArrayOf(z, low, cnt, closed)); owner[z] = obj
+            }
+        }
+        var any = false
+        for (pk in pockets) {
+            val (lo, hi) = objects[owner[pk[0]]!!].let { it[0] to it[1] }
+            if (pk[2] < 8 || (pk[3] == 0 && pk[1] > lo + bottom * (hi - lo))) continue
+            any = true
+            spread(pk[0], { !has(it, W) && !has(it, D) }, IN) { }
+        }
+        if (!any) return 0 to null
+
+        // la parte ingrossata (non parete vera) torna aria o pieno: va a chi ci arriva prima, da dentro o da fuori
+        val out = BitSet(N)
+        for (p in 0 until N) if (!has(p, W) && !has(p, IN)) out.set(p)
+        fun near(p: Int, ok: (Int) -> Boolean) = ok(p - 1) || ok(p + 1) || ok(p - n) || ok(p + n) || ok(p - n * n) || ok(p + n * n)
+        /** Strati alterni di pieno e aria attraverso i nodi [free] ancora di nessuno; a pari distanza vince il pieno. */
+        fun share(layers: Int, free: (Int) -> Boolean) {
+            for (layer in 0 until layers) {
+                val add = IntList(1 shl 12); val addO = IntList(1 shl 12)
+                for (c in 1 until n - 1) for (b in 1 until n - 1) for (a in 1 until n - 1) {
+                    val p = a + n * (b + n * c)
+                    if (has(p, IN) || out.get(p) || !free(p)) continue
+                    if (near(p) { has(it, IN) }) add.add(p) else if (near(p) { out.get(it) }) addO.add(p)
+                }
+                if (add.size == 0 && addO.size == 0) break
+                for (p in add.toArray()) set(p, IN)
+                for (p in addO.toArray()) out.set(p)
+            }
+        }
+        share(40) { !has(it, T) }
+        // la faccia interna della parete: nodi appena fuori più vicini al pieno che all'aria
+        share(4) { g[it] <= 0f }
+        var filled = 0
+        val solid = BitSet(N)
+        for (p in 0 until N) if (has(p, IN) && g[p] <= 0f) { g[p] = 0.5f * k; solid.set(p); filled++ }
+        return filled to solid
+    }
+
+    /** Tutto insieme. [thr] si toglie e si rimette: [field] resta un campo con la sua soglia. null = niente da fare. */
+    fun repair(field: FloatArray, n: Int, thr: Float, r: Float, up: Up, query: ((FloatArray) -> FloatArray)?): Report {
+        if (thr != 0f) for (i in field.indices) field[i] -= thr
+        try {
+            val k = slope(field, n)
+            if (k <= 0f) return Report(0, 0, 0, 0f, null)
+            var inside = 0; for (v in field) if (v > 0f) inside++
+            val (found, asked) = if (query != null) rescue(field, n, r, k) { p -> query(p).also { d -> if (thr != 0f) for (i in d.indices) d[i] -= thr } } else 0 to 0
+            val (filled, solid) = solidify(field, n, k, up.axis, up.sign)
+            return Report(found, asked, filled, filled.toFloat() / max(1, inside), solid)
+        } finally { if (thr != 0f) for (i in field.indices) field[i] += thr }
+    }
+
+    /** Il punto (coordinate del modello) sta nella parte riempita? (maggioranza pesata degli 8 nodi attorno) */
+    fun inSolid(solid: BitSet, n: Int, r: Float): (FloatArray) -> BooleanArray = { p ->
+        BooleanArray(p.size / 3) { q ->
+            val x = ((p[q * 3] + r) / (2 * r) * (n - 1)).coerceIn(0f, n - 1.001f)
+            val y = ((p[q * 3 + 1] + r) / (2 * r) * (n - 1)).coerceIn(0f, n - 1.001f)
+            val z = ((p[q * 3 + 2] + r) / (2 * r) * (n - 1)).coerceIn(0f, n - 1.001f)
+            val i = x.toInt(); val j = y.toInt(); val k = z.toInt(); val fx = x - i; val fy = y - j; val fz = z - k
+            var s = 0f
+            for (dk in 0..1) for (dj in 0..1) for (di in 0..1) if (solid.get(i + di + n * (j + dj + n * (k + dk))))
+                s += (if (di == 0) 1 - fx else fx) * (if (dj == 0) 1 - fy else fy) * (if (dk == 0) 1 - fz else fz)
+            s > 0.5f
+        }
+    }
+}

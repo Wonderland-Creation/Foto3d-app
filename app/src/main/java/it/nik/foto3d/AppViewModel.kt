@@ -34,8 +34,10 @@ import it.nik.foto3d.engine.HeadGraft
 import it.nik.foto3d.engine.SeedScreen
 import it.nik.foto3d.engine.HairSegmenter
 import it.nik.foto3d.engine.HairSplit
+import it.nik.foto3d.engine.PhotoAlign
 import it.nik.foto3d.engine.PhotoColor
 import it.nik.foto3d.engine.NormalEngine
+import it.nik.foto3d.engine.NormalMap
 import it.nik.foto3d.engine.Domain
 import it.nik.foto3d.engine.GuideRunner
 import it.nik.foto3d.engine.HandParts
@@ -65,6 +67,7 @@ import it.nik.foto3d.engine.WebModels
 import it.nik.foto3d.mesh.Mesh
 import it.nik.foto3d.mesh.MeshIO
 import it.nik.foto3d.mesh.MeshImprove
+import it.nik.foto3d.mesh.Shells
 import it.nik.foto3d.mesh.Statue
 import it.nik.foto3d.mesh.MeshCheck
 import it.nik.foto3d.mesh.MeshDeviation
@@ -2926,7 +2929,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val small = if (k < 1f) Bitmap.createScaledBitmap(big, (mi.w * k).toInt(), (mi.h * k).toInt(), true) else big
                 Landmarks(ctx, depthEng.faceTask, depthEng.handTask).faces(small, 6).map { p ->
                     val b = Landmarks.box(p, 1f)
-                    NormalEngine.square(floatArrayOf(b[0] / k, b[1] / k, b[2] / k, b[3] / k), 1.6f)
+                    NormalMap.square(floatArrayOf(b[0] / k, b[1] / k, b[2] / k, b[3] / k), 1.6f)
                 }.filter { b -> (b[0] + b[2]) / 2 in mi.box[0]..mi.box[2] && (b[1] + b[3]) / 2 in mi.box[1]..mi.box[3] }
             }
         }.getOrDefault(emptyList())
@@ -2943,6 +2946,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var pureTripoSG by mutableStateOf(prefs.getBoolean("pureSG", true))
         private set
     fun updatePureTripoSG(on: Boolean) { pureTripoSG = on; prefs.edit().putBoolean("pureSG", on).apply() }
+
+    /**
+     * Gusci vuoti (vedi Shells): TripoSG spesso dà una buccia sottile invece di un pieno. Le pareti perse dalla griglia si
+     * ritrovano e l'interno si riempie. Vale anche con «TripoSG originale»: la superficie resta quella del motore.
+     */
+    var solidShells by mutableStateOf(prefs.getBoolean("solidShells", true))
+        private set
+    fun updateSolidShells(on: Boolean) { solidShells = on; prefs.edit().putBoolean("solidShells", on).apply() }
+
+    /** Foto di sinistra e destra: correggono anche la profondità della forma, non solo i colori (vedi PhotoAlign.depthFromSide). */
+    var sideDepth by mutableStateOf(prefs.getBoolean("sideDepth", true))
+        private set
+    fun updateSideDepth(on: Boolean) { sideDepth = on; prefs.edit().putBoolean("sideDepth", on).apply() }
 
     var enhanceInput by mutableStateOf(prefs.getBoolean("enhance", true).also { Preprocess.enabled = it })
         private set
@@ -3055,6 +3071,28 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val pure = sgMode && pureTripoSG
         var grid = grid0
         val notesExtra = ArrayList<String>()
+        val report = JSONObject().put("motore", if (sgMode) "TripoSG" else "TripoSR").put("griglia", n)
+        // il campo del motore e la parte riempita, che i passaggi sotto possono spostare insieme al volume
+        var densFn = dens
+        var solidFn: ((FloatArray) -> BooleanArray)? = null
+        fun roomFor(bytesPerCell: Float): Boolean {
+            val rt = Runtime.getRuntime()
+            return rt.maxMemory() - (rt.totalMemory() - rt.freeMemory()) > grid0.size * bytesPerCell
+        }
+        if (sgMode && solidShells) runCatching {
+            // grid0 si salva per «Rielabora»: si ripara una copia
+            if (!roomFor(7f)) { notesExtra.add("Controllo dei gusci vuoti saltato: memoria insufficiente a ${n}³ (prova una griglia più bassa)."); return@runCatching }
+            showP("Controllo se la forma è un guscio vuoto…", 0f)
+            val g = grid0.copyOf()
+            val rep = Shells.repair(g, n, thr, r, p.up, dens)
+            report.put("gusci", JSONObject().put("pareti_ritrovate", rep.rescued).put("punti_chiesti", rep.asked)
+                .put("celle_riempite", rep.filled).put("quota_riempita", rep.share.toDouble()))
+            if (rep.rescued == 0 && rep.filled == 0) return@runCatching
+            grid = g
+            solidFn = rep.solid?.let { Shells.inSolid(it, n, r) }
+            if (rep.share >= 0.02f) notesExtra.add("Il motore aveva fatto un guscio vuoto: l'interno ora è pieno (+${(rep.share * 100).roundToInt()}% di materiale), " +
+                "così le pareti sottili non si perdono e il pezzo si stampa.")
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; report.put("errore_gusci", it.message ?: "") }
         wideAngleNote(store.dir(id))?.let { notesExtra.add(it) }
         variantNote(store.dir(id))?.let { notesExtra.add(it) }
         if (sgMode) headsNote(store.dir(id))?.let { notesExtra.add(0, it) }
@@ -3075,6 +3113,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 notesExtra.add("Vista " + un.joinToString(", ") { nm[it] ?: "?" } + " non usata: la sagoma non combacia con quella della foto " +
                     "principale (posa diversa, soggetto tagliato, foto troppo da vicino o scontorno non riuscito). Il modello è stato fatto senza.")
             }
+            // foto di sinistra o destra: dicono quanto è profondo il soggetto (da una foto sola il motore se lo inventa)
+            if (sgMode && sideDepth) {
+                showP("Misuro la profondità dalle foto di lato…", 0f)
+                val mf = pc.mainFit()
+                val dp = if (mf != null && mf.iou >= 0.7f) pc.depthFromSides(sp) else null
+                val src = if (dp != null && mf != null) PhotoAlign.stretch(sp, r, mf.view.dx, mf.view.dy, dp.scale) else null
+                if (dp != null && src != null) {
+                    if (!roomFor(5f)) notesExtra.add("Profondità dalle foto di lato saltata: memoria insufficiente a ${n}³.")
+                    else {
+                        grid = PhotoAlign.resample(grid, n, r, src)
+                        densFn = { pts -> dens(src(pts)) }
+                        solidFn = solidFn?.let { f -> { pts -> f(src(pts)) } }
+                        val sp2 = Parts.surfacePoints(grid, n, thr, r, 60_000)
+                        pc.prime(sp2, baseOf(sp2))
+                        notesExtra.add("Profondità corretta con la foto di lato: ×${String.format(java.util.Locale.ITALIAN, "%.2f", dp.scale)} " +
+                            "(la sagoma di lato ora combacia al ${(dp.after * 100).roundToInt()}%, prima ${(dp.before * 100).roundToInt()}%).")
+                        report.put("profondita_da_lato", JSONObject().put("scala", dp.scale.toDouble()).put("prima", dp.before.toDouble()).put("dopo", dp.after.toDouble()))
+                    }
+                }
+            }
             if (fitSilhouette && !pure) {
                 showP("Rifilo la sagoma sulle foto…", 0f)
                 val g2 = grid.copyOf()
@@ -3089,8 +3147,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // guida della forma: davanti dalla profondità della foto (viso e mani più fini), retro dalla libreria o
         // dalle altre foto, mani ricostruite dai punti. Tutto finisce anche nel rapporto di prova.
-        var densFn = dens
-        val report = JSONObject().put("motore", if (sgMode) "TripoSG" else "TripoSR").put("griglia", n).put("foto", (pc?.allFits()?.size ?: 0))
+        report.put("foto", (pc?.allFits()?.size ?: 0))
         if (sgMode) runCatching { report.put("varianti", JSONObject(File(store.dir(id), "varianti.json").readText())) }
         val tGuide = System.currentTimeMillis()
         if (pure) notesExtra.add(0, "TripoSG originale: forma del motore lasciata com'è (niente guida, testa, scalpello, rifilo). " +
@@ -3118,7 +3175,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 GuideRunner.Opts(guideDepth, guideFace, guideHands, guideStrength, head = guideHead), lib, show)
             notesExtra.addAll(out.notes)
             report.put("guida", JSONObject(out.stats.mapValues { (_, v) -> if (v is Map<*, *>) JSONObject(v) else v }))
-            out.source?.let { src -> densFn = { pts -> dens(src(pts)) } }
+            out.source?.let { src ->
+                val inner = densFn; densFn = { pts -> inner(src(pts)) }
+                solidFn = solidFn?.let { f -> { pts -> f(src(pts)) } }
+            }
             if (out.faces.size >= 2) notesExtra.add(0, "Nella foto ci sono ${out.faces.size} persone: il motore vede tutta la scena in 224 px, " +
                 "quindi ogni viso ha poche decine di pixel. Per volti definiti: Immagini → «Leva lo sfondo» → scegli una persona → 3D.")
             // testa completa dai punti del viso: riempie il retro e i lati che la foto non vede (solo aggiunge)
@@ -3217,7 +3277,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             shadeFn = if (photoDetail > 0f && pc != null && !pure) { w -> runCatching { pc.shading(w) }.getOrNull() } else null,
             shadeStrength = photoDetail / 0.6f,
             shadeExclude = shadeExclude, shadeDenoise = denoisePasses(store.dir(id)),
-            normalFn = nFn, normalStrength = normalStrength,
+            normalFn = nFn, normalStrength = normalStrength, solidFn = solidFn,
             progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
         )
         val dir = store.dir(id)

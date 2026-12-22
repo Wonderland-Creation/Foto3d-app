@@ -1,0 +1,96 @@
+# Banco del rilievo e del voto: sulle forme già generate dal «Banco di prova» misura (contro la mesh vera) i ritocchi
+# dell'app col codice vero dell'app, le reti delle normali e se il voto «Fedeltà» riconosce la forma migliore.
+# Parte quando cambia tools/bench/giro_rilievo.json (giri del banco da cui prendere le forme, oggetti, reti).
+name: Banco del rilievo
+on:
+  push:
+    branches-ignore: [main]
+    paths: ["tools/bench/giro_rilievo.json"]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: banco-rilievo
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+jobs:
+  elenco:
+    runs-on: ubuntu-latest
+    outputs:
+      oggetti: ${{ steps.o.outputs.oggetti }}
+      reti: ${{ steps.o.outputs.reti }}
+    steps:
+      - uses: actions/checkout@v5
+      - id: o
+        run: python3 -c "import json;g=json.load(open('tools/bench/giro_rilievo.json'));print('oggetti='+json.dumps(g['oggetti']));print('reti='+' '.join(g['reti']))" >> "$GITHUB_OUTPUT"
+  reti:
+    needs: elenco
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - id: c
+        uses: actions/cache@v4
+        with: { path: reti, key: "reti-${{ hashFiles('tools/normali.py') }}-${{ needs.elenco.outputs.reti }}" }
+      - uses: actions/setup-python@v5
+        if: steps.c.outputs.cache-hit != 'true'
+        with: { python-version: "3.11" }
+      - name: Scarica e prova le reti delle normali
+        if: steps.c.outputs.cache-hit != 'true'
+        run: |
+          pip install -q numpy onnxruntime==1.32.0
+          mkdir -p reti
+          { python tools/normali.py reti reti/meta.json ${{ needs.elenco.outputs.reti }} ; } 2>&1 | tee log.txt || { echo "::error title=Reti::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+          echo "::notice title=Reti::$(python -c "import json;print('; '.join(f'{k}: accordo sfera {v[\"sphere_agreement\"]:.3f}' for k,v in json.load(open('reti/meta.json'))['normals'].items()))")"
+  misura:
+    needs: [elenco, reti]
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        oggetto: ${{ fromJSON(needs.elenco.outputs.oggetti) }}
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - uses: actions/cache/restore@v4
+        with: { path: reti, key: "reti-${{ hashFiles('tools/normali.py') }}-${{ needs.elenco.outputs.reti }}", fail-on-cache-miss: true }
+      - name: Programmi e codice dell'app
+        run: |
+          sudo fallocate -l 12G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 >/dev/null && sudo swapon /swapfile2
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
+          pip install -q bpy==5.0.1 onnxruntime==1.32.0 numpy scipy scikit-image pillow mediapipe
+          E=app/src/main/java/it/nik/foto3d/engine
+          kotlinc -nowarn -include-runtime -d banco.jar app/src/main/java/it/nik/foto3d/mesh/*.kt $E/{ShapeGuide,PhotoAlign,NormalAlign,NormalMap,Fidelity,SeedScreen,Thresholds,PhotoMeasure}.kt tools/bench/cli/Banco.kt
+      - name: Modelli veri e foto
+        run: |
+          mkdir -p modelli
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/alecjacobson/common-3d-test-models c3d && (cd c3d && git sparse-checkout set data) && cp c3d/data/*.obj modelli/
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/mrdoob/three.js threejs && (cd threejs && git sparse-checkout set examples/models/gltf/LeePerrySmith) && cp threejs/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb modelli/
+          python tools/bench/render.py modelli rese "${{ matrix.oggetto }}"
+      - name: Forme già generate
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p forme sg
+          for g in $(python -c "import json;print(*json.load(open('tools/bench/giro_rilievo.json'))['giri'])"); do
+            rm -rf x; gh run download "$g" --repo "$GITHUB_REPOSITORY" -n "banco-${{ matrix.oggetto }}" -D x || { echo "giro $g: niente per questo oggetto"; continue; }
+            find x \( -name '*.ply' -o -name '*__latente.npy' \) -exec cp {} forme/ \;
+          done
+          ls -la forme
+          cd sg && gh release download triposg-v1 --repo "$GITHUB_REPOSITORY" -p meta.json -p vae_latents.onnx -p vae_query.onnx
+          gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p face_landmarker.task -D ..
+      - name: Misura
+        env: { FOTO3D_FACE_TASK: "face_landmarker.task" }
+        run: |
+          O="${{ matrix.oggetto }}"; mkdir -p ris
+          { python tools/bench/bench_rilievo.py rilievo sg reti "rese/$O" "forme/${O}__alta__latente.npy" lavoro "ris/${O}_rilievo.json" "java -Xmx8g -jar banco.jar" && \
+            rm -f lavoro/mesh_* && python tools/bench/bench_rilievo.py voto sg reti "rese/$O" forme lavoro "ris/${O}_voto.json" "java -Xmx8g -jar banco.jar" ; } 2>&1 | tee log.txt || { echo "::error title=Rilievo $O::$(tail -n 25 log.txt | cut -c1-300 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+          cp log.txt "ris/${O}_log.txt"
+      - name: Numeri e immagini (si leggono anche senza login)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view banco-rilievo --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create banco-rilievo --repo "$GITHUB_REPOSITORY" --title "Banco del rilievo e del voto" --notes "Misure dei ritocchi dell'app contro mesh vere (workflow «Banco del rilievo»)." --prerelease || true
+          gh release upload banco-rilievo ris/* --repo "$GITHUB_REPOSITORY" --clobber

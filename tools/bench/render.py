@@ -3,6 +3,7 @@
 Per ogni oggetto del banco: carica la mesh vera, la mette dritta (su = +Z di Blender, davanti verso chi guarda),
 la rende con Cycles da davanti (luce morbida da studio, materiale «gesso» se il modello non ha colori) e salva:
   <out>/<nome>/foto.png   foto RGBA 512×512 (fondo trasparente)
+  <out>/<nome>/lato.png   la stessa cosa dal lato sinistro del soggetto (a 80°, non a 90: una foto a mano libera)
   <out>/<nome>/vero.npz   vertici e triangoli della mesh vera nel sistema di TripoSG (Y su, davanti +Z), già
                            centrata nel suo riquadro (le misure poi la riallineano comunque)
 
@@ -127,6 +128,11 @@ def main(src: Path, out: Path, only=None):
         od = out / name
         od.mkdir(parents=True, exist_ok=True)
         sc.render.filepath = str(od / "foto.png")
+        bpy.ops.render.render(write_still=True)
+        a = math.radians(80)  # il suo lato sinistro è alla destra di chi guarda: +X
+        cam.location = (dist * math.cos(el) * math.sin(a), -dist * math.cos(el) * math.cos(a), dist * math.sin(el))
+        cam.rotation_euler = (math.pi / 2 - el, 0, a)
+        sc.render.filepath = str(od / "lato.png")
         bpy.ops.render.render(write_still=True)
         # sistema di TripoSG: x = X, y = Z (su), z = -Y (davanti verso chi guarda)
         Vt = np.stack([V[:, 0], V[:, 2], -V[:, 1]], 1).astype(np.float32)

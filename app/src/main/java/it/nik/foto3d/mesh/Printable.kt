@@ -43,6 +43,8 @@ data class PrintResult(
     val warnings: List<String>,
     /** Da coordinate modello (xyz piatti) a coordinate di stampa: per aggiungere parti rifatte a parte. */
     val toPrint: (FloatArray) -> FloatArray = { it },
+    /** Gli stessi vertici di [mesh] in coordinate del modello: per confrontare il pezzo finito con le foto. */
+    val world: FloatArray = FloatArray(0),
 )
 
 object Printable {
@@ -118,6 +120,8 @@ object Printable {
         normalStrength: Float = 1f,
         /** spostamento massimo del rilievo dalle normali, in mm sul pezzo stampato */
         normalMaxMm: Float = 1.2f,
+        /** Parte riempita da [Shells]: il motore lì direbbe «vuoto», la rifinitura deve sapere che è pieno. */
+        solidFn: ((FloatArray) -> BooleanArray)? = null,
     ): PrintResult {
         val warnings = ArrayList<String>()
         val g = FloatArray(field.size) { field[it] - thr }
@@ -176,7 +180,7 @@ object Printable {
             // superficie VERA chiedendo al modello la densità lungo la normale: dettagli più fini della griglia
             taubin(mesh, if (sculpt) 2 else 3, fixed, p.up.axis)
             progress("Rifinitura sulla superficie vera…", 0.66f)
-            runCatching { refine(mesh, fixed, n, thr, radius, densityFn, p, baseLevel) }
+            runCatching { refine(mesh, fixed, n, thr, radius, densityFn, p, baseLevel, solidFn) }
                 .onFailure { warnings.add("Rifinitura saltata: ${it.message}") }
             // con lo scalpello niente levigatura finale: cancellerebbe proprio gli spigoli e i dettagli appena ripresi
             if (sculpt) runCatching { sculptPass(mesh, fixed, n, thr, radius, densityFn, shadeFn, shadeStrength, shadeExclude, shadeDenoise, p, baseLevel, warnings, progress, mmPerCell) }
@@ -252,7 +256,7 @@ object Printable {
             }
             o
         }
-        return PrintResult(res, res.extents(), res.volume() / 1000.0, warnings, toPrint)
+        return PrintResult(res, res.extents(), res.volume() / 1000.0, warnings, toPrint, world)
     }
 
     private fun targetAndRef(p: PrintParams, extOut: FloatArray): Pair<Float, Float> {
@@ -359,7 +363,8 @@ object Printable {
      * attraversa la soglia più vicino al vertice e lo si sposta lì. Precisione sotto la cella della griglia.
      */
     private fun refine(m: Mesh, fixed: BooleanArray, n: Int, thr: Float, radius: Float,
-                       densityFn: (FloatArray) -> FloatArray, p: PrintParams, baseLevel: Float) {
+                       densityFn: (FloatArray) -> FloatArray, p: PrintParams, baseLevel: Float,
+                       solidFn: ((FloatArray) -> BooleanArray)? = null) {
         val nv = m.vCount
         val nor = FloatArray(nv * 3)
         for (t in 0 until m.tCount) {
@@ -386,13 +391,24 @@ object Printable {
                 }
             }
             val d = densityFn(pts)
+            val sol = solidFn?.invoke(pts)
             for (v in v0 until v1) {
                 if (fixed[v]) continue
                 val base = (v - v0) * ns
+                if (sol != null) {
+                    // buccia riempita: dal pieno alla parete vera (al massimo una cella e mezza più fuori) è tutto pieno
+                    var last = -1
+                    for (k in 0 until ns) if (sol[base + k]) last = k
+                    if (last >= 0) {
+                        for (k in last + 1..minOf(ns - 1, last + 3)) if (d[base + k] > thr) last = k
+                        for (k in 0..last) if (d[base + k] <= thr) d[base + k] = thr + 1e-3f
+                    }
+                }
                 var best = Float.NaN
                 for (k in 0 until ns - 1) {
                     val f0 = d[base + k] - thr; val f1 = d[base + k + 1] - thr
-                    if ((f0 > 0f) == (f1 > 0f)) continue
+                    // solo da dentro a fuori: l'altro verso è la faccia interna o un pezzo vicino
+                    if (f0 <= 0f || f1 > 0f) continue
                     val t = offs[k] + (offs[k + 1] - offs[k]) * f0 / (f0 - f1)
                     if (best.isNaN() || abs(t) < abs(best)) best = t
                 }

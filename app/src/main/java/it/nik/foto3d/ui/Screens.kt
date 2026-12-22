@@ -379,7 +379,7 @@ private fun HomeScreen(vm: AppViewModel) {
             }
             Hint("La principale è il davanti. Le altre viste sono facoltative: «sinistra» e «destra» sono i lati del soggetto " +
                 "(la sua sinistra e la sua destra). Non serve scattare dal punto preciso né alla stessa scala; meglio la stessa distanza " +
-                "e la stessa posa. Se una foto non combacia con la sagoma della principale viene ignorata e lo trovi nelle note del modello.")
+                "e la stessa posa. Sinistra e destra correggono anche la profondità della forma. Se una foto non combacia con la sagoma della principale viene ignorata e lo trovi nelle note del modello.")
             Row {
                 TextButton(pick) { Text("Cambia foto") }
                 TextButton(pickVideo, enabled = vm.videoBusy == null) { Text("Da un video") }
@@ -1227,8 +1227,23 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Spacer(Modifier.width(10.dp))
                 Text("TripoSG originale (consigliato)")
             }
-            Hint("La forma esce dal motore e resta così: niente ritocchi alla foto, profondità, testa adattata, mani, " +
-                "scalpello o rifilo. Restano colori, misura e chiusura per la stampa. Spegnilo per provare le passate in più.")
+            Hint("La forma esce dal motore e resta così: niente ritocchi alla foto, profondità stimata, testa adattata, mani, " +
+                "scalpello o rifilo. Restano colori, misura, riempimento dei gusci e chiusura per la stampa. Spegnilo per provare le passate in più.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.solidShells, { vm.updateSolidShells(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Riempi i gusci vuoti (consigliato)")
+            }
+            Hint("TripoSG a volte fa una buccia vuota più sottile della griglia: teste senza fronte o nuca, pezzi che non si stampano. " +
+                "Così le pareti perse si ritrovano e l'interno diventa pieno. Tazze, vasi e finestre restano aperti; campane e paralumi " +
+                "(aperti solo sotto) no: per quelli spegnilo. Vale anche con «Rielabora» sui modelli già fatti.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.sideDepth, { vm.updateSideDepth(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Profondità dalle foto di lato")
+            }
+            Hint("Da una foto sola il motore si inventa quanto è profondo il soggetto. Con una foto nel riquadro Sinistra o Destra la forma " +
+                "si allunga o si accorcia finché la sagoma di lato combacia; se non combacia bene resta com'è.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.sgHeadsOn, { vm.updateSgHeads(it) })
                 Spacer(Modifier.width(10.dp))
