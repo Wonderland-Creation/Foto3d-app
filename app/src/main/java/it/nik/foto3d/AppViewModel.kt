@@ -2903,7 +2903,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Rilievo dalle normali (IA): normali della superficie stimate dalla foto da una rete (Sapiens per le persone,
      * MoGe-2 per gli oggetti), il viso anche da solo ad alta risoluzione; la mesh si scolpisce finché le normali
      * coincidono. Come Unique3D / Hi3DGen / PSHuman. Vale anche con «TripoSG originale»: aggiunge solo il dettaglio fine,
-     * senza toccare la forma grande (al banco il rilievo pieno di prima peggiorava le normali di 2-5 punti su tutti i soggetti).
+     * senza toccare la forma grande (al banco il rilievo pieno di prima peggiorava le normali su tutti i soggetti, fino a 5 punti).
      */
     var normalRelief by mutableStateOf(prefs.getBoolean("normalRelief", true))
         private set
