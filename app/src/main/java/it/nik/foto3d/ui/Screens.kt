@@ -379,7 +379,7 @@ private fun HomeScreen(vm: AppViewModel) {
             }
             Hint("La principale è il davanti. Le altre viste sono facoltative: «sinistra» e «destra» sono i lati del soggetto " +
                 "(la sua sinistra e la sua destra). Non serve scattare dal punto preciso né alla stessa scala; meglio la stessa distanza " +
-                "e la stessa posa. Sinistra e destra correggono anche la profondità della forma. Se una foto non combacia con la sagoma della principale viene ignorata e lo trovi nelle note del modello.")
+                "e la stessa posa. " + (if (vm.sideDepth) "Sinistra e destra correggono anche la profondità della forma. " else "Servono per i colori di lati e retro. ") + "Se una foto non combacia con la sagoma della principale viene ignorata e lo trovi nelle note del modello.")
             Row {
                 TextButton(pick) { Text("Cambia foto") }
                 TextButton(pickVideo, enabled = vm.videoBusy == null) { Text("Da un video") }
@@ -1240,7 +1240,7 @@ private fun SettingsScreen(vm: AppViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.sideDepth, { vm.updateSideDepth(it) })
                 Spacer(Modifier.width(10.dp))
-                Text("Profondità dalle foto di lato")
+                Text("Profondità dalle foto di lato (in prova)")
             }
             Hint("Da una foto sola il motore si inventa quanto è profondo il soggetto. Con una foto nel riquadro Sinistra o Destra la forma " +
                 "si allunga o si accorcia finché la sagoma di lato combacia; se non combacia bene resta com'è.")

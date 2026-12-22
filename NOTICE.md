@@ -21,6 +21,7 @@ licenza) e l'obbligo di passare la licenza a chi riceve il modello.
 | ISNet «general use» (scontorno offline, riserva di ML Kit) | `aiuti-v1` | [xuebinqin/DIS](https://github.com/xuebinqin/DIS), ONNX dal pacchetto [rembg](https://github.com/danielgatis/rembg) | Apache 2.0 (modello), MIT (rembg) | sì | sì |
 | MediaPipe hair segmenter (capelli a parte) | `aiuti-v1` | Google | Apache 2.0 | sì | sì |
 | Depth Anything V2 **Small** (solo la Small: Base e Large sono CC-BY-NC e NON vanno usate) | `aiuti-v1` | [onnx-community/depth-anything-v2-small](https://huggingface.co/onnx-community/depth-anything-v2-small) | Apache 2.0 | sì | sì |
+| MoGe-2 ViT-B «normal» (normali per il dettaglio degli oggetti) | `aiuti-v1` | [microsoft/MoGe](https://github.com/microsoft/MoGe), pesi [Ruicheng/moge-2-vitb-normal](https://huggingface.co/Ruicheng/moge-2-vitb-normal), convertita in ONNX da `tools/normali.py` | MIT | sì | sì |
 | MediaPipe Face/Hand Landmarker | `aiuti-v1` | Google | Apache 2.0 | sì | sì |
 | Testa deformabile e parti del corpo | `testa-v2`, `libreria-v6` | [MakeHuman](https://github.com/makehumancommunity/makehuman) (solo i dati, non il codice AGPL) | CC0 | sì | sì |
 | Libreria pronta (modelli 3D) | `libreria-v6`, `libreria-v5` | Objaverse 1.0 / LVIS (Sketchfab), Google Scanned Objects | solo CC0, CC-BY 4.0, CC-BY-SA 4.0 — autore e licenza di ogni modello in `ATTRIBUZIONI.txt` nella release | sì, con attribuzione (e stessa licenza per i CC-BY-SA) | sì |

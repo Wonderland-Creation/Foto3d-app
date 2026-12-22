@@ -334,6 +334,22 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
 - **16 bit che faceva chiudere l'app**: modalità snella, memoria contata al netto della soglia di Android, dopo un
   minuto di attesa si passa all'8 bit; se il 16 bit chiude comunque l'app, da lì si usa l'8 bit (Opzioni → Riprova).
 
+## Gusci vuoti, rilievo e reti delle normali (22 dicembre 2026)
+
+- **Gusci vuoti** (`mesh/Shells.kt`): TripoSG spesso non dà un pieno ma una buccia più sottile di una cella della griglia. La
+  griglia la prendeva a tratti (sulla testa di Max Planck 3.257 frammenti) e la pulizia li buttava: viso sparito. Ora le
+  pareti perse si ritrovano chiedendo al motore il valore proprio lì, e l'interno si riempie se è chiuso o aperto solo da
+  sotto con la parete sottile (il taglio di un busto). Tazze, vasi, finestre e basi cave a parete spessa restano com'erano.
+  Max Planck: distanza media dalla mesh vera da 5,6% a 1,3%, F-score 1% da 35 a 61. Costa due o tre secondi. Vale anche con
+  «Rielabora» sui modelli già fatti; si spegne in Opzioni.
+- **Rilievo dalle normali**: quello di prima, al 100%, peggiorava le normali su tutti i soggetti del banco (la rete sbaglia un
+  poco la forma grande, e al bordo della zona vista restava una cicatrice). Ora si toglie la parte lenta prima di
+  integrare e verso il bordo il rilievo sfuma: resta solo il dettaglio fine.
+- **Rete delle normali per gli oggetti**: MoGe-2 non era mai arrivata nella release degli aiuti, e gli oggetti finivano alla
+  rete addestrata sulle persone. Ora si converte dai pesi originali (`tools/normali.py`); se manca, niente rilievo.
+- **Banco**: «Banco del rilievo» (`tools/bench/bench_rilievo.py`) usa il codice vero dell'app, non una copia
+  (`tools/bench/cli/Banco.kt`), e fra i soggetti ci sono pezzi senza viso.
+
 ## Memoria del trasformatore TripoSG: la catena di ripiego
 La scelta del livello è in `engine/SgTierPolicy.kt` (Kotlin puro, provata in `app/src/test`):
 - ordine fisso dal più fedele: 32 bit → 32 bit snello → 16 bit → 8 bit → 4 bit. Si scende e basta: i test
