@@ -3,6 +3,7 @@
   sapiens   Meta Sapiens normal 0.3B (addestrata su persone), CC-BY-NC 4.0, ONNX di onnx-community
   moge      Microsoft MoGe-2 ViT-S, moge_b ViT-B, moge_l ViT-L (oggetti e scene, persone comprese), MIT, ONNX ufficiali
 
+MoGe-2 normalizza la foto da sola: vuole i pixel 0–1 così come sono (con la normalizzazione di ImageNet sbaglia le normali).
 Ogni rete si prova su una sfera finta: fra le normalizzazioni possibili dell'ingresso si tiene quella le cui normali
 somigliano di più a quelle vere. Una rete che non si scarica o non passa la prova si salta con un avviso, le altre restano.
 
@@ -23,7 +24,7 @@ RETI = {
 }
 for k, v, tok, h, w in (("moge", "vits", 1800, 672, 504), ("moge_b", "vitb", 3600, 966, 728), ("moge_l", "vitl", 3600, 966, 728)):
     RETI[k] = dict(file=f"moge2_{v}_normal.onnx", da=[(f"microsoft/moge-2-{v}-normal-onnx", "model.onnx"), (f"Ruicheng/moge-2-{v}-normal-onnx", "model.onnx")],
-                   h=h, w=w, tok=tok, vit=v, norm="imagenet", lic=f"Microsoft MoGe-2 {v.replace('vit', 'ViT-').upper().replace('VIT', 'ViT')} normal, MIT")
+                   h=h, w=w, tok=tok, vit=v, norm="raw01", lic=f"Microsoft MoGe-2 {v.replace('vit', 'ViT-').upper().replace('VIT', 'ViT')} normal, MIT")
 NORMS = {
     "sapiens255": ([123.5, 116.5, 103.5], [58.5, 57.0, 57.5], True),
     "imagenet": ([0.485, 0.456, 0.406], [0.229, 0.224, 0.225], False),
@@ -181,4 +182,7 @@ def main(d, meta_path, reti):
 
 
 if __name__ == "__main__":
+    if len(sys.argv) > 4:  # una rete per processo: la memoria di una torna libera prima dell'altra
+        r = [subprocess.run([sys.executable, __file__, *sys.argv[1:3], k]).returncode for k in sys.argv[3:]]
+        sys.exit(0 if 0 in r else 1)
     main(sys.argv[1], sys.argv[2], sys.argv[3:])

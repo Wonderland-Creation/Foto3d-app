@@ -40,6 +40,7 @@ jobs:
       - name: Scarica e prova le reti delle normali
         if: steps.c.outputs.cache-hit != 'true'
         run: |
+          sudo fallocate -l 16G /swapfile2 && sudo chmod 600 /swapfile2 && sudo mkswap /swapfile2 >/dev/null && sudo swapon /swapfile2
           pip install -q numpy onnxruntime==1.32.0
           mkdir -p reti; rm -f reti/*
           { python tools/normali.py reti reti/meta.json ${{ needs.elenco.outputs.reti }} ; } 2>&1 | tee log.txt || { echo "::error title=Reti::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
