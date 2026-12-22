@@ -179,8 +179,8 @@ class Engine:
             self.last_field = F
         v, f, _, _ = measure.marching_cubes(F, 0.0)
         v = (v / (res - 1) * 2 * b - b).astype(np.float32)
-        # verso delle facce: le normali devono puntare fuori (il segno «dentro» dipende dalla conversione)
-        if not self.meta.get("inside_positive", True):
+        # verso delle facce: skimage le gira verso i valori più alti, devono guardare fuori (il segno «dentro» dipende dalla conversione)
+        if self.meta.get("inside_positive", True):
             f = f[:, ::-1]
         return v, f.astype(np.int32), int(len(pts))
 

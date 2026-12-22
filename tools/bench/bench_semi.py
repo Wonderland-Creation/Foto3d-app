@@ -40,7 +40,7 @@ def mesh(F, b, level):
         return None
     v, f, _, _ = measure.marching_cubes(G, level)
     h = 2 * b / (F.shape[0] - 1)
-    return ((v - 1) * h - b).astype(np.float32), f.astype(np.int32)
+    return ((v - 1) * h - b).astype(np.float32), f.astype(np.int32)[:, ::-1]  # le facce di skimage guardano verso i valori più alti
 
 
 def main(sg, nets, rese, finali, d, out, cmd):
