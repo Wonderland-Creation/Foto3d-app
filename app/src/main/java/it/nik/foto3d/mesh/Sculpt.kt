@@ -367,35 +367,55 @@ object Sculpt {
      * piano di ogni triangolo (la rete dà la normale intera, non solo la pendenza lungo la luce come le ombre); la
      * parte lenta dello spostamento si toglie (λ ≈ [lowWave] archi): la forma d'insieme resta quella del motore, si
      * aggiunge il dettaglio. Limite morbido maxDisp (celle).
+     *
+     * [feather] > 0: solo dettaglio, senza cicatrici. La differenza lenta fra le due normali (prospettiva, inclinazione della
+     * foto, errori della rete sulla forma grande) si toglie PRIMA di integrare, e verso il bordo della zona vista dalla
+     * foto il rilievo cala a zero in [feather] archi invece di fermarsi di colpo.
      */
     fun normalDetail(m: Mesh, nor: FloatArray, adj: Adjacency, fixed: BooleanArray, ns: NormalSample,
-                     strength: Float, maxDisp: Float, lowWave: Float = 90f): ShadeReport {
+                     strength: Float, maxDisp: Float, lowWave: Float = 90f, feather: Int = 0): ShadeReport {
         val nv = m.vCount
         val use = BooleanArray(nv) { ns.vis[it] > 0.3f && !fixed[it] }
         val cnt = use.count { it }
         if (cnt < 500) return ShadeReport(false, cnt, 0f, "poche parti visibili nella foto")
         // normale voluta = attuale + strength·(stimata − attuale): con strength < 1 il rilievo è più morbido
         val tn = FloatArray(nv * 3)
+        val mu = (2 * Math.PI / lowWave).let { (it * it).toFloat() }
+        val slow = if (feather > 0) Array(3) { c -> screenedSmooth(FloatArray(nv) { v -> if (use[v]) ns.tn[v * 3 + c] - nor[v * 3 + c] else 0f }, use, adj, null, mu) } else null
         for (v in 0 until nv) {
             val k = if (use[v]) strength * ns.vis[v] else 0f
-            var x = nor[v * 3] + k * (ns.tn[v * 3] - nor[v * 3])
-            var y = nor[v * 3 + 1] + k * (ns.tn[v * 3 + 1] - nor[v * 3 + 1])
-            var z = nor[v * 3 + 2] + k * (ns.tn[v * 3 + 2] - nor[v * 3 + 2])
+            var x = nor[v * 3] + k * (ns.tn[v * 3] - nor[v * 3] - (slow?.get(0)?.get(v) ?: 0f))
+            var y = nor[v * 3 + 1] + k * (ns.tn[v * 3 + 1] - nor[v * 3 + 1] - (slow?.get(1)?.get(v) ?: 0f))
+            var z = nor[v * 3 + 2] + k * (ns.tn[v * 3 + 2] - nor[v * 3 + 2] - (slow?.get(2)?.get(v) ?: 0f))
             val l = sqrt(x * x + y * y + z * z).coerceAtLeast(1e-6f); x /= l; y /= l; z /= l
             tn[v * 3] = x; tn[v * 3 + 1] = y; tn[v * 3 + 2] = z
         }
         val conf = FloatArray(nv) { if (use[it]) ns.vis[it] else 0f }
         val h = integrate(m, nor, tn, use, adj, conf, null)
-        val mu = (2 * Math.PI / lowWave).let { (it * it).toFloat() }
         val hLow = screenedSmooth(h, use, adj, null, mu)
+        val edge = if (feather > 0) rings(use, adj, feather) else null
         var rel = 0.0
         for (v in 0 until nv) {
             if (!use[v]) continue
-            val dd = maxDisp * tanh((h[v] - hLow[v]) / maxDisp)
+            var dd = maxDisp * tanh((h[v] - hLow[v]) / maxDisp)
+            if (edge != null) { val t = edge[v].toFloat() / feather; dd *= t * t * (3 - 2 * t) }
             m.pos[v * 3] += dd * nor[v * 3]; m.pos[v * 3 + 1] += dd * nor[v * 3 + 1]; m.pos[v * 3 + 2] += dd * nor[v * 3 + 2]
             rel += abs(dd)
         }
         return ShadeReport(true, cnt, ns.agreement, "", (rel / cnt).toFloat())
+    }
+
+    /** Quanti archi separano ogni vertice usato dal bordo della zona usata (al massimo [limit]); 0 fuori. */
+    private fun rings(use: BooleanArray, adj: Adjacency, limit: Int): IntArray {
+        val d = IntArray(use.size) { if (use[it]) limit else 0 }
+        var front = IntList(1024)
+        for (v in use.indices) if (use[v]) for (q in adj.vStart[v] until adj.vStart[v + 1]) if (!use[adj.vNb[q]]) { d[v] = 0; front.add(v); break }
+        for (l in 1 until limit) {
+            val next = IntList(1024)
+            for (v in front.toArray()) for (q in adj.vStart[v] until adj.vStart[v + 1]) { val u = adj.vNb[q]; if (d[u] > l) { d[u] = l; next.add(u) } }
+            front = next
+        }
+        return d
     }
 
     /** Normali per vertice dai triangoli (pesate per area), unitarie. */

@@ -25,7 +25,16 @@ class NormalMap(val x0: Float, val y0: Float, val step: Float, val w: Int, val h
         return true
     }
 
+    /** Tutto in un vettore solo, da salvare su disco. */
+    fun pack(): FloatArray = floatArrayOf(x0, y0, step, w.toFloat(), h.toFloat()) + n
+
     companion object {
+        fun unpack(a: FloatArray): NormalMap {
+            val w = a[3].toInt(); val h = a[4].toInt()
+            require(w > 0 && h > 0 && a.size == 5 + w * h * 3) { "mappa delle normali rovinata" }
+            return NormalMap(a[0], a[1], a[2], w, h, a.copyOfRange(5, a.size))
+        }
+
         /** Riquadro (x0, y0, x1, y1) allargato di grow attorno al centro e reso quadrato. */
         fun square(b: FloatArray, grow: Float): FloatArray {
             val cx = (b[0] + b[2]) / 2; val cy = (b[1] + b[3]) / 2

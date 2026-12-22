@@ -15,7 +15,7 @@ import kotlin.math.min
  *  - [rescue]: dove il campo ha una cresta appena sotto la soglia fra due vuoti, si chiede al motore il valore proprio
  *    sulla cresta: se lì è «dentro», la parete c'è davvero e torna continua.
  *  - [solidify]: l'aria chiusa dentro la buccia diventa materiale. È chiusa se non la si raggiunge da fuori, oppure se ci
- *    si entra solo DA SOTTO, dal fondo dell'oggetto (il taglio di un busto, che la foto non vede). Tazze, vasi e finestre
+ *    si entra solo DA SOTTO, dal fondo dell'oggetto (il taglio di un busto, che la foto non vede) e la parete è sottile. Tazze, vasi e finestre
  *    restano vuoti: lì l'aria entra dall'alto o di lato.
  *
  * [g] = campo meno soglia (positivo = dentro), indice i + n (j + n k). Vale per i campi a distanza (TripoSG), non per le
@@ -32,6 +32,7 @@ object Shells {
     private const val SEEN: Int = 32
     private const val T: Int = 64     // parete vera (W = la stessa, ingrossata di [GROW] celle per chiudere i buchini)
     private const val GROW = 2
+    private const val THIN = 3        // celle: oltre, un vano aperto sotto è voluto (e la parete si stampa) e resta com'è
 
     /**
      * Pendenza del campo vicino alla superficie, per cella: mediana sui cambi di segno, ma mai meno di un decimo del valore
@@ -177,10 +178,28 @@ object Shells {
                 pockets.add(intArrayOf(z, low, cnt, closed)); owner[z] = obj
             }
         }
+        /** Spessore tipico (mediana, in celle) della parete attorno a una sacca, dalla sacca verso fuori. */
+        fun wall(z: Int): Int {
+            val t = IntList(1 shl 10); val seen = BitSet(N); val st3 = IntList(1 shl 10); st3.add(z); seen.set(z)
+            while (st3.size > 0) {
+                val p = st3.pop()
+                for (x in 0..2) for (sg in intArrayOf(-1, 1)) {
+                    var c = (p / st[x]) % n + sg; if (c !in 0 until n) continue
+                    var q = p + sg * st[x]
+                    if (!has(q, W)) { if (!has(q, D) && !seen.get(q)) { seen.set(q); st3.add(q) }; continue }
+                    // attraverso la parete finché si esce all'aria (o si rinuncia: parete spessa)
+                    var full = 0; var steps = 0; var out = false
+                    while (c in 0 until n && steps < 24) { if (!has(q, W)) { out = has(q, D); break }; if (g[q] > 0f) full++; steps++; c += sg; q += sg * st[x] }
+                    t.add(if (out) full else 99)
+                }
+            }
+            val a = t.toArray(); if (a.isEmpty()) return 99
+            a.sort(); return a[a.size / 2]
+        }
         var any = false
         for (pk in pockets) {
             val (lo, hi) = objects[owner[pk[0]]!!].let { it[0] to it[1] }
-            if (pk[2] < 8 || (pk[3] == 0 && pk[1] > lo + bottom * (hi - lo))) continue
+            if (pk[2] < 8 || (pk[3] == 0 && (pk[1] > lo + bottom * (hi - lo) || wall(pk[0]) > THIN))) continue
             any = true
             spread(pk[0], { !has(it, W) && !has(it, D) }, IN) { }
         }

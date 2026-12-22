@@ -15,7 +15,7 @@ import kotlin.math.sqrt
  * Normali della superficie stimate da una foto con una rete neurale (aiuti, release «aiuti-v1», sezione «normals»
  * di meta.json, scritta e collaudata da GitHub Actions):
  *   sapiens_normal_0.3b.onnx   Meta Sapiens 0.3B (persone: viso, pelle, pieghe dei vestiti), CC-BY-NC 4.0
- *   moge2_vits_normal.onnx     Microsoft MoGe-2 ViT-S (oggetti e scene), MIT
+ *   moge2_vit*_normal.onnx     Microsoft MoGe-2 (oggetti, scene e persone), MIT
  *
  * È il «ponte delle normali» dei generatori migliori (Unique3D, Hi3DGen, PSHuman): le normali dicono la forma fine
  * molto meglio dei colori, e la mesh di TripoSG si «scolpisce» finché le sue normali coincidono con queste.
@@ -53,11 +53,13 @@ class NormalEngine(private val dir: File) {
     /** File da scaricare (nome → byte) per i modelli delle normali, da meta.json. */
     val installed: List<String> get() = specs().map { it.key }
 
-    /** Il modello per questo soggetto: Sapiens per le persone (se c'è), altrimenti MoGe, altrimenti il primo. */
+    /**
+     * La rete per questo soggetto: la prima installata nell'ordine misurato al banco ([PEOPLE], [OBJECTS]). Sapiens è
+     * addestrata solo su persone: per un oggetto non si usa mai, meglio niente rilievo che uno inventato.
+     */
     fun pick(human: Boolean): Spec? {
-        val s = specs()
-        return (if (human) s.firstOrNull { it.key == "sapiens" } else s.firstOrNull { it.key == "moge" })
-            ?: s.firstOrNull { it.key == "moge" } ?: s.firstOrNull()
+        val s = specs().associateBy { it.key }
+        return (if (human) PEOPLE else OBJECTS).firstNotNullOfOrNull { s[it] }
     }
 
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
@@ -141,5 +143,12 @@ class NormalEngine(private val dir: File) {
                 return NormalMap(ox, oy, ostep, ow, oh, n)
             }
         } finally { feeds.values.forEach { it.close() } }
+    }
+
+    companion object {
+        /** Ordine di preferenza (chiavi di meta.json → normals). */
+        val PEOPLE = listOf("sapiens", "moge_l", "moge_b", "moge")
+        val OBJECTS = listOf("moge_l", "moge_b", "moge")
+        fun label(key: String) = when (key) { "sapiens" -> "Sapiens (persone)"; "moge_l" -> "MoGe-2 grande"; "moge_b" -> "MoGe-2 media"; else -> "MoGe-2" }
     }
 }

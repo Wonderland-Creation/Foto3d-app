@@ -2913,16 +2913,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun updateNormalStrength(v: Float) { normalStrength = v.coerceIn(0.2f, 1f); prefs.edit().putFloat("normalStrength", normalStrength).apply() }
 
     /**
-     * Mappa delle normali della foto principale (figura intera + ogni viso a parte) e la funzione che dà le normali
-     * volute ai punti della mesh. null (con la nota) se mancano i modelli o la foto non è allineata.
+     * Mappa delle normali della foto principale (figura intera + ogni viso a parte): serve al rilievo e al voto di
+     * fedeltà. Si calcola una volta per lavoro e resta su disco (con «Rielabora» la foto è la stessa). null (con la
+     * nota, se il rilievo è acceso) quando mancano le reti.
      */
-    private fun normalFnFor(pc: PhotoColor, report: JSONObject, notes: MutableList<String>, show: (String) -> Unit):
-            ((FloatArray, FloatArray) -> it.nik.foto3d.mesh.NormalSample?)? {
+    private fun photoNormals(dir: File, pc: PhotoColor, report: JSONObject, notes: MutableList<String>, show: (String) -> Unit): NormalMap? {
         val ne = NormalEngine(depthEng.dir)
-        if (ne.installed.isEmpty()) { notes.add("Rilievo dalle normali: in Opzioni tocca «Riscarica / aggiorna gli aiuti» per installare le reti delle normali."); return null }
+        if (ne.installed.isEmpty()) {
+            if (normalRelief) notes.add("Rilievo dalle normali: in Opzioni tocca «Riscarica / aggiorna gli aiuti» per installare le reti delle normali.")
+            return null
+        }
         val mi = pc.mainImage() ?: return null
+        val bin = File(dir, "normali.bin"); val js = File(dir, "normali.json")
+        fun tell(info: JSONObject) {
+            val key = info.optString("modello"); val faces = info.optInt("visi")
+            report.put("normali", info)
+            notes.add("Normali dalla foto con ${NormalEngine.label(key)}" +
+                (if (faces > 0) ", $faces vis${if (faces == 1) "o" else "i"} anche da sol${if (faces == 1) "o" else "i"} ad alta risoluzione" else "") + ".")
+        }
         // visi nella foto principale (punti di MediaPipe su una copia ridotta), riquadri in pixel della foto grande
-        val faces = runCatching {
+        fun findFaces() = runCatching {
             if (!depthEng.hasLandmarks) emptyList() else {
                 val big = Bitmap.createBitmap(mi.px, mi.w, mi.h, Bitmap.Config.ARGB_8888)
                 val k = minOf(1f, 1600f / maxOf(mi.w, mi.h))
@@ -2933,14 +2943,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }.filter { b -> (b[0] + b[2]) / 2 in mi.box[0]..mi.box[2] && (b[1] + b[3]) / 2 in mi.box[1]..mi.box[3] }
             }
         }.getOrDefault(emptyList())
-        val spec = ne.pick(human = faces.isNotEmpty()) ?: return null
+        val want = "${ne.installed.sorted().joinToString("+")}|${mi.w}x${mi.h}|${mi.box.joinToString(",") { it.roundToInt().toString() }}"
+        runCatching {
+            val o = JSONObject(js.readText())
+            if (o.optString("chiave") == want) { val m = NormalMap.unpack(TripoEngine.loadFloats(bin)); tell(o.getJSONObject("info")); return m }
+        }
+        val faces = findFaces()
+        val spec = ne.pick(human = faces.isNotEmpty())
+        if (spec == null) {
+            if (normalRelief) notes.add("Rilievo dalle normali saltato: per gli oggetti serve la rete MoGe-2 (Opzioni → «Riscarica / aggiorna gli aiuti»).")
+            return null
+        }
         val t0 = System.currentTimeMillis()
         val nm = ne.estimate(spec, mi.px, mi.w, mi.h, mi.box, faces, show)
-        report.put("normali", JSONObject().put("modello", spec.key).put("visi", faces.size).put("mappa", "${nm.w}×${nm.h}")
-            .put("secondi", (System.currentTimeMillis() - t0) / 1000.0).put("licenza", spec.license))
-        notes.add("Normali dalla foto con ${if (spec.key == "sapiens") "Sapiens (persone)" else "MoGe-2"}" +
-            (if (faces.isNotEmpty()) ", ${faces.size} vis${if (faces.size == 1) "o" else "i"} anche da sol${if (faces.size == 1) "o" else "i"} ad alta risoluzione" else "") + ".")
-        return { w, nor -> pc.normalTargets(w, nor, nm) }
+        val info = JSONObject().put("modello", spec.key).put("visi", faces.size).put("mappa", "${nm.w}×${nm.h}")
+            .put("secondi", (System.currentTimeMillis() - t0) / 1000.0).put("licenza", spec.license)
+        runCatching { TripoEngine.saveFloats(bin, nm.pack()); js.writeText(JSONObject().put("chiave", want).put("info", info).toString()) }
+        tell(info)
+        return nm
     }
 
     var pureTripoSG by mutableStateOf(prefs.getBoolean("pureSG", true))
@@ -3259,12 +3279,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             Unit
         }.onFailure { notesExtra.add("Guida della forma non riuscita: ${it.message}"); report.put("errore_guida", it.message ?: "") }
         report.put("secondi_guida", (System.currentTimeMillis() - tGuide) / 1000.0)
-        val nFn = if (normalRelief && pc != null) runCatching {
-            normalFnFor(pc, report, notesExtra) { s -> showP(s, 0f) }
+        // le normali della foto servono al rilievo e, sul pezzo finito, al voto di fedeltà
+        val photoN = if (pc != null && (pc.mainFit()?.iou ?: 0f) >= 0.7f) runCatching {
+            photoNormals(store.dir(id), pc, report, notesExtra) { s -> showP(s, 0f) }
         }.onFailure {
             if (it is kotlinx.coroutines.CancellationException) throw it
-            notesExtra.add("Rilievo dalle normali saltato: ${it.message}"); report.put("errore_normali", it.message ?: "")
+            notesExtra.add("Normali dalla foto non riuscite: ${it.message}"); report.put("errore_normali", it.message ?: "")
         }.getOrNull() else null
+        val nFn: ((FloatArray, FloatArray) -> it.nik.foto3d.mesh.NormalSample?)? =
+            if (normalRelief && pc != null && photoN != null) { w, nor -> pc.normalTargets(w, nor, photoN) } else null
         val res = Printable.build(
             grid, n, thr, r,
             PrintParams(p.dimMm, p.dimAxis, p.flatBase, p.cutMm, p.up),

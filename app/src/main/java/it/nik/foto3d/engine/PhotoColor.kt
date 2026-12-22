@@ -306,6 +306,19 @@ class PhotoColor(
         return NormalAlign.targets(world, meshNor, f.view, ph.prep.mask, tolerance, photoMap(ph), nm)
     }
 
+    /**
+     * Quanto il pezzo FINITO ([world] vertici nel modello, [idx] triangoli) somiglia a ogni foto allineata: la principale per
+     * prima, con le normali della foto [nm] se ci sono; le altre solo la sagoma. Vuoto se la principale non è allineata.
+     */
+    fun measure(world: FloatArray, idx: IntArray, nm: NormalMap?): List<PhotoMeasure.Result> {
+        if (fits.keys.none { it.isMain }) return emptyList()
+        return views.sortedByDescending { it.isMain }.mapNotNull { ph ->
+            val f = fits[ph] ?: return@mapNotNull null
+            PhotoMeasure.measure(PhotoMeasure.draw(world, idx, f.view), f.view, ph.prep.mask, { u, v -> inPhoto(ph, u, v) },
+                if (ph.isMain) nm else null, photoMap(ph))
+        }
+    }
+
     /** Dall'immagine preparata (u, v) ai pixel della foto a piena risoluzione. */
     private fun photoMap(ph: Photo): (Float, Float, FloatArray) -> Unit = { u, v, o ->
         o[0] = ph.prep.toPhotoX(u) * ph.scale; o[1] = ph.prep.toPhotoY(v) * ph.scale

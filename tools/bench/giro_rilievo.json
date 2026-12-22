@@ -1,5 +1,22 @@
 {
- "giri": ["48953668394", "49005884722"],
- "oggetti": ["max-planck", "igea", "bimba", "lucy", "happy", "armadillo", "lee-perry-smith"],
- "reti": ["sapiens", "moge", "moge_b", "moge_l"]
+ "giri": [
+  "48953668394",
+  "49005884722"
+ ],
+ "oggetti": [
+  "max-planck",
+  "igea",
+  "lee-perry-smith",
+  "bimba",
+  "happy",
+  "armadillo",
+  "lucy"
+ ],
+ "reti": [
+  "sapiens",
+  "moge",
+  "moge_b",
+  "moge_l"
+ ],
+ "nota": "secondo giro: rilievo solo dettaglio, gusci solo a parete sottile, MoGe-2 convertita se serve"
 }

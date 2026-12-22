@@ -43,11 +43,7 @@ private class Foto(d: File, nome: String = "foto") {
     }
 }
 
-private fun normalMap(f: File): NormalMap {
-    val a = floats(f)
-    val w = a[3].toInt(); val h = a[4].toInt()
-    return NormalMap(a[0], a[1], a[2], w, h, a.copyOfRange(5, 5 + w * h * 3))
-}
+private fun normalMap(f: File) = NormalMap.unpack(floats(f))
 
 /** Allineamento come PhotoColor con TripoSG: tutti gli 8 lati, a pari merito vince il davanti. */
 private fun align(world: FloatArray, ph: Foto): PhotoAlign.Cand? {
@@ -97,7 +93,7 @@ private fun forma(d: File) {
     val mmPerCell = res.dimsMm.max() / (base.extents().max() / cell)
     val cells = FloatArray(base.pos.size) { (base.pos[it] + r) / cell }
     val adj = Sculpt.adjacency(Mesh(cells, base.idx))
-    // nome ; rete ; forza ; limite mm ; onda lenta (archi) ; peso di taglio (0 = come l'app)
+    // nome ; rete ; forza ; limite mm ; onda lenta (archi) ; peso di taglio ; sfumatura al bordo (0 = come prima)
     for (line in File(d, "varianti.txt").readLines().filter { it.isNotBlank() }) {
         val t = line.split(";").map { it.trim() }
         val f = File(d, "normali_${t[1]}.f32"); if (!f.exists()) continue
@@ -105,7 +101,7 @@ private fun forma(d: File) {
         val nor = Sculpt.vertexNormals(m)
         val sm = NormalAlign.targets(base.pos, nor, fit.view, ph.mask, 2.5f * cell, ph.toPhoto, normalMap(f), t[5].toFloat())
         if (sm.agreement < 0.5f) { println("${t[0]}: saltato, accordo ${sm.agreement}"); continue }
-        val rep = Sculpt.normalDetail(m, nor, adj, BooleanArray(m.vCount), sm, t[2].toFloat(), (t[3].toFloat() / mmPerCell).coerceIn(1.5f, 8f), t[4].toFloat())
+        val rep = Sculpt.normalDetail(m, nor, adj, BooleanArray(m.vCount), sm, t[2].toFloat(), (t[3].toFloat() / mmPerCell).coerceIn(1.5f, 8f), t[4].toFloat(), t[6].toInt())
         println("%s: accordo %.3f, %d punti, rilievo medio %.3f mm %s".format(t[0], sm.agreement, rep.vertices, rep.relief * mmPerCell, rep.note))
         save(File(d, "mesh_${t[0]}.bin"), FloatArray(m.pos.size) { m.pos[it] * cell - r }, m.idx)
     }

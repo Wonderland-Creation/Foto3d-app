@@ -23,7 +23,7 @@ RETI = {
 }
 for k, v, tok, h, w in (("moge", "vits", 1800, 672, 504), ("moge_b", "vitb", 3600, 966, 728), ("moge_l", "vitl", 3600, 966, 728)):
     RETI[k] = dict(file=f"moge2_{v}_normal.onnx", da=[(f"microsoft/moge-2-{v}-normal-onnx", "model.onnx"), (f"Ruicheng/moge-2-{v}-normal-onnx", "model.onnx")],
-                   h=h, w=w, tok=tok, norm="imagenet", lic=f"Microsoft MoGe-2 {v.replace('vit', 'ViT-').upper().replace('VIT', 'ViT')} normal, MIT")
+                   h=h, w=w, tok=tok, vit=v, norm="imagenet", lic=f"Microsoft MoGe-2 {v.replace('vit', 'ViT-').upper().replace('VIT', 'ViT')} normal, MIT")
 NORMS = {
     "sapiens255": ([123.5, 116.5, 103.5], [58.5, 57.0, 57.5], True),
     "imagenet": ([0.485, 0.456, 0.406], [0.229, 0.224, 0.225], False),
@@ -35,18 +35,68 @@ def avviso(k, m):
     print(f"::warning title=Normali {k}::{str(m)[:300]}", flush=True)
 
 
+def prendi(url, f):
+    """Scarica url in f; torna il codice HTTP («000» = niente risposta)."""
+    c = subprocess.run(["curl", "-sSL", "--retry", "4", "-w", "%{http_code}", "-o", f + ".part", url], capture_output=True, text=True).stdout[-3:]
+    if c == "200":
+        os.rename(f + ".part", f)
+    elif os.path.exists(f + ".part"):
+        os.remove(f + ".part")
+    return c
+
+
 def scarica(d, k):
     r = RETI[k]
     f = os.path.join(d, r["file"])
     if os.path.exists(f):
         return True
+    esiti = []
     for repo, name in r["da"]:
-        if subprocess.run(["curl", "-fsSL", "--retry", "4", "-o", f + ".part", HF.format(repo, name)]).returncode == 0:
-            os.rename(f + ".part", f)
-            r["repo"] = repo
+        c = prendi(HF.format(repo, name), f)
+        if c == "200":
             print(k, "da", repo, os.path.getsize(f) // 1_000_000, "MB", flush=True)
             return True
+        esiti.append(f"{repo}: {c}")
+    if "vit" in r:
+        # niente ONNX pronto: si converte dai pesi originali col codice di Microsoft (docs/onnx.md)
+        pt = os.path.join(d, r["vit"] + ".pt")
+        for repo in (f"Ruicheng/moge-2-{r['vit']}-normal", f"microsoft/moge-2-{r['vit']}-normal"):
+            c = prendi(HF.format(repo, "model.pt"), pt)
+            esiti.append(f"{repo} (pt): {c}")
+            if c == "200":
+                try:
+                    esporta(pt, f, r["tok"], r["h"], r["w"])
+                    return True
+                except Exception as e:
+                    esiti.append("conversione: " + repr(e)[:150])
+                finally:
+                    os.remove(pt)
+    avviso(k, "; ".join(esiti))
     return False
+
+
+def esporta(pt, f, tok, h, w):
+    if not os.path.isdir("MoGe"):
+        sh = lambda *c: subprocess.run(c, check=True)
+        sh(sys.executable, "-m", "pip", "install", "-q", "torch==2.5.1", "torchvision==0.20.1", "--index-url", "https://download.pytorch.org/whl/cpu")
+        sh(sys.executable, "-m", "pip", "install", "-q", "onnx", "huggingface-hub", "opencv-python-headless", "scipy", "trimesh", "matplotlib", "pillow",
+           "git+https://github.com/EasternJournalist/utils3d-moge.git@62f09d58509485564e24d5d9f6aac9ee9ebc0c37")
+        sh("git", "clone", "-q", "https://github.com/microsoft/MoGe", "MoGe")
+        sh("git", "-C", "MoGe", "checkout", "-q", "7ff472ddecc2f05fa2efc5396337b3e0de5f7247")
+    code = f"""
+import os; os.environ['XFORMERS_DISABLED'] = '1'
+import sys; sys.path.insert(0, 'MoGe')
+import torch
+from moge.model.v2 import MoGeModel
+m = MoGeModel.from_pretrained({pt!r}).eval()
+m.onnx_compatible_mode = True
+torch.onnx.export(m, (torch.rand(1, 3, {h}, {w}), torch.tensor({tok})), {f!r}, input_names=['image', 'num_tokens'],
+                  output_names=['points', 'normal', 'mask', 'metric_scale'], opset_version=17)
+"""
+    p = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True)
+    if p.returncode or not os.path.exists(f):
+        raise RuntimeError(p.stderr[-600:])
+    print("convertita", f, os.path.getsize(f) // 1_000_000, "MB", flush=True)
 
 
 def sfera(H, W):
@@ -114,8 +164,7 @@ def main(d, meta_path, reti):
         meta.setdefault(s, {})
     ok = 0
     for k in reti:
-        if not scarica(d, k):
-            avviso(k, "modello non scaricato, salto")
+        if not scarica(d, k):  # il perché è già nell'avviso
             continue
         try:
             meta["normals"][k] = prova(d, k)

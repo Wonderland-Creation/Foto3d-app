@@ -41,7 +41,7 @@ jobs:
         if: steps.c.outputs.cache-hit != 'true'
         run: |
           pip install -q numpy onnxruntime==1.32.0
-          mkdir -p reti
+          mkdir -p reti; rm -f reti/*
           { python tools/normali.py reti reti/meta.json ${{ needs.elenco.outputs.reti }} ; } 2>&1 | tee log.txt || { echo "::error title=Reti::$(tail -n 20 log.txt | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
           echo "::notice title=Reti::$(python -c "import json;print('; '.join(f'{k}: accordo sfera {v[\"sphere_agreement\"]:.3f}' for k,v in json.load(open('reti/meta.json'))['normals'].items()))")"
   misura:
@@ -88,7 +88,7 @@ jobs:
           O="${{ matrix.oggetto }}"; mkdir -p ris
           { python tools/bench/bench_rilievo.py rilievo sg reti "rese/$O" "forme/${O}__alta__latente.npy" lavoro "ris/${O}_rilievo.json" "java -Xmx8g -jar banco.jar" && \
             rm -f lavoro/mesh_* && python tools/bench/bench_rilievo.py voto sg reti "rese/$O" forme lavoro "ris/${O}_voto.json" "java -Xmx8g -jar banco.jar" ; } 2>&1 | tee log.txt || { echo "::error title=Rilievo $O::$(tail -n 25 log.txt | cut -c1-300 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
-          cp log.txt "ris/${O}_log.txt"
+          cp log.txt "ris/${O}_log.txt"; cp lavoro/campo16.npz "ris/${O}_campo16.npz"
       - name: Numeri e immagini (si leggono anche senza login)
         env: { GH_TOKEN: "${{ github.token }}" }
         run: |

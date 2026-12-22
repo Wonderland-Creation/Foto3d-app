@@ -183,6 +183,8 @@ def fields(sg: Path, lat, d: Path):
         for z in q:
             fh.write(map_coordinates(F, np.vstack([np.full((1, yx.shape[1]), z, np.float32), yx]), order=1).astype("<f4").tobytes())
     (d / "campo.txt").write_text(f"257 {FINE} {b}")
+    # i valori lontani dalla superficie non servono: tagliati, il file si comprime bene
+    np.savez_compressed(d / "campo16.npz", fine=np.clip(F, -6, 6).astype(np.float16), latente=np.load(lat))
 
 
 # ------------------------------------------------------------------ misure contro la mesh vera
@@ -236,8 +238,9 @@ class Truth:
         return out
 
 
-VARIANTI = [("lieve", 0.4, 1.2, 90, 0), ("pieno", 1.0, 1.2, 90, 0), ("medio_taglio", 0.6, 1.2, 90, 0.5), ("pieno_taglio", 1.0, 1.2, 90, 0.5),
-            ("fine", 0.6, 1.2, 30, 0.5), ("fine_pieno", 1.0, 1.2, 30, 0.5), ("largo", 0.6, 3.0, 200, 0.5)]
+# nome, forza, limite mm, onda lenta (archi), coseno sotto cui la foto non conta, sfumatura al bordo (archi)
+VARIANTI = [("pieno", 1.0, 1.2, 90, 0, 0), ("fine", 0.6, 1.2, 30, 0.5, 0), ("d15", 1.0, 1.2, 15, 0.5, 8), ("d30", 1.0, 1.2, 30, 0.5, 8),
+            ("d30m", 0.6, 1.2, 30, 0.5, 8), ("d60", 1.0, 1.2, 60, 0.5, 8), ("d30t", 1.0, 1.2, 30, 0.8, 8)]
 
 
 def run(cmd, what, d):
@@ -296,14 +299,15 @@ def main(mode, sg, nets, rese, src, d, out, cmd):
     if mode == "rilievo":
         if not (d / "campo.txt").exists():
             fields(sg, src, d)
-        (d / "varianti.txt").write_text("\n".join(f"{k}.{n};{k};{s};{mm};{lw};{g}" for k in ks for n, s, mm, lw, g in VARIANTI))
+        (d / "varianti.txt").write_text("\n".join(f"{k}.{n};{k};{s};{mm};{lw};{g};{ft}" for k in ks for n, s, mm, lw, g, ft in VARIANTI))
         run(cmd, "forma", d)
         v, f = read_bin(d / "mesh_base.bin")
         tr = T.align(v, f)
         for p in sorted(d.glob("mesh_*.bin")):
             v, f = read_bin(p)
-            res["forme"][p.stem[5:]] = T.measure(v, f, tr)
-        picture(d, ["prima", "base"] + [f"{k}.{n}" for k in ks for n in ("medio_taglio", "pieno") if (d / f"mesh_{k}.{n}.bin").exists()], out.with_suffix(".png"), T, tr)
+            # il rilievo non sposta la forma: stesso allineamento; con la profondità cambiata si riallinea
+            res["forme"][p.stem[5:]] = T.measure(v, f, T.align(v, f) if p.stem[5:].startswith("lato") else tr)
+        picture(d, ["prima", "base"] + [f"{k}.{n}" for k in ks for n in ("d30", "pieno") if (d / f"mesh_{k}.{n}.bin").exists()], out.with_suffix(".png"), T, tr)
     else:
         from detailgen3d_refine import read_ply
         for p in sorted(src.glob("*.ply")):
