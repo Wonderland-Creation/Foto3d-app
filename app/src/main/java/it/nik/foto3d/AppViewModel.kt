@@ -3107,10 +3107,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val g = grid0.copyOf()
             val rep = Shells.repair(g, n, thr, r, p.up, dens)
             report.put("gusci", JSONObject().put("pareti_ritrovate", rep.rescued).put("punti_chiesti", rep.asked)
-                .put("celle_riempite", rep.filled).put("quota_riempita", rep.share.toDouble()))
-            if (rep.rescued == 0 && rep.filled == 0) return@runCatching
+                .put("celle_riempite", rep.filled).put("quota_riempita", rep.share.toDouble()).put("nodi_lamiera", rep.sheet?.nodes ?: 0))
+            if (rep.rescued == 0 && rep.filled == 0 && rep.sheet == null) return@runCatching
             grid = g
             solidFn = rep.solid?.let { Shells.inSolid(it, n, r) }
+            rep.sheet?.let { sh ->
+                val add = Shells.added(sh, n, r)
+                densFn = { pts -> val d = dens(pts); val a = add(pts); for (q in d.indices) d[q] += a[q]; d }
+                if (rep.share < 0.02f && sh.nodes > n * n / 8) notesExtra.add("Lamiere sottili (carrozzeria, vestito, foglie…): portate ad almeno due celle della griglia, " +
+                    "così non si sbriciolano e si stampano.")
+            }
             if (rep.share >= 0.02f) notesExtra.add("Il motore aveva fatto un guscio vuoto: l'interno ora è pieno (+${(rep.share * 100).roundToInt()}% di materiale), " +
                 "così le pareti sottili non si perdono e il pezzo si stampa.")
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; report.put("errore_gusci", it.message ?: "") }
@@ -3144,7 +3150,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     if (!roomFor(5f)) notesExtra.add("Profondità dalle foto di lato saltata: memoria insufficiente a ${n}³.")
                     else {
                         grid = PhotoAlign.resample(grid, n, r, src)
-                        densFn = { pts -> dens(src(pts)) }
+                        val inner = densFn; densFn = { pts -> inner(src(pts)) }
                         solidFn = solidFn?.let { f -> { pts -> f(src(pts)) } }
                         val sp2 = Parts.surfacePoints(grid, n, thr, r, 60_000)
                         pc.prime(sp2, baseOf(sp2))

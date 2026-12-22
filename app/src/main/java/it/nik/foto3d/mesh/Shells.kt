@@ -17,12 +17,16 @@ import kotlin.math.min
  *  - [solidify]: l'aria chiusa dentro la buccia diventa materiale. È chiusa se non la si raggiunge da fuori, oppure se ci
  *    si entra solo DA SOTTO, dal fondo dell'oggetto (il taglio di un busto, che la foto non vede) e la parete è sottile. Tazze, vasi e finestre
  *    restano vuoti: lì l'aria entra dall'alto o di lato.
+ *  - [thicken]: le lamiere aperte (carrozzerie, vestiti) non hanno un dentro: si ingrossano di quel che basta alla griglia.
  *
  * [g] = campo meno soglia (positivo = dentro), indice i + n (j + n k). Vale per i campi a distanza (TripoSG), non per le
  * densità di TripoSR.
  */
 object Shells {
-    class Report(val rescued: Int, val asked: Int, val filled: Int, val share: Float, val solid: BitSet?)
+    class Report(val rescued: Int, val asked: Int, val filled: Int, val share: Float, val solid: BitSet?, val sheet: Sheet? = null)
+
+    /** Lamiere ingrossate: peso 0..100 per nodo e quanto si aggiunge al campo dove il peso è pieno. */
+    class Sheet(val weight: ByteArray, val gain: Float, val nodes: Int)
 
     private const val W: Int = 1      // parete (o quasi)
     private const val E: Int = 2      // aria chiusa dentro il suo strato orizzontale
@@ -232,6 +236,69 @@ object Shells {
         return filled to solid
     }
 
+    /**
+     * Lamiere aperte (carrozzerie, vestiti, foglie) più sottili di due nodi: non c'è un dentro da riempire, ma così come sono
+     * la griglia le sbriciola. Il campo è una distanza: alzandolo di [THICKEN] pendenze la superficie si sposta in fuori di
+     * altrettante celle da tutte e due le parti, liscia, e la lamiera diventa spessa almeno due celle (~0,7 mm su un pezzo di
+     * 8 cm). Dove il pezzo è già pieno non si tocca, con un passaggio graduale. Cambia [g] sul posto; null = niente lamiere.
+     */
+    fun thicken(g: FloatArray, n: Int, k: Float): Sheet? {
+        val N = g.size
+        val st = intArrayOf(1, n, n * n)
+        // distanza (in passi, fino a 6) dal pieno vero (blocchi 2×2×2 tutti dentro) e dalle creste sottili
+        val full = ByteArray(N) { FAR }; val thin = ByteArray(N) { FAR }
+        for (c in 0 until n - 1) for (b in 0 until n - 1) for (a in 0 until n - 1) {
+            val p = a + n * (b + n * c)
+            if (g[p] > 0f && g[p + 1] > 0f && g[p + n] > 0f && g[p + n + 1] > 0f && g[p + n * n] > 0f && g[p + n * n + 1] > 0f && g[p + n * n + n] > 0f && g[p + n * n + n + 1] > 0f)
+                for (dc in 0..1) for (db in 0..1) for (da in 0..1) full[p + da + n * (db + n * dc)] = 0
+        }
+        spreadDistance(full, n)
+        var cnt = 0
+        for (c in 2 until n - 2) for (b in 2 until n - 2) for (a in 2 until n - 2) {
+            val p = a + n * (b + n * c); val v = g[p]
+            if (v < -0.7f * k || full[p] < 3) continue
+            for (x in 0..2) if (g[p - st[x]] <= v && g[p + st[x]] <= v && g[p - 2 * st[x]] < -0.8f * k && g[p + 2 * st[x]] < -0.8f * k) { thin[p] = 0; cnt++; break }
+        }
+        if (cnt < 60) return null
+        spreadDistance(thin, n)
+        val w = ByteArray(N)
+        val gain = THICKEN * k
+        for (p in 0 until N) {
+            if (thin[p] >= 6) continue
+            val near = ((6 - thin[p]) / 3f).coerceIn(0f, 1f); val away = ((full[p] - 1) / 4f).coerceIn(0f, 1f)
+            val t = near * away; if (t <= 0f) continue
+            w[p] = (100 * t * t * (3 - 2 * t)).toInt().toByte()
+            g[p] += gain * w[p] / 100f
+        }
+        return Sheet(w, gain, cnt)
+    }
+
+    private const val FAR: Byte = 6
+    private const val THICKEN = 0.8f
+
+    /** Da nodi a 0 e tutto il resto a [FAR]: passi minimi (6 vicini) fino a FAR. */
+    private fun spreadDistance(d: ByteArray, n: Int) {
+        for (l in 0 until FAR - 1) for (c in 1 until n - 1) for (b in 1 until n - 1) for (a in 1 until n - 1) {
+            val p = a + n * (b + n * c)
+            if (d[p] <= l + 1) continue
+            if (d[p - 1].toInt() == l || d[p + 1].toInt() == l || d[p - n].toInt() == l || d[p + n].toInt() == l || d[p - n * n].toInt() == l || d[p + n * n].toInt() == l) d[p] = (l + 1).toByte()
+        }
+    }
+
+    /** Quanto aggiungere al campo nei punti dati (coordinate del modello): lo stesso spessore anche per la rifinitura. */
+    fun added(s: Sheet, n: Int, r: Float): (FloatArray) -> FloatArray = { p ->
+        FloatArray(p.size / 3) { q ->
+            val x = ((p[q * 3] + r) / (2 * r) * (n - 1)).coerceIn(0f, n - 1.001f)
+            val y = ((p[q * 3 + 1] + r) / (2 * r) * (n - 1)).coerceIn(0f, n - 1.001f)
+            val z = ((p[q * 3 + 2] + r) / (2 * r) * (n - 1)).coerceIn(0f, n - 1.001f)
+            val i = x.toInt(); val j = y.toInt(); val k = z.toInt(); val fx = x - i; val fy = y - j; val fz = z - k
+            var t = 0f
+            for (dk in 0..1) for (dj in 0..1) for (di in 0..1) { val b = s.weight[i + di + n * (j + dj + n * (k + dk))]
+                if (b > 0) t += b * (if (di == 0) 1 - fx else fx) * (if (dj == 0) 1 - fy else fy) * (if (dk == 0) 1 - fz else fz) }
+            s.gain * t / 100f
+        }
+    }
+
     /** Tutto insieme. [thr] si toglie e si rimette: [field] resta un campo con la sua soglia. null = niente da fare. */
     fun repair(field: FloatArray, n: Int, thr: Float, r: Float, up: Up, query: ((FloatArray) -> FloatArray)?): Report {
         if (thr != 0f) for (i in field.indices) field[i] -= thr
@@ -241,7 +308,8 @@ object Shells {
             var inside = 0; for (v in field) if (v > 0f) inside++
             val (found, asked) = if (query != null) rescue(field, n, r, k) { p -> query(p).also { d -> if (thr != 0f) for (i in d.indices) d[i] -= thr } } else 0 to 0
             val (filled, solid) = solidify(field, n, k, up.axis, up.sign)
-            return Report(found, asked, filled, filled.toFloat() / max(1, inside), solid)
+            val sheet = thicken(field, n, k)
+            return Report(found, asked, filled, filled.toFloat() / max(1, inside), solid, sheet)
         } finally { if (thr != 0f) for (i in field.indices) field[i] += thr }
     }
 

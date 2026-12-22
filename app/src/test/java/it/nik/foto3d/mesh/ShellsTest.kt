@@ -86,6 +86,32 @@ class ShellsTest {
         assertTrue("ritrovati $found su $asked", found > 700)
     }
 
+    /** Una lamiera curva aperta (mezzo tubo) di mezza cella: prima ne andava persa una parte, ora resta intera e spessa due celle. */
+    @Test
+    fun anOpenThinSheetIsThickenedInsteadOfLost() {
+        val d = { x: Float, y: Float, z: Float ->
+            max(abs(sqrt(x * x + z * z) - 0.55f) - 0.25f * cell, max(abs(y) - 0.6f, -0.1f - z)) }
+        val dens = { p: FloatArray -> FloatArray(p.size / 3) { (-d(p[it * 3], p[it * 3 + 1], p[it * 3 + 2]) / cell * 1.2f).coerceIn(-12f, 12f) } }
+        val g = field(d)
+        val params = PrintParams(null, "max", false, 0f, Up.PZ)
+        val old = runCatching { Printable.build(g.copyOf(), n, 0f, r, params, null, { _, _ -> }, densityFn = dens).mesh.tCount }.getOrDefault(0)
+        val rep = Shells.repair(g, n, 0f, r, Up.PZ, dens)
+        assertEquals(0, rep.filled)
+        val add = Shells.added(rep.sheet!!, n, r)
+        val res = Printable.build(g, n, 0f, r, params, null, { _, _ -> }, densityFn = { p -> val v = dens(p); val a = add(p); FloatArray(v.size) { v[it] + a[it] } })
+        assertTrue("prima $old, ora ${res.mesh.tCount}", res.mesh.tCount > old * 3 / 2 && res.mesh.tCount > 5000)
+        // spessore: volume / area di una faccia
+        val area = Math.PI.toFloat() * 0.55f * 1.2f + 2 * 0.1f * 1.2f
+        val vol = Mesh(res.world, res.mesh.idx).volume().toFloat()
+        assertEquals(2.1f * cell, abs(vol) / area, 0.6f * cell)
+    }
+
+    @Test
+    fun aSolidWithASharpEdgeIsNotThickened() {
+        val g = field { x, y, z -> max(max(abs(x), abs(y)), abs(z)) - 0.5f }
+        assertNull(Shells.repair(g, n, 0f, r, Up.PZ, null).sheet)
+    }
+
     @Test
     fun theFinishedSurfaceStaysOnTheOuterWall() {
         val d = shell { _, _, z -> -0.45f - z }

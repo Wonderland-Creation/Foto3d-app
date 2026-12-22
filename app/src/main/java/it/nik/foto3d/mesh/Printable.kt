@@ -72,6 +72,7 @@ object Printable {
         for (q in 0 until N) if (ero[q]) { open[q] = true; for (d in nb) open[q + d] = true }
         val seen = BooleanArray(N)
         var removed = 0
+        val total = g.count { it > 0 }
         var st = IntArray(1 shl 16)
         val comp = ArrayList<Int>()
         for (s0 in 0 until N) {
@@ -93,8 +94,9 @@ object Printable {
                 }
                 if (t) touching++
             }
-            // filo/ago: almeno 12 celle, meno di un quarto tocca il corpo
-            if (comp.size >= 12 && touching < comp.size / 4) {
+            // filo/ago: almeno 12 celle, meno di un quarto tocca il corpo. Un pezzo grande non è un filo: è una lamiera o un
+            // vestito sottile, e toglierlo lasciava il modello a pezzi (o «Superficie vuota» quando era tutto così)
+            if (comp.size >= 12 && comp.size < total / 50 && touching < comp.size / 4) {
                 for (q in comp) g[q] = -0.5f
                 removed += comp.size
             }

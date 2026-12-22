@@ -1235,7 +1235,7 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Text("Riempi i gusci vuoti (consigliato)")
             }
             Hint("TripoSG a volte fa una buccia vuota più sottile della griglia: teste senza fronte o nuca, pezzi che non si stampano. " +
-                "Così le pareti perse si ritrovano e l'interno diventa pieno. Tazze, vasi e finestre restano aperti; campane e paralumi " +
+                "Così le pareti perse si ritrovano, l'interno diventa pieno e le lamiere aperte (carrozzerie, vestiti) prendono uno spessore stampabile. Tazze, vasi e finestre restano aperti; campane e paralumi " +
                 "(aperti solo sotto) no: per quelli spegnilo. Vale anche con «Rielabora» sui modelli già fatti.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.sideDepth, { vm.updateSideDepth(it) })
