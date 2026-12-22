@@ -16,6 +16,8 @@ Configurazioni (FOTO3D_BENCH_CONF, separate da virgola), nome = livello:passi:gu
   alta_ufficiale = q8n:50:1:2048    (la nuova «Alta», impostazioni ufficiali; q8 se l'8 bit veloce non c'è)
   fp32_ufficiale = fp32:50:1:2048   (il motore originale a piena precisione: il tetto raggiungibile senza modifiche)
 
+  <conf>@<seme>  = stessa configurazione con un altro rumore di partenza (es. «alta@2»): serve a vedere quanto cambia
+                   la forma da un seme all'altro e se il voto dell'app sa scegliere quella giusta
   <conf>+dg      = la forma di <conf> rifinita con DetailGen3D (mesh + foto → dettaglio), vedi detailgen3d_refine.py
 
 Uso: python bench_triposg.py <cartella TripoSG> <cartella dei rendering> <cartella risultati> [oggetto]
@@ -218,6 +220,24 @@ def icp_sim(src, dst, iters=40):
     return cur, (R, t, s)
 
 
+def yaw_start(P, G):
+    """Da che lato guarda la forma: il motore può girare l'oggetto attorno alla verticale (Y). Si prova l'allineamento
+    da 8 angoli su pochi punti e si tiene il migliore; se vince 0 (busti e statue visti da davanti) non cambia niente."""
+    from scipy.spatial import cKDTree
+    rng = np.random.default_rng(3)
+    p, g = P[rng.choice(len(P), 4000, replace=False)], G[rng.choice(len(G), 4000, replace=False)]
+    tg = cKDTree(g)
+    best = None
+    for k in range(8):
+        a = k * math.pi / 4
+        Ry = np.array([[math.cos(a), 0, math.sin(a)], [0, 1, 0], [-math.sin(a), 0, math.cos(a)]])
+        q, _ = icp_sim(p @ Ry.T, g, 15)
+        e = float(tg.query(q)[0].mean() + cKDTree(q).query(g)[0].mean())
+        if best is None or e < best[0] * 0.97:  # a parità resta il primo (0 gradi)
+            best = (e, Ry)
+    return best[1]
+
+
 def metrics(pred_v, pred_f, gt_v, gt_f):
     from scipy.spatial import cKDTree
     P, Pn = sample_surface(pred_v, pred_f, NPTS, 1)
@@ -226,6 +246,8 @@ def metrics(pred_v, pred_f, gt_v, gt_f):
     lo, hi = P.min(0), P.max(0)
     c, sc = (lo + hi) / 2, float((hi - lo).max())
     P = (P - c) / sc
+    Ry = yaw_start(P, G)
+    P, Pn = P @ Ry.T, Pn @ Ry.T
     P2, (R, _, _) = icp_sim(P, G)
     Pn2 = Pn @ R.T
     dp, jp = cKDTree(G).query(P2, workers=-1)
@@ -291,7 +313,9 @@ def main(sgdir: Path, renders: Path, outdir: Path, only: str | None):
                 log(f"{o} · {cname}: {m}")
                 (outdir / f"risultati_{only or 'tutti'}.json").write_text(json.dumps(results, indent=1))
                 continue
-            spec = PRESETS.get(cname, cname)
+            conf, _, sd = cname.partition("@")
+            cseed = int(sd) if sd else seed
+            spec = PRESETS.get(conf, conf)
             tier, steps, cfg, tok = spec.split(":")
             if tier == "q8n" and not eng.has("q8n"):
                 tier = "q8"
@@ -299,12 +323,12 @@ def main(sgdir: Path, renders: Path, outdir: Path, only: str | None):
                 log(f"{o} · {cname}: livello {tier} non scaricato, salto")
                 continue
             log(f"{o} · {cname} ({tier}, {steps} passi, guida {cfg}, {tok} gettoni)")
-            lat, sec = eng.sample(cond, tier, int(steps), float(cfg), int(tok), seed)
-            tag = cname.replace(":", "_")  # i nomi con «:» non passano negli artefatti di GitHub
+            lat, sec = eng.sample(cond, tier, int(steps), float(cfg), int(tok), cseed)
+            tag = cname.replace(":", "_").replace("@", "_s")  # i nomi con «:» non passano negli artefatti di GitHub
             np.save(outdir / f"{o}__{tag}__latente.npy", lat)
             v, f, nq = eng.surface(lat)
             m = metrics(v, f, gt["v"], gt["f"])
-            m.update({"livello": tier, "passi": int(steps), "guida": float(cfg), "gettoni": int(tok),
+            m.update({"livello": tier, "passi": int(steps), "guida": float(cfg), "gettoni": int(tok), "seme": cseed,
                       "secondi_motore": round(sec, 1), "facce": int(len(f))})
             results[o][cname] = m
             save_ply(outdir / f"{o}__{tag}.ply", v, f)

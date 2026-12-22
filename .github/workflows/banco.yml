@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       configurazioni:
-        description: "Configurazioni (alta_vecchia, alta_ufficiale, fp32_ufficiale, q4_ufficiale, livello:passi:guida:gettoni; «+dg» = rifinita con DetailGen3D)"
+        description: "Configurazioni (alta_vecchia, alta_ufficiale, fp32_ufficiale, q4_ufficiale, livello:passi:guida:gettoni; «alta@2» = altro seme; «+dg» = rifinita con DetailGen3D)"
         default: "alta_vecchia,alta_ufficiale,fp32_ufficiale"
       oggetti:
         description: "Oggetti (vuoto = tutti)"
@@ -112,7 +112,7 @@ jobs:
             done
           fi
           if want "alta_vecchia|q8:"; then gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8.onnx -p transformer_q8.onnx.data; fi
-          if want "alta_ufficiale|q8n|alta(,|\+|$)"; then
+          if want "alta_ufficiale|q8n|alta(,|\+|@|$)"; then
             gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8n.onnx -p transformer_q8n.onnx.data || \
               gh release download "$TAG_SG" --repo "$GITHUB_REPOSITORY" -p transformer_q8.onnx -p transformer_q8.onnx.data --clobber
           fi

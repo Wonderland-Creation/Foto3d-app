@@ -1,5 +1,5 @@
 {
- "nota": "Banco di prova: busti e statue (common-3d-test-models di Alec Jacobson, modelli di ricerca classici) e una testa scansionata (Lee Perry-Smith, three.js, CC-BY 3.0). Si scaricano al momento, non si ridistribuiscono.",
+ "nota": "Banco di prova: busti e statue (common-3d-test-models di Alec Jacobson, modelli di ricerca classici) e una testa scansionata (Lee Perry-Smith, three.js, CC-BY 3.0). Si scaricano al momento, non si ridistribuiscono. In fondo gli oggetti senza viso (pezzi meccanici, coniglio, teiera, carrozzeria): il motore e i ritocchi si misurano anche lì.",
  "oggetti": [
   {
    "nome": "max-planck",
@@ -72,6 +72,61 @@
     0,
     0
    ]
+  },
+  {
+   "nome": "coniglio",
+   "file": "stanford-bunny.obj",
+   "ruota": [
+    0,
+    0,
+    0
+   ],
+   "elevazione": 5,
+   "tipo": "oggetto"
+  },
+  {
+   "nome": "bilanciere",
+   "file": "rocker-arm.obj",
+   "ruota": [
+    0,
+    0,
+    65
+   ],
+   "elevazione": 5,
+   "tipo": "oggetto"
+  },
+  {
+   "nome": "fandisk",
+   "file": "fandisk.obj",
+   "ruota": [
+    0,
+    0,
+    40
+   ],
+   "elevazione": 5,
+   "tipo": "oggetto"
+  },
+  {
+   "nome": "maggiolino",
+   "file": "beetle-alt.obj",
+   "ruota": [
+    0,
+    0,
+    40
+   ],
+   "elevazione": 15,
+   "tipo": "oggetto"
+  },
+  {
+   "nome": "teiera",
+   "file": "teapot.obj",
+   "ruota": [
+    0,
+    0,
+    0
+   ],
+   "elevazione": 15,
+   "tipo": "oggetto"
   }
  ]
 }
