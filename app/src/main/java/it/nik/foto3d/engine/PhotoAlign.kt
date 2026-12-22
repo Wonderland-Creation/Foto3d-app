@@ -9,7 +9,8 @@ import kotlin.math.sin
  * Allineamento di una foto al modello (Kotlin puro: lo usano l'app e il banco di prova sul PC, stesso codice).
  */
 object PhotoAlign {
-    class Cand(val view: ShapeGuide.View, val iou: Float)
+    /** [view] = la vista migliore (con inclinazione e prospettiva se servono); [flat] = la migliore con la fotocamera orizzontale e lontana. */
+    class Cand(val view: ShapeGuide.View, val iou: Float, val flat: ShapeGuide.View = view, val flatIou: Float = iou)
 
     /**
      * Per ogni direzione di [angles] (passi di 45° attorno a Z, 0 = davanti): proiezione ortografica con UNA sola scala,
@@ -17,7 +18,8 @@ object PhotoAlign {
      * massimizza l'IoU fra sagoma del modello ([world], xyz piatti) e maschera [mask] (size×size), contata solo dentro
      * la foto ([inPhoto]). Con [oneScale] niente riquadro su riquadro (scale diverse in larghezza e altezza). La ricerca fine si fa sulle 3 direzioni più promettenti. Lista vuota = maschera vuota.
      */
-    fun candidates(size: Int, mask: FloatArray, inPhoto: (Float, Float) -> Boolean, world: FloatArray, angles: List<Int>, oneScale: Boolean = false): List<Cand> {
+    fun candidates(size: Int, mask: FloatArray, inPhoto: (Float, Float) -> Boolean, world: FloatArray, angles: List<Int>, oneScale: Boolean = false,
+                   tilt: Boolean = false): List<Cand> {
         val n = world.size / 3
         var u0 = size; var u1 = -1; var v0 = size; var v1 = -1
         for (v in 0 until size) for (u in 0 until size) if (mask[v * size + u] > 0.5f) {
@@ -50,11 +52,7 @@ object PhotoAlign {
                 val gu = ((au * hy0[k] + bu) * k0).toInt(); val gv = ((av * pz[k] + bv) * k0).toInt()
                 if (gu in 0 until g && gv in 0 until g) hit[gv * g + gu] = true
             }
-            // sagoma allargata di una cella (come prima, ma separabile: molto più veloce)
-            for (y in 0 until g) for (x in 0 until g) { val i = y * g + x
-                row[i] = hit[i] || (x > 0 && hit[i - 1]) || (x < g - 1 && hit[i + 1]) }
-            for (y in 0 until g) for (x in 0 until g) { val i = y * g + x
-                occ[i] = row[i] || (y > 0 && row[i - g]) || (y < g - 1 && row[i + g]) }
+            close(hit, row, occ, g)
             var inter = 0; var uni = 0
             for (c in 0 until g * g) { if (!valid[c]) continue
                 val mm = msk[c]; val o = occ[c]; if (mm && o) inter++; if (mm || o) uni++ }
@@ -105,8 +103,184 @@ object PhotoAlign {
                 } }
             if (bi > d.c.iou) d.c = Cand(ShapeGuide.View(d.dx, d.dy, d.hx, d.hy, fs, fbu, -fs, fbv, size), bi)
         }
+        // ultimo passo, solo dove serve: a 256×256 con tutti i punti, fino al pixel. Da qui dipendono colori e rilievo: un errore
+        // dell'1% sposta un occhio di mezzo millimetro
+        val best = dirs.maxOf { it.c.iou }
+        val fine = Fine(size, mask, inPhoto, world)
+        for (d in dirs) if (d.c.iou >= best - 0.05f) d.c = fine.flat(d.c)
+        if (!tilt) return dirs.map { it.c }
+        // una foto vera è quasi sempre un po' dall'alto e da vicino, e il motore a volte inclina il pezzo: si cercano anche giro,
+        // inclinazione e distanza della fotocamera (solo per le direzioni in gara)
+        val top = dirs.maxOf { it.c.iou }
+        for (d in dirs) if (d.c.iou >= top - 0.10f) d.c = fine.tilted(d.c, s0(d.yA, d.yB, zA, zB, u0, u1, v0, v1))
         return dirs.map { it.c }
     }
+
+    /** Scala unica di partenza dal riquadro del soggetto. */
+    private fun s0(yA: Float, yB: Float, zA: Float, zB: Float, u0: Int, u1: Int, v0: Int, v1: Int): Float =
+        kotlin.math.sqrt((u1 - u0) / max(1e-6f, yB - yA) * (v1 - v0) / max(1e-6f, zB - zA))
+
+    /** Sagoma dai punti: allargata di una cella per chiudere i buchini fra un punto e l'altro, poi ristretta di una (se no è più grande del vero e la scala esce più piccola). */
+    private fun close(hit: BooleanArray, tmp: BooleanArray, occ: BooleanArray, g: Int) {
+        for (y in 0 until g) for (x in 0 until g) { val i = y * g + x
+            tmp[i] = hit[i] || (x > 0 && hit[i - 1]) || (x < g - 1 && hit[i + 1]) }
+        for (y in 0 until g) for (x in 0 until g) { val i = y * g + x
+            occ[i] = tmp[i] || (y > 0 && tmp[i - g]) || (y < g - 1 && tmp[i + g]) }
+        for (y in 0 until g) for (x in 0 until g) { val i = y * g + x
+            tmp[i] = occ[i] && (x == 0 || occ[i - 1]) && (x == g - 1 || occ[i + 1]) }
+        for (y in 0 until g) for (x in 0 until g) { val i = y * g + x
+            occ[i] = tmp[i] && (y == 0 || tmp[i - g]) && (y == g - 1 || tmp[i + g]) }
+        for (i in 0 until g * g) if (hit[i]) occ[i] = true
+    }
+
+    /** Ricerca fine della vista (256×256 con almeno 55 000 punti): discesa a passi sempre più piccoli sull'area in comune fra le due sagome. */
+    private class Fine(val size: Int, mask: FloatArray, inPhoto: (Float, Float) -> Boolean, val world: FloatArray) {
+        private val n = world.size / 3
+        private val g = (1.1f * kotlin.math.sqrt(n.toFloat())).toInt().coerceIn(96, 256)   // con pochi punti una griglia fitta avrebbe buchi
+        private val k0 = g.toFloat() / size
+        private val valid = BooleanArray(g * g) { inPhoto(((it % g) + 0.5f) * size / g, ((it / g) + 0.5f) * size / g) }
+        private val msk = BooleanArray(g * g) { mask[(((it / g) + 0.5f) * size / g).toInt() * size + (((it % g) + 0.5f) * size / g).toInt()] > 0.5f }
+        private val hit = BooleanArray(g * g); private val tmp = BooleanArray(g * g); private val occ = BooleanArray(g * g)
+        private val pt = world.copyOf()
+
+        fun iou(v: ShapeGuide.View): Float {
+            java.util.Arrays.fill(hit, false)
+            v.toView(world, pt)
+            for (q in 0 until n) {
+                val gu = (v.u(pt[q * 3], pt[q * 3 + 1]) * k0).toInt(); val gv = (v.v(pt[q * 3 + 2]) * k0).toInt()
+                if (gu in 0 until g && gv in 0 until g) hit[gv * g + gu] = true
+            }
+            close(hit, tmp, occ, g)
+            var inter = 0; var uni = 0
+            for (c in 0 until g * g) { if (!valid[c]) continue; if (msk[c] && occ[c]) inter++; if (msk[c] || occ[c]) uni++ }
+            return if (uni == 0) 0f else inter.toFloat() / uni
+        }
+
+        /** [p]: 0 scala (fattore), 1-2 spostamento in pixel, 3 giro, 4 inclinazione (radianti), 5 vicinanza. */
+        private fun make(v: ShapeGuide.View, p: FloatArray): ShapeGuide.View {
+            val c = cos(p[3]); val s = sin(p[3])
+            return ShapeGuide.View(v.dx * c - v.dy * s, v.dx * s + v.dy * c, v.hx * c - v.hy * s, v.hx * s + v.hy * c,
+                v.au * p[0], v.bu + p[1], v.av * p[0], v.bv + p[2], size, p[4], p[5])
+        }
+
+        /** Giro, inclinazione e vicinanza costano un poco: a parità di sagoma si resta sulla vista semplice. */
+        private fun value(v: ShapeGuide.View, p: FloatArray): Float {
+            val w = make(v, p)
+            return iou(w) - 0.02f * (kotlin.math.abs(p[3]) + kotlin.math.abs(p[4]) + p[5]) + (extra?.invoke(w) ?: 0f)
+        }
+
+        private fun search(v: ShapeGuide.View, p: FloatArray, use: Int, rounds: Int, step: FloatArray = floatArrayOf(0.02f, 0.012f * size, 0.012f * size, 0.12f, 0.12f, 0.1f)): Float {
+            var b = value(v, p)
+            repeat(rounds) {
+                var again = true; var turns = 0
+                while (again && turns++ < 6) {
+                    again = false
+                    for (a in 0 until use) for (s in floatArrayOf(-1f, 1f)) {
+                        val old = p[a]; p[a] = old + s * step[a]
+                        if (kotlin.math.abs(p[3]) > MAX_TURN || p[4] > MAX_UP || p[4] < -MAX_DOWN || p[5] < 0f || p[5] > MAX_NEAR) { p[a] = old; continue }
+                        val q = value(v, p)
+                        if (q > b) { b = q; again = true } else p[a] = old
+                    }
+                }
+                for (a in step.indices) step[a] *= 0.5f
+            }
+            return b
+        }
+
+        fun withNormals(c: Cand, mask: FloatArray, nor: FloatArray, nm: NormalMap, toPhoto: (Float, Float, FloatArray) -> Unit, weight: Float): Cand {
+            val gd = 128; val kd = gd.toFloat() / size
+            val zb = FloatArray(gd * gd); val cell = IntArray(n); val dep = FloatArray(n)
+            var nn = nor; val s = FloatArray(3); val xy = FloatArray(2)
+            // assi della rete: la combinazione che va più d'accordo con la vista di partenza
+            var perm = intArrayOf(0, 1, 2); var sgn = floatArrayOf(1f, 1f, 1f)
+            /** Intesa media fra normali del pezzo e della foto nei punti visti; [acc] riempito con le somme incrociate (solo per gli assi). */
+            fun agree(v: ShapeGuide.View, cross: DoubleArray?): Float {
+                v.toView(world, pt); nn = v.turn(nor)
+                zb.fill(-Float.MAX_VALUE)
+                for (q in 0 until n) {
+                    val gu = (v.u(pt[q * 3], pt[q * 3 + 1]) * kd).toInt(); val gv = (v.v(pt[q * 3 + 2]) * kd).toInt()
+                    dep[q] = v.depth(pt[q * 3], pt[q * 3 + 1])
+                    cell[q] = if (gu in 0 until gd && gv in 0 until gd) gv * gd + gu else -1
+                    if (cell[q] >= 0 && dep[q] > zb[cell[q]]) zb[cell[q]] = dep[q]
+                }
+                var sum = 0.0; var wt = 0.0
+                for (q in 0 until n) {
+                    val e = cell[q]; if (e < 0 || dep[q] < zb[e] - 0.04f) continue
+                    val nd = nn[q * 3] * v.dx + nn[q * 3 + 1] * v.dy
+                    if (nd < 0.15f) continue
+                    val u = v.u(pt[q * 3], pt[q * 3 + 1]); val w = v.v(pt[q * 3 + 2])
+                    if (mask[w.toInt().coerceIn(0, size - 1) * size + u.toInt().coerceIn(0, size - 1)] < 0.9f) continue
+                    toPhoto(u, w, xy)
+                    if (!nm.sample(xy[0], xy[1], s)) continue
+                    val a0 = (if (v.au >= 0f) 1f else -1f) * (nn[q * 3] * v.hx + nn[q * 3 + 1] * v.hy); val a1 = (if (v.av >= 0f) 1f else -1f) * nn[q * 3 + 2]
+                    if (cross != null) for (i in 0..2) { cross[i] += (a0 * s[i]).toDouble(); cross[3 + i] += (a1 * s[i]).toDouble(); cross[6 + i] += (nd * s[i]).toDouble() }
+                    val g = nd * (a0 * sgn[0] * s[perm[0]] + a1 * sgn[1] * s[perm[1]] + nd * sgn[2] * s[perm[2]])
+                    sum += g; wt += nd
+                }
+                return if (wt < 200) 0f else (sum / wt).toFloat()
+            }
+            val cr = DoubleArray(9); agree(c.view, cr)
+            var bs = -1.0
+            for (p in listOf(intArrayOf(0, 1, 2), intArrayOf(0, 2, 1), intArrayOf(1, 0, 2), intArrayOf(1, 2, 0), intArrayOf(2, 0, 1), intArrayOf(2, 1, 0))) {
+                val t = kotlin.math.abs(cr[p[0]]) + kotlin.math.abs(cr[3 + p[1]]) + kotlin.math.abs(cr[6 + p[2]])
+                if (t > bs) { bs = t; perm = p; sgn = FloatArray(3) { if (cr[it * 3 + p[it]] < 0) -1f else 1f } }
+            }
+            val start = agree(c.view, null)
+            if (start < 0.5f) return c
+            extra = { v -> weight * agree(v, null) }
+            val base = c.view
+            val p = floatArrayOf(1f, 0f, 0f, 0f, base.pitch, base.persp)
+            val before = value(base, p)
+            val after = search(base, p, 6, 6, floatArrayOf(0.01f, 3f, 3f, 0.08f, 0.08f, 0.06f))
+            extra = null
+            val v = make(base, p)
+            return if (after > before) Cand(v, iou(v), c.flat, c.flatIou) else c
+        }
+
+        private var extra: ((ShapeGuide.View) -> Float)? = null
+
+        fun flat(c: Cand): Cand {
+            val p = floatArrayOf(1f, 0f, 0f, 0f, 0f, 0f)
+            search(c.view, p, 3, 5)
+            val v = make(c.view, p); val q = iou(v)
+            return if (q > 0f) Cand(v, q) else c
+        }
+
+        fun tilted(c: Cand, scale: Float): Cand {
+            // scale diverse in larghezza e altezza sono un ripiego: con la fotocamera inclinata la scala è una sola
+            val f = c.view
+            val one = if (kotlin.math.abs(kotlin.math.abs(f.av) - f.au) < 1e-3f * f.au) f else {
+                var hA = Float.MAX_VALUE; var hB = -Float.MAX_VALUE; var zA = Float.MAX_VALUE; var zB = -Float.MAX_VALUE
+                for (q in 0 until n) { val h = world[q * 3] * f.hx + world[q * 3 + 1] * f.hy; hA = min(hA, h); hB = max(hB, h); zA = min(zA, world[q * 3 + 2]); zB = max(zB, world[q * 3 + 2]) }
+                val ch = (hA + hB) / 2f; val cz = (zA + zB) / 2f
+                ShapeGuide.View(f.dx, f.dy, f.hx, f.hy, scale, f.au * ch + f.bu - scale * ch, -scale, f.av * cz + f.bv + scale * cz, size)
+            }
+            var best = c.view; var bv = c.iou
+            for (up in STARTS) {
+                val p = floatArrayOf(1f, 0f, 0f, 0f, up, 0f)
+                val q = search(one, p, 6, 5)
+                if (q > bv + (if (best === c.view) 0.004f else 0f)) { bv = q; best = make(one, p) }
+            }
+            return if (best === c.view) c else Cand(best, iou(best), c.view, c.iou)
+        }
+    }
+
+    /**
+     * Ultima rifinitura con le normali della rete: la sagoma da sola dice poco su quanto il pezzo è inclinato, le superfici
+     * viste sì. [world], [nor] = punti e normali della superficie; [weight] = quanto contano le normali rispetto alla sagoma.
+     * Se le normali non vanno d'accordo col pezzo, o non migliora, torna [c].
+     */
+    fun refine(c: Cand, mask: FloatArray, inPhoto: (Float, Float) -> Boolean, world: FloatArray, nor: FloatArray, nm: NormalMap,
+               toPhoto: (Float, Float, FloatArray) -> Unit, weight: Float = 3f): Cand {
+        val f = Fine(c.view.size, mask, inPhoto, world)
+        return f.withNormals(c, mask, nor, nm, toPhoto, weight)
+    }
+
+    private const val MAX_TURN = 0.45f    // radianti: di più è un'altra delle 8 direzioni
+    private const val MAX_UP = 0.8f       // fotocamera dall'alto
+    private const val MAX_DOWN = 0.45f    // dal basso (o pezzo inclinato in avanti dal motore)
+    private const val MAX_NEAR = 0.5f     // foto da non meno di due «mezze altezze»
+    private val STARTS = floatArrayOf(0f, 0.26f, -0.2f)
 
     /** Una foto pronta per lavorare sulla forma: vista sul modello, maschera e zona dentro la foto. */
     class Shot(val view: ShapeGuide.View, val mask: FloatArray, val inPhoto: (Float, Float) -> Boolean)
@@ -133,16 +307,19 @@ object PhotoAlign {
                 for (k in -marginPx..marginPx) { val vv = v + k; if (vv in 0 until size && tmp[vv * size + u]) { any = true; break } }
                 dil[v * size + u] = any
             }
-            for (k in 0 until n) { val vv = f.v(-r + k * cell).toInt()
-                for (j in 0 until n) { val y = -r + j * cell
-                    for (i in 0 until n) {
-                        val q = i + n * (j + n * k)
-                        if (field[q] <= thr) continue
-                        val uf = f.u(-r + i * cell, y); val u = uf.toInt()
-                        val inside = u in 0 until size && vv in 0 until size && dil[vv * size + u]
-                        // fuori dalla foto (soggetto tagliato dal bordo) non si sa niente: si lascia com'è
-                        if (!inside && sh.inPhoto(uf, f.v(-r + k * cell))) { field[q] = thr - 1f; removed++ }
-                    } } }
+            val row = FloatArray(n * 3); val seen = FloatArray(n * 3)
+            for (k in 0 until n) for (j in 0 until n) {
+                for (i in 0 until n) { row[i * 3] = -r + i * cell; row[i * 3 + 1] = -r + j * cell; row[i * 3 + 2] = -r + k * cell }
+                f.toView(row, seen)
+                for (i in 0 until n) {
+                    val q = i + n * (j + n * k)
+                    if (field[q] <= thr) continue
+                    val uf = f.u(seen[i * 3], seen[i * 3 + 1]); val vf = f.v(seen[i * 3 + 2]); val u = uf.toInt(); val vv = vf.toInt()
+                    val inside = u in 0 until size && vv in 0 until size && dil[vv * size + u]
+                    // fuori dalla foto (soggetto tagliato dal bordo) non si sa niente: si lascia com'è
+                    if (!inside && sh.inPhoto(uf, vf)) { field[q] = thr - 1f; removed++ }
+                }
+            }
         }
         return removed
     }

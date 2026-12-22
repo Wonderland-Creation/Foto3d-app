@@ -9,14 +9,16 @@ import kotlin.math.max
  */
 object NormalAlign {
     /**
-     * Per ogni punto di [world] visibile dalla foto (vista [f], maschera [mask] lato f.size): la normale stimata, portata
+     * Per ogni punto di [model] visibile dalla foto (vista [f], maschera [mask] lato f.size): la normale stimata, portata
      * negli assi del modello. [toPhoto] (u, v, out) = dall'immagine preparata ai pixel della foto su cui è fatta [nm].
      * Assi e versi della rete non sono noti a priori: fra le 48 combinazioni si tiene quella che va più d'accordo con
-     * le normali attuali della mesh [meshNor]. [grazing] > 0: dove la superficie è vista di taglio (coseno sotto quel
+     * le normali attuali della mesh [modelNor]. [grazing] > 0: dove la superficie è vista di taglio (coseno sotto quel
      * valore) la foto dice poco e il peso cala fino a zero.
      */
-    fun targets(world: FloatArray, meshNor: FloatArray, f: ShapeGuide.View, mask: FloatArray, tolerance: Float,
+    fun targets(model: FloatArray, modelNor: FloatArray, f: ShapeGuide.View, mask: FloatArray, tolerance: Float,
                 toPhoto: (Float, Float, FloatArray) -> Unit, nm: NormalMap, grazing: Float = 0f): NormalSample {
+        // tutto negli assi della fotocamera (anche inclinata); alla fine le normali tornano negli assi del modello
+        val world = f.toView(model); val meshNor = f.turn(modelNor)
         val n = world.size / 3
         val size = f.size
         val g = 256
@@ -77,6 +79,6 @@ object NormalAlign {
             val l = kotlin.math.sqrt(x * x + y * y + z * z).coerceAtLeast(1e-6f)
             tn[v * 3] = x / l; tn[v * 3 + 1] = y / l; tn[v * 3 + 2] = z / l
         }
-        return NormalSample(tn, vis, best.toFloat(), used)
+        return NormalSample(f.turn(tn, back = true), vis, best.toFloat(), used)
     }
 }

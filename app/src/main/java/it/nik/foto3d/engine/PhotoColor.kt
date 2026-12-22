@@ -50,14 +50,21 @@ class PhotoColor(
         internal var lh = 0
     }
 
-    /** Come una foto vede il modello (vista ortografica) e quanto la sagoma combacia. */
-    private class Fit(val view: ShapeGuide.View, val iou: Float = 1f) {
+    /**
+     * Come una foto vede il modello e quanto la sagoma combacia. [view] può essere inclinata e vicina (prospettiva): prima di
+     * [u], [v] e [depth] i punti passano da [see]. [flat] = la migliore con la fotocamera dritta e lontana, per la guida della
+     * forma, che ragiona così.
+     */
+    private class Fit(val view: ShapeGuide.View, val iou: Float = 1f, val flat: ShapeGuide.View = view, val flatIou: Float = iou) {
+        constructor(c: PhotoAlign.Cand) : this(c.view, c.iou, c.flat, c.flatIou)
+        fun see(world: FloatArray) = view.toView(world)
         val dx get() = view.dx; val dy get() = view.dy
         fun u(x: Float, y: Float) = view.u(x, y)
         fun v(z: Float) = view.v(z)
         fun depth(x: Float, y: Float) = view.depth(x, y)
         /** La stessa foto «in trasparenza», come se guardasse da dietro. */
-        fun fromBehind() = Fit(ShapeGuide.View(-view.dx, -view.dy, view.hx, view.hy, view.au, view.bu, view.av, view.bv, view.size))
+        fun fromBehind() = Fit(ShapeGuide.View(-view.dx, -view.dy, view.hx, view.hy, view.au, view.bu, view.av, view.bv, view.size,
+            -view.pitch, -view.persp))
     }
 
     private val fits = HashMap<Photo, Fit>()
@@ -79,14 +86,14 @@ class PhotoColor(
     val photoCount get() = views.size
     val fittedCount get() = fits.size
 
-    /** La foto principale e come vede il volume (dopo prime): serve alla guida della forma. */
-    class MainFit(val photo: Photo, val view: ShapeGuide.View, val iou: Float)
+    /** Una foto e come vede il volume (dopo prime), con la fotocamera dritta: serve alla guida della forma. [bestIou] = con la vista vera. */
+    class MainFit(val photo: Photo, val view: ShapeGuide.View, val iou: Float, val bestIou: Float)
 
     fun mainFit(): MainFit? = allFits().firstOrNull { it.photo.isMain }
 
     /** Tutte le foto allineate al volume (la principale per prima): le altre guidano i lati e il retro. */
     fun allFits(): List<MainFit> = views.sortedByDescending { it.isMain }.mapNotNull { ph ->
-        fits[ph]?.let { f -> MainFit(ph, f.view, f.iou) }
+        fits[ph]?.let { f -> MainFit(ph, f.flat, f.flatIou, f.iou) }
     }
 
     /**
@@ -190,7 +197,7 @@ class PhotoColor(
      */
     private fun fit(ph: Photo, world: FloatArray, base: FloatArray): Fit? {
         val angles = if (ph.isMain) mainAngles else tagAngles(ph) ?: (0 until 8).toList()
-        val cands = PhotoAlign.candidates(ph.prep.size, ph.prep.mask, { u, v -> inPhoto(ph, u, v) }, world, angles)
+        val cands = PhotoAlign.candidates(ph.prep.size, ph.prep.mask, { u, v -> inPhoto(ph, u, v) }, world, angles, tilt = true)
         val best = cands.maxOfOrNull { it.iou } ?: return null
         // la foto non è di questo oggetto (o è troppo diversa). Per le viste in più la soglia è più alta: una vista
         // con la testa girata o piegata rispetto alla principale combacia male e sporcherebbe colori e sagoma
@@ -198,8 +205,8 @@ class PhotoColor(
         // a parità di sagoma (davanti/dietro sono speculari) vince chi ha i colori più simili
         // senza colori stimati decide la sagoma; a parità (oggetti simmetrici: davanti e dietro sono speculari)
         // vince la direzione più vicina al davanti del modello, da cui si fotografa quasi sempre
-        if (!estimatedBase) return cands.filter { it.iou >= best - 0.03f }.maxByOrNull { it.view.dx }?.let { Fit(it.view, it.iou) }
-        return cands.filter { it.iou >= best - 0.04f }.map { Fit(it.view, it.iou) }.minByOrNull { colorError(ph, it, world, base) }
+        if (!estimatedBase) return cands.filter { it.iou >= best - 0.03f }.maxByOrNull { it.view.dx }?.let { Fit(it) }
+        return cands.filter { it.iou >= best - 0.04f }.map { Fit(it) }.minByOrNull { colorError(ph, it, world, base) }
     }
 
     /**
@@ -236,10 +243,11 @@ class PhotoColor(
      * sono loro a dire la forma), quanto bene la foto vede ogni punto (0..1) e il colore indipendente dalla luce
      * (cromaticità r, g: un cambio di colore è disegno, non rilievo). null se la foto non è allineata.
      */
-    fun shading(world: FloatArray): ShadeSample? {
+    fun shading(model: FloatArray): ShadeSample? {
         val ph = views.firstOrNull { it.isMain } ?: return null
         val f = fits[ph] ?: return null
         if (f.iou < 0.7f) return null
+        val world = f.see(model)
         val n = world.size / 3
         val size = ph.prep.size
         val g = 256
@@ -293,6 +301,23 @@ class PhotoColor(
     }
 
     /**
+     * Rifinisce la vista della foto principale con le normali [nm]: la sagoma da sola dice poco su quanto il pezzo è inclinato.
+     * [world], [nor] = superficie del modello e sue normali. Da qui dipendono rilievo e colori: da 3 mm di errore su 80 a meno di uno.
+     */
+    fun refineMain(world: FloatArray, nor: FloatArray, nm: NormalMap) {
+        val ph = views.firstOrNull { it.isMain } ?: return
+        val f = fits[ph] ?: return
+        val n = world.size / 3; val st = max(1, n / 60_000)
+        fun thin(a: FloatArray) = if (st == 1) a else FloatArray(((n + st - 1) / st) * 3) { a[(it / 3) * st * 3 + it % 3] }
+        fits[ph] = Fit(PhotoAlign.refine(PhotoAlign.Cand(f.view, f.iou, f.flat, f.flatIou), ph.prep.mask, { u, v -> inPhoto(ph, u, v) },
+            thin(world), thin(nor), nm, photoMap(ph)))
+    }
+
+    /** La vista della foto principale (dopo [prime] e [refineMain]) per il rapporto di prova: giro e inclinazione in gradi, vicinanza, sagoma. */
+    fun mainView(): FloatArray? = fits.entries.firstOrNull { it.key.isMain }?.value?.let { f ->
+        floatArrayOf(Math.toDegrees(atan2(f.dy, f.dx).toDouble()).toFloat(), Math.toDegrees(f.view.pitch.toDouble()).toFloat(), f.view.persp, f.iou, f.flatIou) }
+
+    /**
      * Normali volute per i punti [world] (coordinate del modello) dalla mappa della rete: per ogni punto visibile
      * dalla foto principale la normale stimata, portata negli assi del modello. Assi e versi della rete non sono
      * noti a priori: fra le 48 combinazioni (permutazioni con segno) si tiene quella che va più d'accordo con le
@@ -303,7 +328,7 @@ class PhotoColor(
         val ph = views.firstOrNull { it.isMain } ?: return null
         val f = fits[ph] ?: return null
         if (f.iou < 0.7f) return null
-        return NormalAlign.targets(world, meshNor, f.view, ph.prep.mask, tolerance, photoMap(ph), nm, grazing = 0.5f)
+        return NormalAlign.targets(world, meshNor, f.view, ph.prep.mask, tolerance, photoMap(ph), nm, grazing = 0.25f)
     }
 
     /**
@@ -331,10 +356,11 @@ class PhotoColor(
      */
     class MainPixels(val image: Bitmap, val x: FloatArray, val y: FloatArray, val vis: FloatArray, val back: FloatArray)
 
-    fun mainPixels(world: FloatArray, maxSide: Int = 1024): MainPixels? {
+    fun mainPixels(model: FloatArray, maxSide: Int = 1024): MainPixels? {
         val ph = views.firstOrNull { it.isMain } ?: return null
         val f = fits[ph] ?: return null
         if (f.iou < 0.7f) return null
+        val world = f.see(model)
         val n = world.size / 3
         val size = ph.prep.size
         val g = 128
@@ -372,7 +398,8 @@ class PhotoColor(
      * Profondità visibile da una foto (griglia 256×256 sull'immagine preparata): per ogni cella, il punto della
      * mesh più vicino alla fotocamera. Serve a capire se un punto qualsiasi è visto o coperto.
      */
-    private fun frontOf(ph: Photo, f: Fit, world: FloatArray): FloatArray {
+    private fun frontOf(ph: Photo, f: Fit, model: FloatArray): FloatArray {
+        val world = f.see(model)
         val g = 256; val size = ph.prep.size
         val front = FloatArray(g * g) { -Float.MAX_VALUE }
         for (v in 0 until world.size / 3) {
@@ -383,7 +410,7 @@ class PhotoColor(
         return front
     }
 
-    /** Come [weights], ma per un punto qualsiasi con la profondità visibile già calcolata dalla mesh intera. */
+    /** Come [weights], ma per un punto qualsiasi (già passato da [Fit.see]) con la profondità visibile già calcolata dalla mesh intera. */
     private fun weightAt(ph: Photo, f: Fit, front: FloatArray, x: Float, y: Float, z: Float, out: FloatArray, o: Int): Float {
         val g = 256; val size = ph.prep.size
         val u = f.u(x, y); val vv = f.v(z)
@@ -436,11 +463,12 @@ class PhotoColor(
             val n = pts.size / 3
             val out = FloatArray(n * 3)
             val c = FloatArray(3)
+            val seen = list.map { it.f.see(pts) }; val behind = list.map { it.back?.see(pts) }
             for (v in 0 until n) {
-                val x = pts[v * 3]; val y = pts[v * 3 + 1]; val z = pts[v * 3 + 2]
                 var sr = 0f; var sg = 0f; var sb = 0f; var ws = 0f; var wMain = -1f
-                for (e in list) {
-                    var w = weightAt(e.ph, e.f, e.front, x, y, z, c, 0)
+                for ((i, e) in list.withIndex()) {
+                    val a = seen[i]
+                    var w = weightAt(e.ph, e.f, e.front, a[v * 3], a[v * 3 + 1], a[v * 3 + 2], c, 0)
                     if (e.ph.isMain) wMain = w
                     else w *= e.q * (if (wMain >= 0f) 1f - 0.85f * min(1f, wMain) else 1f)
                     if (w > 0f) {
@@ -448,7 +476,8 @@ class PhotoColor(
                         sb += w * (c[2] * e.gain[2]).coerceIn(0f, 1f); ws += w
                     }
                     if (e.back != null && e.backFront != null) {
-                        val wb = weightAt(e.ph, e.back, e.backFront, x, y, z, c, 0) * 0.35f * (1f - min(1f, max(wMain, 0f)))
+                        val b = behind[i]!!
+                        val wb = weightAt(e.ph, e.back, e.backFront, b[v * 3], b[v * 3 + 1], b[v * 3 + 2], c, 0) * 0.35f * (1f - min(1f, max(wMain, 0f)))
                         if (wb > 0f) { sr += wb * c[0]; sg += wb * c[1]; sb += wb * c[2]; ws += wb }
                     }
                 }
@@ -463,7 +492,8 @@ class PhotoColor(
     }
 
     /** Peso di visibilità per vertice (0..1) e colore della foto in col. */
-    private fun weights(ph: Photo, f: Fit, world: FloatArray, col: FloatArray): FloatArray {
+    private fun weights(ph: Photo, f: Fit, model: FloatArray, col: FloatArray): FloatArray {
+        val world = f.see(model)
         val n = world.size / 3
         val size = ph.prep.size
         val g = 256

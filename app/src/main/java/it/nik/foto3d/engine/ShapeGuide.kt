@@ -25,7 +25,40 @@ object ShapeGuide {
 
     /** Vista della foto principale sul volume (stessi numeri di PhotoColor.Fit). size = lato dell'immagine preparata. */
     class View(val dx: Float, val dy: Float, val hx: Float, val hy: Float,
-               val au: Float, val bu: Float, val av: Float, val bv: Float, val size: Int) {
+               val au: Float, val bu: Float, val av: Float, val bv: Float, val size: Int,
+               /** Quanto la fotocamera guarda dall'alto (radianti) e quanto è vicina (1 / distanza dal centro del modello, 0 = lontanissima). */
+               val pitch: Float = 0f, val persp: Float = 0f) {
+        /** Inclinazione e prospettiva: chi usa u, v e depth deve prima portare i punti con [toView]. */
+        val tilted: Boolean get() = pitch != 0f || persp != 0f
+
+        /** Punti del modello (xyz piatti) come li vede la fotocamera: girati dell'inclinazione e con la prospettiva già dentro. */
+        fun toView(p: FloatArray): FloatArray = if (tilted) FloatArray(p.size).also { toView(p, it) } else p
+
+        fun toView(p: FloatArray, o: FloatArray) {
+            if (!tilted) { p.copyInto(o); return }
+            val c = kotlin.math.cos(pitch); val s = kotlin.math.sin(pitch)
+            for (q in 0 until p.size / 3) {
+                val x = p[q * 3]; val y = p[q * 3 + 1]; val z = p[q * 3 + 2]
+                val d0 = x * dx + y * dy; val h = x * hx + y * hy
+                val d = d0 * c + z * s
+                val k = 1f / max(0.2f, 1f - persp * d)
+                o[q * 3] = d * dx + h * k * hx; o[q * 3 + 1] = d * dy + h * k * hy; o[q * 3 + 2] = (z * c - d0 * s) * k
+            }
+        }
+
+        /** Direzioni (normali) negli assi inclinati della fotocamera; [back] = dal verso della foto agli assi del modello. */
+        fun turn(nor: FloatArray, back: Boolean = false): FloatArray {
+            if (pitch == 0f) return nor
+            val c = kotlin.math.cos(pitch); val s = if (back) -kotlin.math.sin(pitch) else kotlin.math.sin(pitch)
+            val o = FloatArray(nor.size)
+            for (q in 0 until nor.size / 3) {
+                val x = nor[q * 3]; val y = nor[q * 3 + 1]; val z = nor[q * 3 + 2]
+                val d0 = x * dx + y * dy; val h = x * hx + y * hy; val d = d0 * c + z * s
+                o[q * 3] = d * dx + h * hx; o[q * 3 + 1] = d * dy + h * hy; o[q * 3 + 2] = z * c - d0 * s
+            }
+            return o
+        }
+
         fun u(x: Float, y: Float) = au * (x * hx + y * hy) + bu
         fun v(z: Float) = av * z + bv
         fun depth(x: Float, y: Float) = x * dx + y * dy

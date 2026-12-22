@@ -238,9 +238,9 @@ class Truth:
         return out
 
 
-# nome, forza, limite mm, onda lenta (archi), coseno sotto cui la foto non conta, sfumatura al bordo (archi)
-VARIANTI = [("pieno", 1.0, 1.2, 90, 0, 0), ("fine", 0.6, 1.2, 30, 0.5, 0), ("d15", 1.0, 1.2, 15, 0.5, 8), ("d30", 1.0, 1.2, 30, 0.5, 8),
-            ("d30m", 0.6, 1.2, 30, 0.5, 8), ("d60", 1.0, 1.2, 60, 0.5, 8), ("d30t", 1.0, 1.2, 30, 0.8, 8)]
+# nome, forza, limite mm, onda lenta (archi), coseno sotto cui la foto non conta, sfumatura al bordo (archi; negativa = senza togliere prima la parte lenta), giri
+VARIANTI = [("g120", 1.0, 1.2, 120, 0.25, -8, 1), ("g120x2", 1.0, 1.2, 120, 0.25, -8, 2), ("g120x3", 1.0, 1.2, 120, 0.25, -8, 3), ("g240x2", 1.0, 1.2, 240, 0.25, -8, 2),
+            ("g500x2", 1.0, 2.5, 500, 0.25, -16, 2), ("g120f16", 1.0, 1.2, 120, 0.15, -16, 1)]
 
 
 def run(cmd, what, d):
@@ -302,7 +302,7 @@ def main(mode, sg, nets, rese, src, d, out, cmd):
     if mode == "rilievo":
         if not (d / "campo.txt").exists():
             fields(sg, src, d)
-        (d / "varianti.txt").write_text("\n".join(f"{k}.{n};{k};{s};{mm};{lw};{g};{ft}" for k in ks for n, s, mm, lw, g, ft in VARIANTI))
+        (d / "varianti.txt").write_text("\n".join(f"{k}.{n};{k};{s};{mm};{lw};{g};{ft};{gi}" for k in ks for n, s, mm, lw, g, ft, gi in VARIANTI))
         run(cmd, "forma", d)
         v, f = read_bin(d / "mesh_base.bin")
         tr = T.align(v, f)
@@ -310,7 +310,7 @@ def main(mode, sg, nets, rese, src, d, out, cmd):
             v, f = read_bin(p)
             # il rilievo non sposta la forma: stesso allineamento; con la profondità cambiata si riallinea
             res["forme"][p.stem[5:]] = T.measure(v, f, T.align(v, f) if p.stem[5:].startswith("lato") else tr)
-        picture(d, ["prima", "base"] + [f"{k}.{n}" for k in ks for n in ("d30", "pieno") if (d / f"mesh_{k}.{n}.bin").exists()], out.with_suffix(".png"), T, tr)
+        picture(d, ["prima", "base"] + [f"{k}.{n}" for k in ks for n in ("g120", "g120x2") if (d / f"mesh_{k}.{n}.bin").exists()], out.with_suffix(".png"), T, tr)
     else:
         from detailgen3d_refine import read_ply
         for p in sorted(src.glob("*.ply")):

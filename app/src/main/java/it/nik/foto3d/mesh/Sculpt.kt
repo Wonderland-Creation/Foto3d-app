@@ -373,7 +373,8 @@ object Sculpt {
      * foto il rilievo cala a zero in [feather] archi invece di fermarsi di colpo.
      */
     fun normalDetail(m: Mesh, nor: FloatArray, adj: Adjacency, fixed: BooleanArray, ns: NormalSample,
-                     strength: Float, maxDisp: Float, lowWave: Float = 90f, feather: Int = 0): ShadeReport {
+                     strength: Float, maxDisp: Float, lowWave: Float = 90f, feather0: Int = 0): ShadeReport {
+        val feather = abs(feather0)
         val nv = m.vCount
         val use = BooleanArray(nv) { ns.vis[it] > 0.3f && !fixed[it] }
         val cnt = use.count { it }
@@ -381,7 +382,7 @@ object Sculpt {
         // normale voluta = attuale + strength·(stimata − attuale): con strength < 1 il rilievo è più morbido
         val tn = FloatArray(nv * 3)
         val mu = (2 * Math.PI / lowWave).let { (it * it).toFloat() }
-        val slow = if (feather > 0) Array(3) { c -> screenedSmooth(FloatArray(nv) { v -> if (use[v]) ns.tn[v * 3 + c] - nor[v * 3 + c] else 0f }, use, adj, null, mu) } else null
+        val slow = if (feather0 > 0) Array(3) { c -> screenedSmooth(FloatArray(nv) { v -> if (use[v]) ns.tn[v * 3 + c] - nor[v * 3 + c] else 0f }, use, adj, null, mu) } else null
         for (v in 0 until nv) {
             val k = if (use[v]) strength * ns.vis[v] else 0f
             var x = nor[v * 3] + k * (ns.tn[v * 3] - nor[v * 3] - (slow?.get(0)?.get(v) ?: 0f))

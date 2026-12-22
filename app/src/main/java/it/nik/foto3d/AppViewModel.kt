@@ -3285,7 +3285,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }.onFailure { notesExtra.add("Guida della forma non riuscita: ${it.message}"); report.put("errore_guida", it.message ?: "") }
         report.put("secondi_guida", (System.currentTimeMillis() - tGuide) / 1000.0)
         // le normali della foto servono al rilievo e, sul pezzo finito, al voto di fedeltà
-        val photoN = if (pc != null && (pc.mainFit()?.iou ?: 0f) >= 0.7f) runCatching {
+        val photoN = if (pc != null && (pc.mainFit()?.bestIou ?: 0f) >= 0.7f) runCatching {
             photoNormals(store.dir(id), pc, report, notesExtra) { s -> showP(s, 0f) }
         }.onFailure {
             if (it is kotlinx.coroutines.CancellationException) throw it
@@ -3305,6 +3305,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             shadeFn = if (photoDetail > 0f && pc != null && !pure) { w -> runCatching { pc.shading(w) }.getOrNull() } else null,
             shadeStrength = photoDetail / 0.6f,
             shadeExclude = shadeExclude, shadeDenoise = denoisePasses(store.dir(id)),
+            // con le normali della foto si capisce anche da che altezza e distanza è stata scattata: colori e rilievo cadono al posto giusto
+            surfaceFn = if (pc != null && photoN != null) { w, nor -> pc.refineMain(w, nor, photoN) } else null,
             normalFn = nFn, normalStrength = normalStrength, solidFn = solidFn,
             progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
         )
@@ -3333,6 +3335,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         showP("Misuro la fedeltà alle foto sul pezzo finito…", 0.99f)
         val seen = pc?.let { runCatching { it.measure(res.world, res.mesh.idx, photoN) }.getOrNull() }.orEmpty()
         val fid = seen.firstOrNull()?.let { m -> Fidelity.of(m.iou, seen.drop(1).map { it.iou }, m.shape, m.detail) }
+        pc?.mainView()?.let { v -> report.put("vista_foto", JSONObject().put("giro", v[0].roundToInt()).put("inclinazione", v[1].roundToInt())
+            .put("vicinanza", v[2].toDouble()).put("sagoma", v[3].toDouble()).put("sagoma_fotocamera_dritta", v[4].toDouble())) }
         if (fid != null) report.put("fedelta", JSONObject().put("punteggio", fid.score).put("sagoma_principale", fid.main.toDouble())
             .put("sagoma_altre_foto", fid.others?.toDouble() ?: JSONObject.NULL)
             .put("forma_normali", seen[0].shape?.toDouble() ?: JSONObject.NULL).put("dettaglio_normali", seen[0].detail?.toDouble() ?: JSONObject.NULL))
@@ -4230,6 +4234,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val pc = photoColorizer(dir, js.getInt("n"), js.optBoolean("sg")) ?: return null
         val world = toWorld(full.pos)
         pc.prime(world, col)
+        // stessa vista fine del modello: con le normali già calcolate, se ci sono
+        runCatching {
+            val f = File(dir, "normali.bin")
+            if (f.exists()) pc.refineMain(world, it.nik.foto3d.mesh.Sculpt.vertexNormals(Mesh(world, full.idx)), NormalMap.unpack(TripoEngine.loadFloats(f)))
+        }
         val sampler = pc.texelSampler(world, col) ?: return null
         return { mm, base -> sampler(toWorld(mm), base) }
     }

@@ -26,8 +26,9 @@ object PhotoMeasure {
 
     class Result(val iou: Float, val shape: Float?, val detail: Float?, val pixels: Int)
 
-    /** Disegna la mesh ([world] xyz piatti in coordinate del modello, [idx] triangoli) come la vede la foto [f]. */
-    fun draw(world: FloatArray, idx: IntArray, f: ShapeGuide.View): Drawn {
+    /** Disegna la mesh ([model] xyz piatti in coordinate del modello, [idx] triangoli) come la vede la foto [f]. */
+    fun draw(model: FloatArray, idx: IntArray, f: ShapeGuide.View): Drawn {
+        val world = f.toView(model)
         val nv = world.size / 3
         val k = G.toFloat() / f.size
         val hl = sqrt(f.hx * f.hx + f.hy * f.hy).coerceAtLeast(1e-6f); val dl = sqrt(f.dx * f.dx + f.dy * f.dy).coerceAtLeast(1e-6f)
@@ -37,14 +38,16 @@ object PhotoMeasure {
         for (v in 0 until nv) {
             px[v] = f.u(world[v * 3], world[v * 3 + 1]) * k; py[v] = f.v(world[v * 3 + 2]) * k; pz[v] = f.depth(world[v * 3], world[v * 3 + 1])
         }
-        val nor = FloatArray(nv * 3)
+        // le normali si prendono dal modello com'è (la prospettiva deforma i triangoli) e si girano come la fotocamera
+        val n0 = FloatArray(nv * 3)
         for (t in 0 until idx.size / 3) {
             val a = idx[t * 3]; val b = idx[t * 3 + 1]; val c = idx[t * 3 + 2]
-            val e1x = world[b * 3] - world[a * 3]; val e1y = world[b * 3 + 1] - world[a * 3 + 1]; val e1z = world[b * 3 + 2] - world[a * 3 + 2]
-            val e2x = world[c * 3] - world[a * 3]; val e2y = world[c * 3 + 1] - world[a * 3 + 1]; val e2z = world[c * 3 + 2] - world[a * 3 + 2]
+            val e1x = model[b * 3] - model[a * 3]; val e1y = model[b * 3 + 1] - model[a * 3 + 1]; val e1z = model[b * 3 + 2] - model[a * 3 + 2]
+            val e2x = model[c * 3] - model[a * 3]; val e2y = model[c * 3 + 1] - model[a * 3 + 1]; val e2z = model[c * 3 + 2] - model[a * 3 + 2]
             val nx = e1y * e2z - e1z * e2y; val ny = e1z * e2x - e1x * e2z; val nz = e1x * e2y - e1y * e2x
-            for (v in intArrayOf(a, b, c)) { nor[v * 3] += nx; nor[v * 3 + 1] += ny; nor[v * 3 + 2] += nz }
+            for (v in intArrayOf(a, b, c)) { n0[v * 3] += nx; n0[v * 3 + 1] += ny; n0[v * 3 + 2] += nz }
         }
+        val nor = f.turn(n0)
         for (v in 0 until nv) {
             val x = nor[v * 3]; val y = nor[v * 3 + 1]; val z = nor[v * 3 + 2]
             nor[v * 3] = su * (x * f.hx + y * f.hy) / hl; nor[v * 3 + 1] = sv * z; nor[v * 3 + 2] = (x * f.dx + y * f.dy) / dl

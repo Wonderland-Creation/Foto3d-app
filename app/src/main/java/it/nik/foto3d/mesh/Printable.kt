@@ -122,6 +122,8 @@ object Printable {
         normalStrength: Float = 1f,
         /** spostamento massimo del rilievo dalle normali, in mm sul pezzo stampato */
         normalMaxMm: Float = 1.2f,
+        /** Chiamata una volta con la superficie rifinita (punti nel modello, normali), prima di rilievo e colori. */
+        surfaceFn: ((FloatArray, FloatArray) -> Unit)? = null,
         /** Parte riempita da [Shells]: il motore lì direbbe «vuoto», la rifinitura deve sapere che è pieno. */
         solidFn: ((FloatArray) -> BooleanArray)? = null,
     ): PrintResult {
@@ -191,10 +193,14 @@ object Printable {
         } else taubin(mesh, 6, fixed, p.up.axis)
 
         // 6b. rilievo dalle normali della rete (ponte delle normali): dettaglio vero di viso, pieghe, capelli
+        val toW: (Float) -> Float = { c -> -radius + 2f * radius * c / (n - 1) }
+        if (surfaceFn != null) runCatching {
+            progress("Allineo la foto alla superficie…", 0.72f)
+            surfaceFn(FloatArray(mesh.pos.size) { toW(mesh.pos[it]) }, Sculpt.vertexNormals(mesh))
+        }.onFailure { warnings.add("Allineamento fine della foto saltato: ${it.message}") }
         if (normalFn != null) runCatching {
             progress("Rilievo dalle normali della foto…", 0.73f)
             val nor = Sculpt.vertexNormals(mesh)
-            val toW: (Float) -> Float = { c -> -radius + 2f * radius * c / (n - 1) }
             val ns = normalFn(FloatArray(mesh.pos.size) { toW(mesh.pos[it]) }, nor)
             when {
                 ns == null -> warnings.add("Rilievo dalle normali saltato: foto non allineata al modello.")
@@ -203,7 +209,7 @@ object Printable {
                 else -> {
                     val adj = Sculpt.adjacency(mesh)
                     val maxCells = (normalMaxMm / mmPerCell).coerceIn(1.5f, 8f)
-                    val rep = Sculpt.normalDetail(mesh, nor, adj, fixed, ns, normalStrength, maxCells, lowWave = 30f, feather = 8)
+                    val rep = Sculpt.normalDetail(mesh, nor, adj, fixed, ns, normalStrength, maxCells, lowWave = 120f, feather0 = -8)
                     // la base resta piana: nessun vertice sotto il piano di taglio
                     if (!baseLevel.isNaN()) {
                         val a = p.up.axis

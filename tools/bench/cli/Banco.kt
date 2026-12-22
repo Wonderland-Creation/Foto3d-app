@@ -45,13 +45,18 @@ private class Foto(d: File, nome: String = "foto") {
 
 private fun normalMap(f: File) = NormalMap.unpack(floats(f))
 
-/** Allineamento come PhotoColor con TripoSG: tutti gli 8 lati, a pari merito vince il davanti. */
-private fun align(world: FloatArray, ph: Foto): PhotoAlign.Cand? {
+/** La rete che nell'app serve all'allineamento: quella delle persone se c'è un viso, se no quella degli oggetti; qui basta la prima che c'è. */
+private fun rete(d: File): NormalMap? = listOf("moge_b", "moge", "sapiens").map { File(d, "normali_$it.f32") }.firstOrNull { it.exists() }?.let { normalMap(it) }
+
+/** Allineamento come PhotoColor con TripoSG: tutti gli 8 lati, a pari merito vince il davanti; poi rifinito con le normali. */
+private fun align(world: FloatArray, idx: IntArray, ph: Foto, nm: NormalMap?): PhotoAlign.Cand? {
     val nv = world.size / 3; val st = maxOf(1, nv / 60_000)
-    val sp = FloatArray(((nv + st - 1) / st) * 3) { world[(it / 3) * st * 3 + it % 3] }
-    val c = PhotoAlign.candidates(ph.size, ph.mask, ph.inPhoto, sp, (0 until 8).toList())
+    fun thin(a: FloatArray) = FloatArray(((nv + st - 1) / st) * 3) { a[(it / 3) * st * 3 + it % 3] }
+    val sp = thin(world)
+    val c = PhotoAlign.candidates(ph.size, ph.mask, ph.inPhoto, sp, (0 until 8).toList(), tilt = true)
     val best = c.maxOfOrNull { it.iou } ?: return null
-    return c.filter { it.iou >= best - 0.03f }.maxByOrNull { it.view.dx }
+    val f = c.filter { it.iou >= best - 0.03f }.maxByOrNull { it.view.dx } ?: return null
+    return if (nm == null) f else PhotoAlign.refine(f, ph.mask, ph.inPhoto, sp, thin(Sculpt.vertexNormals(Mesh(world, idx))), nm, ph.toPhoto)
 }
 
 private fun trilinear(g: FloatArray, n: Int, r: Float): (FloatArray) -> FloatArray = { p ->
@@ -87,9 +92,10 @@ private fun forma(d: File) {
     val base = Mesh(res.world, res.mesh.idx)
     save(File(d, "mesh_base.bin"), base.pos, base.idx)
     val ph = Foto(d)
-    val fit = align(base.pos, ph)
+    val fit = align(base.pos, base.idx, ph, rete(d))
     if (fit == null) { println("allineamento non riuscito"); return }
-    println("allineamento: IoU %.3f, direzione (%.2f, %.2f), %d vertici".format(fit.iou, fit.view.dx, fit.view.dy, base.vCount))
+    println("allineamento: IoU %.3f (fotocamera dritta %.3f), giro %.1f°, inclinazione %.1f°, vicinanza %.2f, %d vertici".format(fit.iou, fit.flatIou,
+        Math.toDegrees(Math.atan2(fit.view.dy.toDouble(), fit.view.dx.toDouble())), Math.toDegrees(fit.view.pitch.toDouble()), fit.view.persp, base.vCount))
     if (File(d, "lato.txt").exists()) lato(d, campo, n, r, dens, rep, base.pos, fit.view)
     val cell = 2f * r / (n - 1)
     val mmPerCell = res.dimsMm.max() / (base.extents().max() / cell)
@@ -100,11 +106,13 @@ private fun forma(d: File) {
         val t = line.split(";").map { it.trim() }
         val f = File(d, "normali_${t[1]}.f32"); if (!f.exists()) continue
         val m = Mesh(cells.copyOf(), base.idx)
-        val nor = Sculpt.vertexNormals(m)
-        val sm = NormalAlign.targets(base.pos, nor, fit.view, ph.mask, 2.5f * cell, ph.toPhoto, normalMap(f), t[5].toFloat())
-        if (sm.agreement < 0.5f) { println("${t[0]}: saltato, accordo ${sm.agreement}"); continue }
-        val rep = Sculpt.normalDetail(m, nor, adj, BooleanArray(m.vCount), sm, t[2].toFloat(), (t[3].toFloat() / mmPerCell).coerceIn(1.5f, 8f), t[4].toFloat(), t[6].toInt())
-        println("%s: accordo %.3f, %d punti, rilievo medio %.3f mm %s".format(t[0], sm.agreement, rep.vertices, rep.relief * mmPerCell, rep.note))
+        for (giro in 1..(t.getOrNull(7)?.toInt() ?: 1)) {
+            val nor = Sculpt.vertexNormals(m)
+            val sm = NormalAlign.targets(FloatArray(m.pos.size) { m.pos[it] * cell - r }, nor, fit.view, ph.mask, 2.5f * cell, ph.toPhoto, normalMap(f), t[5].toFloat())
+            if (sm.agreement < 0.5f) { println("${t[0]}: saltato, accordo ${sm.agreement}"); break }
+            val rep = Sculpt.normalDetail(m, nor, adj, BooleanArray(m.vCount), sm, t[2].toFloat(), (t[3].toFloat() / mmPerCell).coerceIn(1.5f, 8f), t[4].toFloat(), t[6].toInt())
+            println("%s: accordo %.3f, %d punti, rilievo medio %.3f mm %s".format(t[0], sm.agreement, rep.vertices, rep.relief * mmPerCell, rep.note))
+        }
         save(File(d, "mesh_${t[0]}.bin"), FloatArray(m.pos.size) { m.pos[it] * cell - r }, m.idx)
     }
 }
@@ -131,7 +139,7 @@ private fun misura(d: File) {
     val out = StringBuilder()
     for (f in d.listFiles()!!.filter { it.name.startsWith("mesh_") && it.name.endsWith(".bin") }.sortedBy { it.name }) {
         val m = load(f)
-        val fit = align(m.pos, ph) ?: continue
+        val fit = align(m.pos, m.idx, ph, rete(d)) ?: continue
         val dr = PhotoMeasure.draw(m.pos, m.idx, fit.view)
         val name = f.name.removePrefix("mesh_").removeSuffix(".bin")
         out.append("$name;sagoma_app;${fit.iou}\n")
