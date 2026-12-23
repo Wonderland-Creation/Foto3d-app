@@ -120,6 +120,27 @@ destro gira, rotella ingrandisce.
 - **Simmetria** destra/sinistra vale per tutti, anche Sposta e la protezione.
 - **Annulla / Ripeti** (40 passi), anche per la protezione.
 
+## Banco 2D e 3D
+
+Un solo file, `app/src/main/assets/banco2d.html` (offline, motore OpenCascade preparato da `tools/prepara_lib_banco.sh`).
+
+- **2D**: vincoli geometrici (coincidente, orizzontale, parallelo, tangente, uguale…) messi anche da soli mentre disegni,
+  quote che **comandano** la misura, parametri con nome (`spessore=8`) e formule in ogni campo, componenti con misure di norma
+  (flange PN16, linguette, ingranaggi a evolvente, cuscinetti, NEMA, dadi, fori su cerchio e a griglia), raccordi come archi
+  veri anche in DXF.
+- **3D**: cronologia modificabile, fori e filetti ISO (disegnati o veri fino a 16 giri), raccordi, smussi, guscio, loft, sweep,
+  serie, sezione con tratteggio, materiale e peso, importazione **STEP** da lavorare, annulla unico per 2D e 3D. Tocca una
+  faccia o uno spigolo per vederne le misure e lavorarlo.
+- **Tavola**: viste al primo diedro con linee nascoste, quote automatiche e cartiglio, in PDF, SVG o DXF.
+- **Comandi scritti** (`>_`): `piastra 80x50x5 r=4`, `fori_angoli m=8 vite=M5`, `aiuto` per l'elenco.
+
+**Porta per ALIAJ Kreshnik AI** (`banco/BancoProvider.kt`, `content://it.nik.foto3d.banco`): ALIAJ manda i comandi, Foto3D
+disegna in una WebView senza schermo e rende anteprima e file. Entra solo l'app con il nome **e** la firma di ALIAJ; se un
+giorno ALIAJ cambia chiave, va aggiornata l'impronta in `BancoProvider.AMICI`. I disegni sono gli stessi del Banco sullo
+schermo. Il workflow «Prova Banco 2D e 3D» (`banco2d.yml`) rifà tutto il giro su un emulatore Android a ogni modifica.
+
+Limiti: niente DWG (salva in DXF), i filetti veri oltre 16 giri restano disegnati, il montaggio di più pezzi non c'è.
+
 ## Come lavora il motore del telefono
 Foto → scontorno ML Kit → ritaglio quadrato su sfondo grigio (come TripoSR) → encoder ONNX (triplane) → campionamento della densità su una griglia n³ → rimozione frammenti e riempimento cavità → taglio piano della base → superficie con Surface Nets (chiusa per costruzione) → levigatura Taubin con base bloccata → colori dal decoder → rotazione Z-su, scala in mm, centratura → STL + 3MF.
 

@@ -167,7 +167,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
 .cbtn{flex:0 0 auto;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:2px;min-width:58px;height:48px;border:1px solid transparent;border-radius:8px;background:none;color:var(--ink);font:500 11px var(--sans);cursor:pointer;padding:0 4px}
 .cbtn:hover{background:var(--accent-soft)}
 .cbtn svg{width:22px;height:22px;color:var(--accent)}
-select.cbtn{appearance:none;-webkit-appearance:none;padding:0 8px;text-align:center;display:block;line-height:46px}
+.cbtn.pick{position:relative}.cbtn.pick select{position:absolute;inset:0;width:100%;height:100%;opacity:0;font-size:16px;cursor:pointer}.cbtn.pick:focus-within{outline:2px solid var(--accent)}
 .vcube{position:absolute;top:10px;right:10px;width:92px;height:92px;cursor:pointer}
 .vtools{position:absolute;right:12px;top:112px;display:flex;flex-direction:column;gap:2px;background:var(--surface);border:1px solid var(--border);border-radius:10px;padding:3px}
 .pv:not(.cad) .vtools{display:none}
@@ -348,10 +348,10 @@ select.cbtn{appearance:none;-webkit-appearance:none;padding:0 8px;text-align:cen
       <button class="cbtn" data-cmd="sketch" title="Schizzo su una faccia o su un piano"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 17 9 9l4 5 3-3 5 6z"/><path d="M14 4l6 6"/></svg>Schizzo</button>
       <button class="cbtn" data-cmd="ext" title="Estrudi un layer o uno schizzo"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round" aria-hidden="true"><path d="M4 16l8 4 8-4-8-4z"/><path d="M12 12V3M9 6l3-3 3 3"/></svg>Estrudi</button>
       <button class="cbtn" data-cmd="rev" title="Rivoluzione attorno all'asse"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" aria-hidden="true"><ellipse cx="12" cy="7" rx="7" ry="2.5"/><path d="M5 7v10c0 1.4 3.1 2.5 7 2.5s7-1.1 7-2.5V7"/></svg>Rivoluzione</button>
-      <select class="cbtn" data-cmd="prim" aria-label="Forma pronta"><option value="">Forma ▾</option><option value="box">Cubo</option><option value="cyl">Cilindro</option><option value="sphere">Sfera</option><option value="cone">Cono</option><option value="tube">Tubo</option><option value="torus">Toro</option></select>
+      <label class="cbtn pick"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 9l5-2.5L13 9v6l-5 2.5L3 15z"/><path d="M3 9l5 2.5L13 9M8 11.5v6"/><circle cx="17.5" cy="8" r="3.5"/></svg>Forma ▾<select data-cmd="prim" aria-label="Forma pronta"><option value="">Forma ▾</option><option value="box">Cubo</option><option value="cyl">Cilindro</option><option value="sphere">Sfera</option><option value="cone">Cono</option><option value="tube">Tubo</option><option value="torus">Toro</option></select></label>
       <button class="cbtn" data-cmd="loft" title="Loft: unisce due o più profili su piani diversi"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M5 19h14M8 5h8M5 19 8 5M19 19 16 5"/></svg>Loft</button>
-      <button class="cbtn" data-cmd="step" title="Importa un solido STEP e lavoralo qui"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 8v7M9 12l3 3 3-3"/></svg>STEP</button>
       <button class="cbtn" data-cmd="sweep" title="Sweep: un profilo che segue un percorso"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 18c4 0 4-12 8-12s4 12 8 12"/><circle cx="4" cy="18" r="2"/></svg>Sweep</button>
+      <button class="cbtn" data-cmd="step" title="Importa un solido STEP e lavoralo qui"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="M12 8v7M9 12l3 3 3-3"/></svg>STEP</button>
     </div>
     <div class="tg"><span>Modifica</span>
       <button class="cbtn" data-cmd="hole" title="Foro da un punto di una faccia"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="M3 9l9-4 9 4-9 4z"/><ellipse cx="12" cy="9" rx="3" ry="1.4"/><path d="M9 9v8M15 9v8"/></svg>Foro</button>
@@ -509,7 +509,7 @@ select.cbtn{appearance:none;-webkit-appearance:none;padding:0 8px;text-align:cen
         <label class="btn" for="fOpen" tabindex="0">Apri .json</label>
         <input type="file" id="fOpen" accept=".json,application/json" hidden>
       </div>
-      <p>Formato pensato per la tua app: <code>{format:"banco2d", version:2, units:"mm", layers:[…], bodies:[…], shapes:[…]}</code>, coordinate in mm con Y verso l'alto, angoli in gradi antiorari; <code>ly</code> è il layer di ogni oggetto, <code>col</code> (#rrggbb) e <code>lw</code> (mm) colore e spessore. Un .json aperto diventa un disegno nuovo: quello attuale resta tra i tuoi disegni.</p>
+      <p>Formato pensato per la tua app: <code>{format:"banco2d", version:3, units:"mm", layers:[…], features:[…], params:[…], vinc:[…], shapes:[…]}</code>, coordinate in mm con Y verso l'alto, angoli in gradi antiorari; <code>ly</code> è il layer di ogni oggetto, <code>col</code> (#rrggbb) e <code>lw</code> (mm) colore e spessore. Un .json aperto diventa un disegno nuovo: quello attuale resta tra i tuoi disegni.</p>
     </section>
     <section>
       <h3>Foto di riferimento (ricalco in scala)</h3>
