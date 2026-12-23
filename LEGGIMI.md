@@ -348,6 +348,10 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
 - **Lamiere aperte** (carrozzerie, vestiti, foglie): non hanno un dentro da riempire e finivano in briciole, o in «Superficie
   vuota». Ora si ingrossano fino a due celle, e i tratti in cui il motore vede la parete ma con poca forza (la portiera del
   maggiolino) si chiudono; finestrini e passaruota restano aperti. Maggiolino vero: F-score 1% da 14 a 69.
+- **Forme da provare** (Opzioni → TripoSG, da 1 a 4): lo stesso motore con la stessa foto dà forme diverse da un seme all'altro
+  (F-score 1% da 58 a 78 sull'armadillo). L'app le genera intere, le vota con la foto e tiene la migliore. Sul banco (10
+  soggetti, 4 semi) il voto sceglie la migliore 6 volte su 10 e mai la peggiore: in media +2,6 con 3 forme, +4,1 con 4. Il
+  tempo si moltiplica. Scegliere dopo i primi passi non funziona: la stima a 4-9 passi non dice ancora chi vincerà.
 - **Fedeltà**: si misura sul pezzo FINITO, dopo tutti i ritocchi: sagoma 35%, altre foto 15%, forma (normali lente) 30%,
   dettaglio (normali veloci) 20%. I voti vecchi non sono confrontabili e spariscono finché non si preme «Rielabora».
 - **Foto allineate al modello** (`engine/PhotoAlign.kt`): colori, rilievo e voto dipendono da dove la foto cade sul modello, e

@@ -1026,7 +1026,7 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint(when (vm.sgPreset) {
                 "bozza" -> "Per provare la foto: 512 gettoni, 10 passi, 4 bit. Pochi minuti, dettagli grossolani."
                 "normale" -> "1024 gettoni, 20 passi, 8 bit, griglia 257. Una sola variante."
-                "alta" -> "Consigliata. 2048 gettoni, 30 passi, 8 bit, griglia 385. Misurata su 8 statue: fedele quanto " +
+                "alta" -> "Consigliata. 2048 gettoni, 30 passi, 8 bit, griglia 257. Misurata su 8 statue: fedele quanto " +
                     "le impostazioni ufficiali a 50 passi, in metà tempo."
                 "massima" -> "2048 gettoni, 50 passi (come l'originale) con guida piena, 16 bit, griglia 513, 5 varianti. " +
                     "Molto lenta: lasciala lavorare in secondo piano."
@@ -1091,6 +1091,15 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Text("Guida solo nei primi passi (più veloce)")
             }
             Hint("La guida «con e senza foto» serve dove si decide la forma; negli ultimi passi si salta: quasi metà del calcolo in meno.")
+            Text("Forme da provare (tiene la più fedele)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf(1 to "1", 2 to "2", 3 to "3", 4 to "4").forEach { (k, l) ->
+                    FilterChip(vm.sgTries == k, { vm.updateSgTries(k) }, label = { Text(l) })
+                }
+            }
+            Hint("Con la stessa foto il motore dà ogni volta una forma diversa, e una può venire molto meglio delle altre. Qui le genera " +
+                "tutte fino in fondo, le confronta con la foto e tiene la migliore. Il tempo si moltiplica: con 3 ci vuole il triplo, " +
+                "va bene di notte. Se Android chiude l'app, «Riprendi» riparte dalla forma che manca. I voti finiscono nelle note del modello.")
             Text("Varianti (semi diversi)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(1 to "×1", 3 to "×3", 5 to "×5").forEach { (k, l) ->
@@ -1098,7 +1107,8 @@ private fun SettingsScreen(vm: AppViewModel) {
                 }
             }
             Hint("Ogni variante fa solo il primo 30% dei passi, poi si confronta la sua sagoma con la foto: prosegue solo la " +
-                "migliore. ×3 costa circa il 60% di tempo in più di ×1. Il confronto finisce nelle note del modello.")
+                "migliore. ×3 costa circa il 60% di tempo in più di ×1. Dopo così pochi passi però la scelta è incerta: vale solo con " +
+                "«TripoSG originale» spento, e «Forme da provare» sceglie molto meglio.")
             Text("Griglia della superficie", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf(257 to "257", 385 to "385", 513 to "513").filter { it.first <= vm.sgMaxRes }.forEach { (k, l) ->

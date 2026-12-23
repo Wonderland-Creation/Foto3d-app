@@ -15,7 +15,7 @@ import kotlin.math.roundToInt
  * voto resta confrontabile fra lavori fatti con opzioni diverse, purché le reti installate siano le stesse.
  */
 object Fidelity {
-    class Parts(val main: Float, val others: Float?, val shape: Float?, val detail: Float?, val score: Int)
+    class Parts(val main: Float, val others: Float?, val shape: Float?, val detail: Float?, val score: Int, /** lo stesso voto da 0 a 1, non arrotondato */ val value: Float)
 
     /** [mainIou] e [otherIous] = sagome 0..1; [shape] e [detail] da [PhotoMeasure.Result]. */
     fun of(mainIou: Float, otherIous: List<Float>, shape: Float? = null, detail: Float? = null): Parts {
@@ -25,7 +25,7 @@ object Fidelity {
         val f = shape?.takeIf { !it.isNaN() }?.let { ((it - SHAPE_LOW) / (1f - SHAPE_LOW)).coerceIn(0f, 1f) }
         val d = detail?.takeIf { !it.isNaN() }?.let { (it / DETAIL_FULL).coerceIn(0f, 1f) }
         val s = 0.35f * m + 0.15f * (o ?: m) + 0.3f * (f ?: m) + 0.2f * (d ?: m)
-        return Parts(m, o, f, d, (s * 100f).roundToInt().coerceIn(0, 100))
+        return Parts(m, o, f, d, (s * 100f).roundToInt().coerceIn(0, 100), s)
     }
 
     private const val SHAPE_LOW = 0.75f     // coseno medio delle normali lente che vale zero

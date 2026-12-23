@@ -910,6 +910,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun updateSgVariants(n: Int) { sgVariants = n.coerceIn(1, 5); prefs.edit().putInt("sgVariants", sgVariants).apply(); customPreset() }
 
     /**
+     * «Forme da provare»: TripoSG parte da rumore casuale, e con la stessa foto un seme può venire molto meglio di un altro.
+     * Ogni forma si genera fino in fondo e il voto sulle foto (sagoma e normali, [Fidelity]) sceglie. Dopo i primi passi non
+     * si può ancora dire quale verrà meglio (misurato sul banco), quindi niente scorciatoie: ×3 costa tre volte tanto.
+     */
+    var sgTries by mutableStateOf(prefs.getInt("sgTries", 1))
+        private set
+    fun updateSgTries(n: Int) { sgTries = n.coerceIn(1, 4); prefs.edit().putInt("sgTries", sgTries).apply() }
+
+    /**
      * Qualità in un solo comando (come «High» di Rodin): imposta insieme gettoni, passi, guida, precisione, griglia e
      * varianti. "" = personalizzata (una delle voci cambiata a mano).
      * I valori di prima (4 bit, 1024 gettoni, 15 passi, griglia 257) erano tarati per la velocità: TripoSG è addestrato
@@ -929,7 +938,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 // «Alta» = 2048 gettoni, 30 passi, guida nel 60% dei passi. Misurato sul banco di prova (8 statue, run
                 // 48953668394): F-score 1% medio 56.2 contro 55.6 delle impostazioni ufficiali (50 passi, guida piena)
                 // e 55.9 del modello a 32 bit: stessa fedeltà a metà tempo, quindi niente 50 passi.
-                "alta" -> { updateSgTokens(2048); updateSgSteps(30); updateSgShortCfg(true); updateSgPrec("q8"); updateSgRes(385); updateSgVariants(3) }
+                // Griglia 257: con la rifinitura sul modello vero la 385 dà gli stessi numeri (misurato) e costa tre volte la memoria.
+                "alta" -> { updateSgTokens(2048); updateSgSteps(30); updateSgShortCfg(true); updateSgPrec("q8"); updateSgRes(257); updateSgVariants(3) }
                 "massima" -> { updateSgTokens(2048); updateSgSteps(50); updateSgShortCfg(false); updateSgPrec("q16"); updateSgRes(513); updateSgVariants(5) }
                 else -> return
             }
@@ -1872,7 +1882,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (j.isRunning || isComputing(j.id) || !store.file(j.id, "input_0.jpg").exists()) return false
         fun has(vararg f: String) = f.all { store.file(j.id, it).exists() }
         return when {
-            j.isSg -> sgReady && (has("sg_passi.json", "sg_passi.bin") || has("latent.json", "latent.bin"))
+            j.isSg -> sgReady && (has("sg_passi.json", "sg_passi.bin") || has("latent.json", "latent.bin") || has("tentativi.json"))
             j.isLike -> false   // un minuto da capo: niente punto di ripresa
             j.isPhone && !j.isLib && !j.isMech -> phoneReady && has("codes.json", "codes.bin")
             else -> false
@@ -1888,6 +1898,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             j.isSg && has("sg_passi.json") -> runCatching {
                 val o = JSONObject(store.file(j.id, "sg_passi.json").readText()); "passo ${o.getInt("done")} di ${o.getInt("steps")}"
             }.getOrDefault("passi della forma a metà")
+            j.isSg && has("tentativi.json") -> "una o più forme già pronte, mancano le altre"
             else -> "analisi della foto fatta"
         }
     }
@@ -2482,6 +2493,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         step(id, "Lettura dell'immagine (IA)…")
                     }
                     val cond = sg.encode(sg.pixels(prep.input, 256))
+                    // «Forme da provare»: ogni giro del ciclo è una forma intera con un seme suo; le finite stanno su disco
+                    val tries = Tries(dir, sgTries)
+                    var latMeta = JSONObject()
+                    var chosen: FloatArray? = tries.pick()
+                    while (chosen == null) {
+                    val nth = if (tries.want > 1) " ${tries.done + 1} di ${tries.want}" else ""
                     // passi già fatti prima di una chiusura dell'app: valgono solo con le stesse impostazioni
                     val ckJson = File(dir, "sg_passi.json"); val ckBin = File(dir, "sg_passi.bin")
                     val steps: Int; val prec: String; val tokens: Int; val cfg: Float; val seed: Long
@@ -2519,8 +2536,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             (if (sgFp32Crashed) " (la piena precisione aveva chiuso l'app)" else " (memoria insufficiente per la piena precisione)")
                             else if (prec == "q16" && tier != TripoSgEngine.Tier.Q16)
                             (if (!sgHasQ16) " (16 bit non scaricato)" else if (sgQ16Crashed) " (il 16 bit aveva chiuso l'app)" else " (memoria insufficiente per il 16 bit)") else ""
-                        step(id, if (startStep > 0) "Forma 3D: ripresa dal passo ${startStep + 1} di $steps · ${tier.label}$why…"
-                                 else "Forma 3D: carico il motore · ${tier.label}$why (${wMb} MB di pesi, liberi ${freeMb} MB)…")
+                        step(id, if (startStep > 0) "Forma 3D$nth: ripresa dal passo ${startStep + 1} di $steps · ${tier.label}$why…"
+                                 else "Forma 3D$nth: carico il motore · ${tier.label}$why (${wMb} MB di pesi, liberi ${freeMb} MB)…")
                     }
                     // segno di caricamento: se Android chiude l'app durante la piena precisione, al prossimo avvio si sa
                     // (vale per ogni livello: anche l'8 bit, se fa chiudere l'app, va segnato per scendere al 4)
@@ -2529,7 +2546,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     // «Varianti ×N»: più semi fanno i primi passi, vince la sagoma più fedele alla foto, solo lei prosegue
                     var useSeed = seed; var useStart = start; var useStartStep = startStep
                     // nell'originale un seme solo, come TripoSG: le varianti costavano 5×15 passi (≈3 ore su CPU) per scegliere a occhio
-                    if (ck == null && sgVariants > 1 && steps >= 4 && !pureTripoSG) {
+                    if (ck == null && sgVariants > 1 && steps >= 4 && !pureTripoSG && tries.want <= 1) {
                         val nv = sgVariants
                         val stopAt = SeedScreen.screenSteps(steps)
                         val tScr = System.currentTimeMillis()
@@ -2566,7 +2583,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         TripoEngine.saveFloats(ckBin, useStart!!)
                         val t = File(dir, "sg_passi.json.tmp"); t.writeText(JSONObject(meta.toString()).put("done", useStartStep).toString()); t.renameTo(ckJson)
                     }
-                    lat = try { sg.sample(cond, tokens, steps, useSeed, tier, cfg, useStartStep, useStart,
+                    val one = try { sg.sample(cond, tokens, steps, useSeed, tier, cfg, useStartStep, useStart,
                         checkpoint = { done, x ->
                             // dopo ogni passo il latente va su disco (mezzo MB): se Android chiude l'app si riprende da qui
                             runCatching {
@@ -2588,22 +2605,36 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         // rallentatore: memoria agli sgoccioli o telefono troppo caldo → pausa fra un passo e l'altro
                         val p0 = System.currentTimeMillis()
                         pauseWhileLowMemory { msg ->
-                            viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = "Forma 3D: passo $i di $tot · $msg"), false) } }
+                            viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = "Forma 3D$nth: passo $i di $tot · $msg"), false) } }
                         }
                         paused += System.currentTimeMillis() - p0
                         val doneHere = (i - useStartStep).coerceAtLeast(1)
                         val per = (System.currentTimeMillis() - tPass - paused) / 1000 / doneHere
                         viewModelScope.launch(Dispatchers.Main) {
-                            jobs[id]?.let { update(it.copy(step = "Forma 3D: passo $i di $tot · mancano ~${fmtTime(((tot - i) * per).toInt())}"), true) }
+                            jobs[id]?.let { update(it.copy(step = "Forma 3D$nth: passo $i di $tot · mancano ~${fmtTime(((tot - i) * per).toInt())}"), true) }
                             progress[id] = i.toFloat() / tot
                         }
                     }
                     } finally { sgLoadingMark.delete() }
                     mlog.mark("forma finita")
                     withContext(Dispatchers.Main) { previewPoints.remove(id) }
+                    latMeta = JSONObject(meta.toString())
+                    if (tries.want <= 1) chosen = one
+                    else {
+                        withContext(Dispatchers.Main) { step(id, "Voto$nth: confronto la forma con la foto…") }
+                        val vote = sgVote(id, dir, one)
+                        tries.add(one, useSeed, vote)
+                        mlog.mark("forma$nth: voto ${vote?.let { "%.3f".format(it) } ?: "non riuscito"}")
+                        chosen = tries.pick()
+                    }
+                    if (chosen == null) { ckBin.delete(); ckJson.delete() }
+                    }
+                    lat = chosen
+                    if (tries.want > 1) latMeta.put("seed", tries.bestSeed)
                     TripoEngine.saveFloats(File(dir, "latent.bin"), lat)
-                    File(dir, "latent.json").writeText(JSONObject(meta.toString()).toString())
-                    ckBin.delete(); ckJson.delete()
+                    File(dir, "latent.json").writeText(latMeta.toString())
+                    File(dir, "sg_passi.bin").delete(); File(dir, "sg_passi.json").delete()
+                    tries.clean()
                 }
                 val n = sgRes
                 // foto di gruppo: ogni persona piccola si genera da sola dal suo ritaglio (se non riesce, si va avanti)
@@ -2818,6 +2849,77 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val k = a.size / (1 + HeadGraft.Placement.SIZE)
         if (k == 0) null else "Foto di gruppo: ${if (k == 1) "1 testa generata" else "$k teste generate"} a parte dal ritaglio a piena risoluzione " +
             "e rimess${if (k == 1) "a" else "e"} nella forma (viso più fedele; si spegne in Opzioni → «Teste a parte»)."
+    }.getOrNull()
+
+    /**
+     * Le forme finite di «Forme da provare»: latenti e voti nella cartella del lavoro (tentativi.json + tentativo_N.bin), così se
+     * Android chiude l'app si riparte dalla prima che manca. [asked] = quante ne vuole adesso l'utente; un lavoro già cominciato
+     * tiene il numero con cui è partito.
+     */
+    private class Tries(private val dir: File, asked: Int) {
+        private val f = File(dir, "tentativi.json")
+        private val js = runCatching { JSONObject(f.readText()) }.getOrNull()?.takeIf { o ->
+            val l = o.optJSONArray("fatti") ?: return@takeIf false
+            (0 until l.length()).all { File(dir, "tentativo_${it + 1}.bin").exists() }
+        } ?: JSONObject().put("voluti", asked.coerceIn(1, 4)).put("fatti", JSONArray())
+        private val list = js.getJSONArray("fatti")
+        val want = js.optInt("voluti", 1)
+        val done get() = list.length()
+        /** La migliore finora: senza voto conta meno di qualsiasi voto, a parità vince la prima. */
+        private val best get() = (0 until done).maxByOrNull { list.getJSONObject(it).optDouble("voto", -1.0) } ?: 0
+        val bestSeed: Long get() = if (done == 0) 0L else list.getJSONObject(best).getLong("seme")
+
+        fun add(lat: FloatArray, seed: Long, vote: Float?) {
+            TripoEngine.saveFloats(File(dir, "tentativo_${done + 1}.bin"), lat)
+            list.put(JSONObject().put("seme", seed).put("voto", vote?.toDouble() ?: -1.0))
+            js.put("scelta", best + 1)
+            val t = File(dir, "tentativi.json.tmp"); t.writeText(js.toString()); t.renameTo(f)
+        }
+
+        /** La forma scelta, se ci sono tutte; null = ne mancano ancora. */
+        fun pick(): FloatArray? = if (want <= 1 || done < want) null else TripoEngine.loadFloats(File(dir, "tentativo_${best + 1}.bin"))
+
+        /** Finito: restano solo i voti, per la nota e il rapporto. */
+        fun clean() { for (k in 1..4) File(dir, "tentativo_$k.bin").delete() }
+    }
+
+    /**
+     * Voto di una forma appena generata (0..1): si estrae una mesh alla buona (161³), si allinea alla foto come farà il modello
+     * finito e si misurano sagoma, forma e dettaglio. null = non riuscito (foto non allineata, memoria): la forma resta in gara
+     * ma vince solo se nessuna ha un voto.
+     */
+    private fun sgVote(id: String, dir: File, lat: FloatArray): Float? = try {
+        val n = 161; val r = sg.bounds
+        val show: (String, Float) -> Unit = { _, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { progress[id] = f.coerceIn(0f, 1f) } }
+        val res = sg.Query(sg.memory(lat)).use { q ->
+            val g = sg.grid(q, n) { s, f -> show(s, f) }
+            var solid: ((FloatArray) -> BooleanArray)? = null; var add: ((FloatArray) -> FloatArray)? = null
+            if (solidShells) runCatching {
+                val rep = Shells.repair(g, n, 0f, r, Up.PZ) { q.values(it) }
+                solid = rep.solid?.let { Shells.inSolid(it, n, r) }; add = rep.added(n, r)
+            }
+            Printable.build(g, n, 0f, r, PrintParams(null, "max", false, 0f, Up.PZ), colorFn = null, progress = { s, f -> show(s, f) },
+                densityFn = { p -> val v = q.values(p); add?.invoke(p)?.let { a -> for (i in v.indices) v[i] += a[i] }; v }, solidFn = solid)
+        }
+        val pc = photoColorizer(dir, n, true)
+        if (pc == null) null else {
+            pc.prime(res.world, FloatArray(res.world.size) { 0.5f })
+            val nm = runCatching { photoNormals(dir, pc, JSONObject(), ArrayList()) { } }.getOrNull()
+            if (nm != null) pc.refineMain(res.world, it.nik.foto3d.mesh.Sculpt.vertexNormals(Mesh(res.world, res.mesh.idx)), nm)
+            val seen = pc.measure(res.world, res.mesh.idx, nm)
+            seen.firstOrNull()?.let { m -> Fidelity.of(m.iou, seen.drop(1).map { it.iou }, m.shape, m.detail).value }
+        }
+    } catch (e: Throwable) {
+        if (e is kotlinx.coroutines.CancellationException || e is Stop.Stopped) throw e
+        null
+    }
+
+    /** Nota del modello sulle forme provate per intero (da tentativi.json). */
+    private fun triesNote(dir: File): String? = runCatching {
+        val js = JSONObject(File(dir, "tentativi.json").readText()); val l = js.getJSONArray("fatti")
+        if (l.length() < 2) null else "Forme provate: ${l.length()}. Quanto somigliano alla foto: " +
+            (0 until l.length()).joinToString(" · ") { k -> val v = l.getJSONObject(k).optDouble("voto", -1.0); "${k + 1}: " + if (v < 0) "?" else "${(v * 100).roundToInt()}" } +
+            " → tenuta la ${js.optInt("scelta", 1)}."
     }.getOrNull()
 
     /** Nota del modello sulle varianti provate (da varianti.json, scritto durante la forma). */
@@ -3120,6 +3222,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }.onFailure { if (it is kotlinx.coroutines.CancellationException) throw it; report.put("errore_gusci", it.message ?: "") }
         wideAngleNote(store.dir(id))?.let { notesExtra.add(it) }
         variantNote(store.dir(id))?.let { notesExtra.add(it) }
+        triesNote(store.dir(id))?.let { notesExtra.add(it) }
         if (sgMode) headsNote(store.dir(id))?.let { notesExtra.add(0, it) }
         if (pc != null) runCatching {
             // allineamento sull'oggetto intero, poi (se scelto) il volume si rifila sulla sagoma delle foto
@@ -3173,6 +3276,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // guida della forma: davanti dalla profondità della foto (viso e mani più fini), retro dalla libreria o
         // dalle altre foto, mani ricostruite dai punti. Tutto finisce anche nel rapporto di prova.
         report.put("foto", (pc?.allFits()?.size ?: 0))
+        if (sgMode) runCatching { report.put("tentativi", JSONObject(File(store.dir(id), "tentativi.json").readText())) }
         if (sgMode) runCatching { report.put("varianti", JSONObject(File(store.dir(id), "varianti.json").readText())) }
         val tGuide = System.currentTimeMillis()
         if (pure) notesExtra.add(0, "TripoSG originale: forma del motore lasciata com'è (niente guida, testa, scalpello, rifilo). " +
