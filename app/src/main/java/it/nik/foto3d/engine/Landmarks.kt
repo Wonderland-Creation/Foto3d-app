@@ -20,12 +20,14 @@ class Landmarks(private val ctx: Context, private val face: File, private val ha
 
     private fun buffer(f: File) = RandomAccessFile(f, "r").use { it.channel.map(FileChannel.MapMode.READ_ONLY, 0, f.length()) }
 
-    fun faces(bmp: Bitmap, max: Int = 2): List<FloatArray> {
+    /** [conf] = quanto dev'essere sicuro di aver visto un viso (0,5 = come di serie). */
+    fun faces(bmp: Bitmap, max: Int = 2, conf: Float = 0.5f): List<FloatArray> {
         if (!face.exists()) return emptyList()
         val img = BitmapImageBuilder(argb(bmp)).build()
         val opts = FaceLandmarker.FaceLandmarkerOptions.builder()
             .setBaseOptions(BaseOptions.builder().setModelAssetBuffer(buffer(face)).build())
-            .setRunningMode(RunningMode.IMAGE).setNumFaces(max).build()
+            .setRunningMode(RunningMode.IMAGE).setNumFaces(max)
+            .setMinFaceDetectionConfidence(conf).setMinFacePresenceConfidence(conf).build()
         return FaceLandmarker.createFromOptions(ctx, opts).use { fl ->
             fl.detect(img).faceLandmarks().map { pts -> flat(pts.map { Triple(it.x(), it.y(), it.z()) }, bmp.width, bmp.height) }
         }

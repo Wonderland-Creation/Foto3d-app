@@ -376,6 +376,15 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
   (F-score 1% da 58 a 78 sull'armadillo). L'app le genera intere, le vota con la foto e tiene la migliore. Sul banco (10
   soggetti, 4 semi) il voto sceglie la migliore 6 volte su 10 e mai la peggiore: in media +2,6 con 3 forme, +4,1 con 4. Il
   tempo si moltiplica. Scegliere dopo i primi passi non funziona: la stima a 4-9 passi non dice ancora chi vincerà.
+- **Viso sulla nuca** (`engine/Nape.kt`, Opzioni → TripoSG «Togli il viso sulla nuca», acceso): nei ritratti TripoSG a volte rifà occhi e
+  occhiali anche dietro la testa. La foto non lo vede, e nemmeno il voto. L'app rende la testa in creta da dietro, MediaPipe (soglia bassa,
+  `Nape.CONFIDENCE`) ci cerca un viso e, se le orbite sono davvero incavate (`Nape.SOCKET`), la zona torna sulla curva della nuca; con «Forme da
+  provare» quella forma perde `Nape.PENALTY`. Sul banco (`tools/bench/bench_nuca.py`): 16 forme di 4 teste note, nessuna nuca vera toccata; con un
+  viso stampato dietro apposta, a tre forze su due teste, lo toglie 5 volte su 6 (il più debole gli sfugge) e la superficie passa da 6–22° a
+  5–16° di scarto dalla nuca vera. Limite: con gli occhiali molto sporgenti o i capelli folti MediaPipe può non vederlo.
+- **Lineamenti dei ritratti TripoSG: provati e scartati.** La correzione delle teste a parte (punti del viso ritrovati sulla creta) portata sui visi
+  grandi: su 11 forme corrette i lineamenti si allontanano dal vero (1,36% → 1,52% del viso, peggio 9 volte su 11), la bocca resta uguale. TripoSG li mette già
+  dove MediaPipe riesce a misurare; l'espressione è una questione di forma, non di posizione. Codice e banco sul ramo `ritratti`.
 - **Fedeltà**: si misura sul pezzo FINITO, dopo tutti i ritocchi: sagoma 35%, altre foto 15%, forma (normali lente) 30%,
   dettaglio (normali veloci) 20%. I voti vecchi non sono confrontabili e spariscono finché non si preme «Rielabora».
 - **Foto allineate al modello** (`engine/PhotoAlign.kt`): colori, rilievo e voto dipendono da dove la foto cade sul modello, e

@@ -126,6 +126,8 @@ object Printable {
         normalMaxMm: Float = 1.2f,
         /** Chiamata una volta con la superficie rifinita (punti nel modello, normali), prima di rilievo e colori. */
         surfaceFn: ((FloatArray, FloatArray) -> Unit)? = null,
+        /** Dopo [surfaceFn] e prima del rilievo: i vertici (punti nel modello) spostati, stessi triangoli, o null. */
+        moveFn: ((FloatArray, IntArray) -> FloatArray?)? = null,
         /** Parte riempita da [Shells]: il motore lì direbbe «vuoto», la rifinitura deve sapere che è pieno. */
         solidFn: ((FloatArray) -> BooleanArray)? = null,
     ): PrintResult {
@@ -200,6 +202,11 @@ object Printable {
             progress("Allineo la foto alla superficie…", 0.72f)
             surfaceFn(FloatArray(mesh.pos.size) { toW(mesh.pos[it]) }, Sculpt.vertexNormals(mesh))
         }.onFailure { warnings.add("Allineamento fine della foto saltato: ${it.message}") }
+        if (moveFn != null) runCatching {
+            moveFn(FloatArray(mesh.pos.size) { toW(mesh.pos[it]) }, mesh.idx)?.let { w ->
+                for (v in 0 until mesh.vCount) if (!fixed[v]) for (a in 0..2) mesh.pos[v * 3 + a] = (w[v * 3 + a] + radius) * (n - 1) / (2f * radius)
+            }
+        }.onFailure { if (it is kotlin.coroutines.cancellation.CancellationException) throw it; warnings.add("Controllo della nuca saltato: ${it.message}") }
         if (normalFn != null) runCatching {
             progress("Rilievo dalle normali della foto…", 0.73f)
             val adj = Sculpt.adjacency(mesh)

@@ -366,6 +366,10 @@ class PhotoColor(
         }
     }
 
+    /** La fotocamera della foto principale, in pixel della foto a piena risoluzione (gli stessi di [mainImage]). */
+    fun mainCam(): Nape.Cam? = fits.entries.firstOrNull { it.key.isMain }?.let { (ph, f) ->
+        Nape.Cam(f.view, ph.prep.toPhotoX(0f) * ph.scale, ph.prep.toPhotoY(0f) * ph.scale, ph.prep.side.toFloat() / ph.prep.size * ph.scale) }
+
     /** Dall'immagine preparata (u, v) ai pixel della foto a piena risoluzione. */
     private fun photoMap(ph: Photo): (Float, Float, FloatArray) -> Unit = { u, v, o ->
         o[0] = ph.prep.toPhotoX(u) * ph.scale; o[1] = ph.prep.toPhotoY(v) * ph.scale

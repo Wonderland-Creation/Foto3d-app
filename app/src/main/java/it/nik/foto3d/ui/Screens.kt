@@ -1248,6 +1248,13 @@ private fun SettingsScreen(vm: AppViewModel) {
                 "Così le pareti perse si ritrovano, l'interno diventa pieno e le lamiere aperte (carrozzerie, vestiti) prendono uno spessore stampabile. Tazze, vasi e finestre restano aperti; campane e paralumi " +
                 "(aperti solo sotto) no: per quelli spegnilo. Vale anche con «Rielabora» sui modelli già fatti.")
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.cleanNape, { vm.updateCleanNape(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Togli il viso sulla nuca (consigliato)")
+            }
+            Hint("Nei ritratti TripoSG a volte rifà occhi e occhiali anche dietro la testa, dove la foto non vede. L'app guarda la nuca e, se ci trova un viso, " +
+                "la riporta liscia; con «Forme da provare» quella forma perde punti. Vale anche con «Rielabora» sui modelli già fatti.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.sideDepth, { vm.updateSideDepth(it) })
                 Spacer(Modifier.width(10.dp))
                 Text("Profondità dalle foto di lato (in prova)")

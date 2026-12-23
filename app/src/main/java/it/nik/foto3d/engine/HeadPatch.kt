@@ -220,6 +220,15 @@ object HeadPatch {
     private const val MAX_MOVE = 0.2f    // spostamento medio oltre il quale i punti non sono credibili
     private const val MAX_STEEP = 0.6f
 
+    /** Larghezza del viso in pixel, di traverso all'asse mento-fronte (null = punti mancanti). */
+    fun width(pts: FloatArray): Float? {
+        if (pts.size < 468 * 3) return null
+        val ux = pts[30] - pts[456]; val uy = pts[31] - pts[457]; val l = hypot(ux, uy); if (l < 4f) return null
+        var a = Float.MAX_VALUE; var b = -a
+        for (q in OVAL) { val s = (pts[q * 3 + 1] * ux - pts[q * 3] * uy) / l; a = min(a, s); b = max(b, s) }
+        return b - a
+    }
+
     /** Riquadro della foto (angolo e lato, pixel) da rendere con [clay]: il viso e un po' attorno. */
     fun window(pts: FloatArray): FloatArray {
         var x0 = Float.MAX_VALUE; var x1 = -x0; var y0 = x0; var y1 = -x0

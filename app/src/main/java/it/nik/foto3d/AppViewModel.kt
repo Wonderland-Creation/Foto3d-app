@@ -35,6 +35,7 @@ import it.nik.foto3d.engine.SeedScreen
 import it.nik.foto3d.engine.HairSegmenter
 import it.nik.foto3d.engine.HairSplit
 import it.nik.foto3d.engine.PhotoAlign
+import it.nik.foto3d.engine.Nape
 import it.nik.foto3d.engine.PhotoColor
 import it.nik.foto3d.engine.NormalEngine
 import it.nik.foto3d.engine.NormalMap
@@ -2915,7 +2916,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val nm = runCatching { photoNormals(dir, pc, JSONObject(), ArrayList()) { } }.getOrNull()
             if (nm != null) pc.refineMain(res.world, it.nik.foto3d.mesh.Sculpt.vertexNormals(Mesh(res.world, res.mesh.idx)), nm)
             val seen = pc.measure(res.world, res.mesh.idx, nm)
-            seen.firstOrNull()?.let { m -> Fidelity.of(m.iou, seen.drop(1).map { it.iou }, m.shape, m.detail).value }
+            // la foto non vede dietro: una forma con un secondo viso sulla nuca perde punti
+            val nape = if (cleanNape && napeOf(pc, res.world, res.mesh.idx)?.pos != null) Nape.PENALTY else 0f
+            seen.firstOrNull()?.let { m -> Fidelity.of(m.iou, seen.drop(1).map { it.iou }, m.shape, m.detail).value - nape }
         }
     } catch (e: Throwable) {
         if (e is kotlinx.coroutines.CancellationException || e is Stop.Stopped) throw e
@@ -3077,6 +3080,26 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var pureTripoSG by mutableStateOf(prefs.getBoolean("pureSG", true))
         private set
     fun updatePureTripoSG(on: Boolean) { pureTripoSG = on; prefs.edit().putBoolean("pureSG", on).apply() }
+
+    /** Ritratti: se TripoSG ha rifatto un viso anche sulla nuca, si toglie (vedi [Nape]). Vale anche con «TripoSG originale». */
+    var cleanNape by mutableStateOf(prefs.getBoolean("cleanNape", true))
+        private set
+    fun updateCleanNape(on: Boolean) { cleanNape = on; prefs.edit().putBoolean("cleanNape", on).apply() }
+
+    /** Controllo della nuca, solo per i ritratti: un viso solo, grande nella foto. null = non è un ritratto, o dietro non c'è nessun viso. */
+    private fun napeOf(pc: PhotoColor, w: FloatArray, idx: IntArray): Nape.Result? {
+        if (!depthEng.hasLandmarks || (pc.mainFit()?.bestIou ?: 0f) < 0.7f) return null
+        val mi = pc.mainImage() ?: return null; val cam = pc.mainCam() ?: return null
+        val lm = Landmarks(ctx, depthEng.faceTask, depthEng.handTask); val k = min(1f, 1024f / max(mi.w, mi.h))
+        val full = Bitmap.createBitmap(mi.px, mi.w, mi.h, Bitmap.Config.ARGB_8888)
+        val small = Bitmap.createScaledBitmap(full, (mi.w * k).roundToInt(), (mi.h * k).roundToInt(), true); if (small !== full) full.recycle()
+        val side = max(mi.box[2] - mi.box[0], mi.box[3] - mi.box[1]) * k
+        val face = lm.faces(small, 3).filter { p -> val b = Landmarks.box(p, 1f); max(b[2] - b[0], b[3] - b[1]) >= HeadGraft.MAX_FACE * side }.singleOrNull()
+        small.recycle(); if (face == null) return null
+        val m = Mesh(w, idx); val adj = it.nik.foto3d.mesh.Sculpt.adjacency(m)
+        return Nape.clean(cam, w, idx, it.nik.foto3d.mesh.Sculpt.vertexNormals(m), adj.vStart, adj.vNb, FloatArray(face.size) { face[it] / k }) { px, s ->
+            Stop.check(); lm.faces(Bitmap.createBitmap(px, s, s, Bitmap.Config.ARGB_8888), 1, Nape.CONFIDENCE).firstOrNull() }
+    }
 
     /**
      * Gusci vuoti (vedi Shells): TripoSG spesso dà una buccia sottile invece di un pieno. Le pareti perse dalla griglia si
@@ -3644,6 +3667,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             // con le normali della foto si capisce anche da che altezza e distanza è stata scattata: colori e rilievo cadono al posto giusto
             surfaceFn = if (pc != null && photoN != null) { w, nor -> pc.refineMain(w, nor, photoN) } else null,
             normalFn = nFn, normalStrength = normalStrength, solidFn = solidFn,
+            moveFn = if (sgMode && cleanNape && pc != null) { w, idx ->
+                showP("Controllo la nuca…", 0.72f)
+                val r = napeOf(pc, w, idx)
+                if (r != null) report.put("nuca", JSONObject().put("orbite", r.eyes.toDouble()).put("spianata", r.pos != null).put("vertici", r.vertices).put("spostamento", r.moved.toDouble()))
+                if (r?.pos != null) notesExtra.add("Il motore aveva rifatto un viso anche sulla nuca: tolto, lì ora segue la curva della testa (si spegne in Opzioni → «Togli il viso sulla nuca»).")
+                r?.pos
+            } else null,
             progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
         )
         val dir = store.dir(id)
