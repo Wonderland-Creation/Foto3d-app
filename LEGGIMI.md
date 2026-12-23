@@ -360,10 +360,12 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
 - **Rilievo dalle normali** (`Sculpt.normalRelief`): con la foto al posto sbagliato peggiorava la forma, con quella giusta la
   migliora ovunque. In più: niente cicatrici (lo spostamento si spegne da solo oltre la zona vista), poco peso accanto ai
   salti di profondità e dove la normale della foto è lontanissima da quella del pezzo. Nelle parti sottili le due facce si muovono insieme, e sulle
-  carrozzerie (tutta lamiera) il rilievo non si fa. Due giri: 120 archi, poi 60. Media su
-  cinque teste e statue, sul davanti: F-score 1% +4, normali +0,011 (Lee Perry-Smith F-score da 68 a 80).
-- **Rete delle normali per gli oggetti**: MoGe-2 non era mai arrivata nella release degli aiuti, e gli oggetti finivano alla
-  rete addestrata sulle persone. Ora si converte dai pesi originali (`tools/normali.py`); se manca, niente rilievo.
+  carrozzerie (tutta lamiera) il rilievo non si fa. Due giri: 60 archi, poi 30. Media su
+  otto teste e statue, sul davanti: normali +0,010, F-score 1% +1,3. Se la sagoma combacia poco con la foto il peso cala
+  (`Thresholds.reliefTrust`).
+- **Rete delle normali**: MoGe-2 (MIT) per tutto. Per gli oggetti mancava proprio nella release degli aiuti, e finivano alla
+  rete addestrata sulle persone; ora si converte dai pesi originali (`tools/normali.py`). Anche sulle teste il rilievo con
+  MoGe-2 viene meglio che con Sapiens (non commerciale), che resta solo di riserva e non si scarica più.
 - **Banco**: «Banco del rilievo» (`tools/bench/bench_rilievo.py`) usa il codice vero dell'app, non una copia
   (`tools/bench/cli/Banco.kt`), e fra i soggetti ci sono pezzi senza viso.
 

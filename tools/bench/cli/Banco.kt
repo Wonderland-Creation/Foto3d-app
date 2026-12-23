@@ -111,6 +111,7 @@ private fun forma(d: File) {
             val nor = Sculpt.vertexNormals(m)
             val sm = NormalAlign.targets(FloatArray(m.pos.size) { m.pos[it] * cell - r }, nor, fit.view, ph.mask, 2.5f * cell, ph.toPhoto, normalMap(f), t[5].toFloat())
             if (sm.agreement < 0.5f) { println("${t[0]}: saltato, accordo ${sm.agreement}"); break }
+            Thresholds.reliefTrust(fit.iou).let { q -> if (q < 1f && t[6].toInt() == 99) for (v in sm.vis.indices) sm.vis[v] *= q }
 val mx = (t[3].toFloat() / mmPerCell).coerceIn(1.5f, 8f)
             val rep = if (t[6].toInt() == 99) Sculpt.normalRelief(m, nor, adj, BooleanArray(m.vCount), sm, t[2].toFloat(), mx, onda)
                 else Sculpt.normalDetail(m, nor, adj, BooleanArray(m.vCount), sm, t[2].toFloat(), mx, onda, t[6].toInt())

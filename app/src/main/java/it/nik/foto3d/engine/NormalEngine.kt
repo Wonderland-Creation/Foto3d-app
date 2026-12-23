@@ -14,7 +14,7 @@ import kotlin.math.sqrt
 /**
  * Normali della superficie stimate da una foto con una rete neurale (aiuti, release «aiuti-v1», sezione «normals»
  * di meta.json, scritta e collaudata da GitHub Actions):
- *   sapiens_normal_0.3b.onnx   Meta Sapiens 0.3B (persone: viso, pelle, pieghe dei vestiti), CC-BY-NC 4.0
+ *   sapiens_normal_0.3b.onnx   Meta Sapiens 0.3B (solo persone), CC-BY-NC 4.0: di riserva, se MoGe-2 non c'è
  *   moge2_vit*_normal.onnx     Microsoft MoGe-2 (oggetti, scene e persone), MIT
  *
  * È il «ponte delle normali» dei generatori migliori (Unique3D, Hi3DGen, PSHuman): le normali dicono la forma fine
@@ -147,7 +147,9 @@ class NormalEngine(private val dir: File) {
 
     companion object {
         /** Ordine di preferenza (chiavi di meta.json → normals). */
-        val PEOPLE = listOf("sapiens", "moge_l", "moge_b", "moge")
+        // anche per le persone prima MoGe-2: al banco, sulla testa scansionata con la sua pelle vera, il viso le viene uguale a Sapiens
+        // (errore 12,3° contro 11,4°, dettaglio 0,57 tutti e due), il resto del corpo meglio, e la licenza è libera
+        val PEOPLE = listOf("moge_l", "moge_b", "sapiens", "moge")
         val OBJECTS = listOf("moge_l", "moge_b", "moge")
         fun label(key: String) = when (key) { "sapiens" -> "Sapiens (persone)"; "moge_l" -> "MoGe-2 grande"; "moge_b" -> "MoGe-2 media"; else -> "MoGe-2" }
     }

@@ -322,13 +322,16 @@ class PhotoColor(
      * dalla foto principale la normale stimata, portata negli assi del modello. Assi e versi della rete non sono
      * noti a priori: fra le 48 combinazioni (permutazioni con segno) si tiene quella che va più d'accordo con le
      * normali attuali della mesh [meshNor]; se nessuna va d'accordo (accordo medio sotto 0,5) le normali non si usano.
-     * Torna null se la foto non è allineata.
+     * Se la sagoma combacia poco il peso cala ([Thresholds.reliefTrust]); null = foto non allineata, o troppo poco per fidarsi.
      */
     fun normalTargets(world: FloatArray, meshNor: FloatArray, nm: NormalMap): it.nik.foto3d.mesh.NormalSample? {
         val ph = views.firstOrNull { it.isMain } ?: return null
         val f = fits[ph] ?: return null
-        if (f.iou < 0.7f) return null
-        return NormalAlign.targets(world, meshNor, f.view, ph.prep.mask, tolerance, photoMap(ph), nm, grazing = 0.25f)
+        val trust = Thresholds.reliefTrust(f.iou)
+        if (trust <= 0.05f) return null
+        val t = NormalAlign.targets(world, meshNor, f.view, ph.prep.mask, tolerance, photoMap(ph), nm, grazing = 0.25f)
+        if (trust < 1f) for (v in t.vis.indices) t.vis[v] *= trust
+        return t
     }
 
     /**

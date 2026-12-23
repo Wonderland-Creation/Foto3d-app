@@ -1258,7 +1258,7 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Spacer(Modifier.width(10.dp))
                 Text("Rilievo dalle normali (IA)")
             }
-            Hint("Una rete stima dalla foto le normali della superficie (Sapiens per le persone, MoGe-2 per gli oggetti), " +
+            Hint("Una rete (MoGe-2) stima dalla foto le normali della superficie, " +
                 "ogni viso anche da solo ad alta risoluzione; la mesh si scolpisce finché coincidono: occhi, labbra, " +
                 "pieghe e capelli veri, dove la foto li vede. Le stesse normali dicono da che altezza e distanza è stata scattata la " +
                 "foto, così anche i colori cadono al posto giusto. Serve scaricare gli aiuti.")

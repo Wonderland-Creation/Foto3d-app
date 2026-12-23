@@ -1167,8 +1167,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 c.download("/meta.json", mf)
                 val meta = JSONObject(mf.readText())
                 val sizes = meta.optJSONObject("files") ?: JSONObject()
-                // reti delle normali (meta.json → normals): Sapiens per le persone, MoGe-2 per gli oggetti
-                val normalFiles = meta.optJSONObject("normals")?.let { nn -> nn.keys().asSequence().mapNotNull { nn.optJSONObject(it)?.optString("file") }.toList() } ?: emptyList()
+                // reti delle normali (meta.json → normals): MoGe-2 per tutto; Sapiens (1,4 GB, solo persone) solo se MoGe-2 manca
+                val normalFiles = meta.optJSONObject("normals")?.let { nn -> nn.keys().asSequence().filter { it != "sapiens" || (!nn.has("moge_b") && !nn.has("moge_l")) }.mapNotNull { nn.optJSONObject(it)?.optString("file") }.toList() } ?: emptyList()
                 val list = (listOf("depth_anything_v2_small.onnx", "face_landmarker.task", "hand_landmarker.task",
                     OfflineSegmenter.FILE, HairSegmenter.FILE) + normalFiles).filter { sizes.has(it) }
                 val total = list.sumOf { sizes.optLong(it) }.coerceAtLeast(1)
@@ -2900,7 +2900,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * chiusura per la stampa. Predefinito: su foto vere le passate in più peggioravano la forma del motore.
      */
     /**
-     * Rilievo dalle normali (IA): normali della superficie stimate dalla foto da una rete (Sapiens per le persone,
+     * Rilievo dalle normali (IA): normali della superficie stimate dalla foto da una rete (MoGe-2; Sapiens di riserva,
      * MoGe-2 per gli oggetti), il viso anche da solo ad alta risoluzione; la mesh si scolpisce finché le normali
      * coincidono. Come Unique3D / Hi3DGen / PSHuman. Vale anche con «TripoSG originale»: aggiunge solo il dettaglio fine,
      * senza toccare la forma grande (al banco il rilievo pieno di prima peggiorava le normali su tutti i soggetti, fino a 5 punti).
@@ -2944,7 +2944,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }.filter { b -> (b[0] + b[2]) / 2 in mi.box[0]..mi.box[2] && (b[1] + b[3]) / 2 in mi.box[1]..mi.box[3] }
             }
         }.getOrDefault(emptyList())
-        val want = "${ne.installed.sorted().joinToString("+")}|${mi.w}x${mi.h}|${mi.box.joinToString(",") { it.roundToInt().toString() }}"
+        val want = "${ne.installed.sorted().joinToString("+")}|${mi.w}x${mi.h}|${mi.box.joinToString(",") { it.roundToInt().toString() }}|2"
         runCatching {
             val o = JSONObject(js.readText())
             if (o.optString("chiave") == want) { val m = NormalMap.unpack(TripoEngine.loadFloats(bin)); tell(o.getJSONObject("info")); return m }

@@ -416,7 +416,7 @@ object Sculpt {
     fun normalRelief(m: Mesh, nor: FloatArray, adj: Adjacency, fixed: BooleanArray, ns: NormalSample,
                      strength: Float, maxDisp: Float, lowWave: Float = 120f): ShadeReport {
         val nv = m.vCount
-        val cnt = (0 until nv).count { ns.vis[it] > 0.3f && !fixed[it] }
+        val cnt = (0 until nv).count { ns.vis[it] > 0.02f && !fixed[it] }
         if (cnt < 500) return ShadeReport(false, cnt, 0f, "poche parti visibili nella foto")
         var w = FloatArray(nv) { v ->
             val dot = ns.tn[v * 3] * nor[v * 3] + ns.tn[v * 3 + 1] * nor[v * 3 + 1] + ns.tn[v * 3 + 2] * nor[v * 3 + 2]
@@ -455,11 +455,12 @@ object Sculpt {
             val t = edge[v] / (GROW / 2f)
             val dd = maxDisp * tanh((h[v] - low[v]) / maxDisp) * t * t * (3 - 2 * t)
             for (q in 0..2) d[v * 3 + q] = dd * nor[v * 3 + q]
-            if (w[v] > 0.3f) rel += abs(dd)
+            if (w[v] > 0.02f) rel += abs(dd)
         }
         val sheet = carryBacks(m, nor, adj, w, d)
         // una carrozzeria: tutta lamiera, gli orli si accavallano e di dettaglio non ce n'è. Meglio la forma del motore
         if (sheet > MAX_SHEET) return ShadeReport(false, cnt, 0f, "pezzo di lamiera sottile (${(sheet * 100).toInt()}% della parte vista)")
+        untangle(m, adj, d)
         for (v in 0 until nv) if (!fixed[v]) for (q in 0..2) m.pos[v * 3 + q] += d[v * 3 + q]
         return ShadeReport(true, cnt, ns.agreement, if (sheet > 0.01f) "sottile ${(sheet * 100).toInt()}%" else "", (rel / cnt).toFloat())
     }
@@ -531,6 +532,32 @@ object Sculpt {
             o.copyInto(d)
         }
         return share
+    }
+
+    /** Dove lo spostamento [d] ripiegherebbe la superficie su sé stessa (triangoli che si girano) lo si ammorbidisce coi vicini. */
+    private fun untangle(m: Mesh, adj: Adjacency, d: FloatArray) {
+        val nv = m.vCount
+        fun normal(t: Int, moved: Boolean, o: FloatArray) {
+            val a = m.idx[t * 3] * 3; val b = m.idx[t * 3 + 1] * 3; val c = m.idx[t * 3 + 2] * 3; val k = if (moved) 1f else 0f
+            val ux = m.pos[b] - m.pos[a] + k * (d[b] - d[a]); val uy = m.pos[b + 1] - m.pos[a + 1] + k * (d[b + 1] - d[a + 1]); val uz = m.pos[b + 2] - m.pos[a + 2] + k * (d[b + 2] - d[a + 2])
+            val vx = m.pos[c] - m.pos[a] + k * (d[c] - d[a]); val vy = m.pos[c + 1] - m.pos[a + 1] + k * (d[c + 1] - d[a + 1]); val vz = m.pos[c + 2] - m.pos[a + 2] + k * (d[c + 2] - d[a + 2])
+            o[0] = uy * vz - uz * vy; o[1] = uz * vx - ux * vz; o[2] = ux * vy - uy * vx
+        }
+        val p = FloatArray(3); val q = FloatArray(3)
+        repeat(12) {
+            val bad = BooleanArray(nv); var cnt = 0
+            for (t in 0 until m.tCount) {
+                normal(t, false, p); normal(t, true, q)
+                val dot = p[0] * q[0] + p[1] * q[1] + p[2] * q[2]
+                val l = sqrt((p[0] * p[0] + p[1] * p[1] + p[2] * p[2]) * (q[0] * q[0] + q[1] * q[1] + q[2] * q[2]))
+                if (dot < 0.2f * l) { cnt++; for (e in 0..2) { val v = m.idx[t * 3 + e]; bad[v] = true; for (r in adj.vStart[v] until adj.vStart[v + 1]) bad[adj.vNb[r]] = true } }
+            }
+            if (cnt == 0) return
+            val o = d.copyOf()
+            for (v in 0 until nv) if (bad[v]) { val n = adj.vStart[v + 1] - adj.vStart[v]; if (n == 0) continue
+                for (e in 0..2) { var s = 0f; for (r in adj.vStart[v] until adj.vStart[v + 1]) s += d[adj.vNb[r] * 3 + e]; o[v * 3 + e] = 0.3f * d[v * 3 + e] + 0.7f * s / n } }
+            o.copyInto(d)
+        }
     }
 
     private const val MAX_SHEET = 0.4f    // quota di lamiera oltre la quale il rilievo dalle normali non si fa

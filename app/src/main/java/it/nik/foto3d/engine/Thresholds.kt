@@ -26,6 +26,13 @@ object Thresholds {
     /** Forza con cui la testa adattata riempie nuca e lati. */
     const val HEAD_STRENGTH = 0.85f
 
+    // ---- rilievo dalle normali
+    /**
+     * Quanto fidarsi delle normali della foto (0..1) da quanto la sagoma combacia ([iou], con la vista vera). Al banco: sopra il 93%
+     * il rilievo migliora sempre la superficie, attorno al 91% non cambia, all'86% (bilanciere) la peggiora.
+     */
+    fun reliefTrust(iou: Float): Float = ((iou - 0.86f) / 0.07f).coerceIn(0f, 1f)
+
     // ---- mani
     /** Quota minima della mano ricostruita che cade nella sagoma; vale anche per separare le dita dalla foto. */
     const val HAND_MIN_INSIDE = 0.85f
