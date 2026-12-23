@@ -4,6 +4,7 @@ set -uo pipefail
 O=prova-banco; mkdir -p $O
 adb install -r -g "$(ls app/build/outputs/apk/debug/*.apk | head -1)"
 adb install -r "$(ls app/build/outputs/apk/androidTest/debug/*.apk | head -1)"
+adb shell settings put global hide_error_dialogs 1  # gli avvisi del sistema (launcher lento) coprirebbero la schermata
 adb logcat -c
 adb shell am instrument -w it.nik.foto3d.test/androidx.test.runner.AndroidJUnitRunner | tee $O/prova.txt
 adb logcat -d > $O/logcat.txt
@@ -17,12 +18,15 @@ grep -q "riservato ad ALIAJ" $O/estraneo.txt || { echo "::error::Il Banco ha ris
 # «Apri nel Banco»: la schermata vera
 id=$(grep -oE "disegno=[A-Za-z0-9_-]+" $O/logcat.txt | tail -1 | cut -d= -f2)
 adb shell am start -W -a it.nik.foto3d.BANCO -n it.nik.foto3d/.MainActivity --es disegno "$id"
-sleep 25; adb exec-out screencap -p > $O/banco-3d.png
+sleep 30; adb exec-out screencap -p > $O/banco-3d.png
+pip install -q pillow websocket-client >/dev/null 2>&1
+python3 tools/prova_banco_pagina.py 2>&1 | tee $O/pagina.txt
+adb shell input swipe 500 1100 640 1160 400; sleep 6; adb exec-out screencap -p > $O/banco-3d-ruotato.png
+adb logcat -d | grep -iE "chromium|gralloc|egl|gles|SharedImage" | grep -iE "error|fail|lost|console|warn" | tail -25 | cut -c1-240 | sed 's/^/GRAFICA /'
 adb shell am start -W -n it.nik.foto3d/.banco.SvegliaActivity; sleep 2; adb exec-out screencap -p > $O/dopo-sveglia.png
 adb logcat -d -b crash > $O/crash.txt; grep -q "it.nik.foto3d" $O/crash.txt && { echo "::error::L'app si è chiusa con un errore"; head -40 $O/crash.txt; esito=1; }
 # copia ridotta delle schermate nel registro: si guardano anche senza scaricare gli artefatti
-pip install -q pillow >/dev/null 2>&1
-python3 - $O/banco-3d.png $O/dopo-sveglia.png <<'PY' || true
+python3 - $O/banco-3d.png $O/banco-3d-ruotato.png $O/dopo-sveglia.png <<'PY' || true
 import base64, io, os, sys
 from PIL import Image
 for p in sys.argv[1:]:
