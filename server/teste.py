@@ -31,6 +31,7 @@ MIN_VISO, MAX_VISO = 0.04, 0.33   # viso / lato lungo del modello: più grande i
 MAX_TESTE = 4
 MIN_SAGOMA = 0.72                 # sotto, la sagoma della foto e quella del modello non sono la stessa cosa
 MAX_ERRORE = 0.09                 # oltre, quello generato non è il viso della foto
+PIENA = 0.72                      # volume della testa / involucro convesso: sotto è una maschera vuota e si riempie
 MIGLIORA = 0.92                   # il viso nuovo si tiene se il suo errore è sotto questa parte di quello vecchio
 OVALE = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150,
          136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
@@ -481,6 +482,35 @@ def solido(v, f):
     return s if s.status() == M.Error.NoError and not s.is_empty() else None
 
 
+def dietro(testa, a, mento, w):
+    """Alcuni motori fanno la testa come una maschera, vuota dietro. Se manca molto rispetto all'involucro convesso si riempie: un
+    guscio appena più piccolo dell'involucro, arretrato perché non copra il viso e bombato sulla nuca. Torna (testa, quanto era piena)."""
+    import manifold3d as M
+    g = float(np.degrees(np.arctan2(a[1], a[0]))) - 90
+    m = testa.to_mesh()
+    V = np.asarray(m.vert_properties, np.float64)[:, :3]
+    q = 6 * float(np.abs(V).max() + w)
+    o = a * (mento + .1 * w)
+    capo = testa ^ M.CrossSection([[(-q, 0.), (q, 0.), (q, q), (-q, q)]]).rotate(g).translate((float(o[0]), float(o[1]))).extrude(2 * q).translate((0., 0., -q))
+    if capo.is_empty():
+        return testa, 1.
+    guscio = capo.hull()
+    pieno = float(capo.volume() / max(guscio.volume(), 1e-12))
+    if pieno > PIENA:
+        return testa, pieno
+    x0, y0, z0, x1, y1, z1 = guscio.bounding_box()
+    c = np.array([(x0 + x1) / 2, (y0 + y1) / 2])
+    # la nuca: la testa è profonda circa quanto è alta
+    fondo = min(z0, z1 - .95 * (y1 - y0))
+    nuca = M.Manifold.sphere(1., 64).scale((.42 * (x1 - x0), .42 * (y1 - y0), .5 * (z1 - fondo))).translate((float(c[0]), float(c[1]), float((z1 + fondo) / 2 - .06 * w)))
+    tappo = (guscio + nuca).hull()
+    b = tappo.bounding_box()
+    cz = (b[2] + b[5]) / 2
+    k = .93
+    tappo = tappo.translate((-float(c[0]), -float(c[1]), -float(cz))).scale((k, k, k)).translate((float(c[0]), float(c[1]), float(cz - .1 * w)))
+    return testa + tappo, pieno
+
+
 def raccorda(v, f, tv, tf, a, mento, taglio, w, u0):
     """Il collo della testa nuova si sposta e si allarga, scendendo dal mento al taglio, fino alla sezione del collo che c'è sul corpo:
     altrimenti fra i due resta uno scalino. Torna anche dove finisce davanti il collo del corpo."""
@@ -540,6 +570,10 @@ def innesta(v, f, tv, tf, p3, w, zona=None):
     corpo, testa = solido(v, f), solido(tv, tf)
     if corpo is None or testa is None:
         return None
+    testa, pieno = dietro(testa, a, mento, w)
+    if pieno <= PIENA:
+        me = testa.to_mesh()
+        tv, tf = np.asarray(me.vert_properties, np.float64)[:, :3], np.asarray(me.tri_verts, np.int64)
     lo, hi = tv.min(0), tv.max(0)
     vl, vh = v.min(0), v.max(0)
     S, lato = 900, float((hi - lo)[:2].max()) + 2.4 * w
