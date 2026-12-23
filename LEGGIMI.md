@@ -342,6 +342,7 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
   sotto con la parete sottile (il taglio di un busto). Tazze, vasi, finestre e basi cave a parete spessa restano com'erano.
   Max Planck: distanza media dalla mesh vera da 5,6% a 1,3%, F-score 1% da 35 a 61. Costa due o tre secondi. Vale anche con
   «Rielabora» sui modelli già fatti; si spegne in Opzioni.
+  Il pieno scende anche dentro l'orlo strappato di un busto, finché almeno metà del bordo è ancora parete.
   Dove la parete si attacca a una parte già piena non restano più crepe, la superficie segue la cresta della parete anche se
   il campo lì non arriva alla soglia, e i punti di cui il motore non è sicuro seguono i vicini invece di fare grumi (normali
   di Max Planck 0,881 → 0,906, Igea 0,823 → 0,843).

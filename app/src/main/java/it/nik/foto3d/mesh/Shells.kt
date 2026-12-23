@@ -308,6 +308,35 @@ object Shells {
         }
         if (!any) return 0 to null
 
+        // sotto l'ultimo strato chiuso la parete spesso continua ancora, ma con un'apertura da un lato (l'orlo strappato di un
+        // busto): restava vuota e sottile, con un gradino tutto attorno. Il pieno scende con lo stesso contorno, strato per
+        // strato, finché almeno metà del bordo è ancora parete
+        val down = -upSign * ua
+        val comp = IntList(1 shl 12)
+        for (h in n - 2 downTo 1) {
+            val l = if (upSign > 0) h else n - 1 - h
+            val o = l * ua
+            for (a in 1 until n - 1) for (b in 1 until n - 1) {
+                val s = o + a * s1 + b * s2
+                if (has(s, W) || has(s, IN) || !has(s - down, IN)) continue
+                comp.clear(); stack.clear(); stack.add(s); set(s, IN); var wallCnt = 0; var airCnt = 0
+                while (stack.size > 0) {
+                    val p = stack.pop(); comp.add(p)
+                    for (d in intArrayOf(s1, -s1, s2, -s2)) { val q = p + d
+                        if (has(q, W)) { wallCnt++; continue }
+                        if (has(q, IN)) continue
+                        val c1 = (q / s1) % n; val c2 = (q / s2) % n
+                        if (c1 in 1 until n - 1 && c2 in 1 until n - 1 && has(q - down, IN)) { set(q, IN); stack.add(q); continue }
+                        // striscia fra il contorno e una parete che si allarga: si riempie anche quella
+                        var k = 1; while (k <= 4 && (q + k * d) in 0 until N && !has(q + (k - 1) * d, W)) k++
+                        if (k <= 4 && has(q + (k - 1) * d, W)) { wallCnt++; for (e in 0 until k - 1) { val z = q + e * d; if (!has(z, IN)) { set(z, IN); comp.add(z) } } }
+                        else airCnt++
+                    }
+                }
+                if (wallCnt < airCnt) for (p in comp.toArray()) f[p] = (f[p].toInt() and IN.inv()).toByte()
+            }
+        }
+
         // la parte ingrossata (non parete vera) torna aria o pieno: va a chi ci arriva prima, da dentro o da fuori
         val out = BitSet(N)
         for (p in 0 until N) if (!has(p, W) && !has(p, IN)) out.set(p)

@@ -239,7 +239,7 @@ class Truth:
 
 
 # nome, forza, limite mm, onda lenta (archi), coseno sotto cui la foto non conta, sfumatura al bordo (archi; negativa = senza togliere prima la parte lenta; 99 = rilievo senza cicatrici)
-VARIANTI = [("s90_45", 1.0, 1.2, "90/45", 0.25, 99), ("s60_30", 1.0, 1.2, "60/30", 0.25, 99)]
+VARIANTI = [("app", 1.0, 1.2, "60/30", 0.25, 99)]   # com'è nell'app
 
 
 def run(cmd, what, d):
@@ -310,7 +310,7 @@ def main(mode, sg, nets, rese, src, d, out, cmd):
             v, f = read_bin(p)
             # il rilievo non sposta la forma: stesso allineamento; con la profondità cambiata si riallinea
             res["forme"][p.stem[5:]] = T.measure(v, f, T.align(v, f) if p.stem[5:].startswith("lato") else tr)
-        picture(d, ["prima", "base"] + [f"{k}.{n}" for k in ks for n in ("s90_45",) if (d / f"mesh_{k}.{n}.bin").exists()], out.with_suffix(".png"), T, tr)
+        picture(d, ["prima", "base"] + [f"{k}.{n}" for k in ks for n in ("app",) if (d / f"mesh_{k}.{n}.bin").exists()], out.with_suffix(".png"), T, tr)
     else:
         from detailgen3d_refine import read_ply
         for p in sorted(src.glob("*.ply")):

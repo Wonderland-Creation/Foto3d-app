@@ -65,6 +65,16 @@ class ShellsTest {
         assertEquals(0, holes)
     }
 
+    /** Un busto con l'orlo strappato da un lato: il pieno scende fino a dove c'è ancora mezza parete, non si ferma allo strappo. */
+    @Test
+    fun aTornRimIsFilledDownToWhereTheWallEnds() {
+        val g = field(shell { _, y, z -> max(-0.5f - z, if (y > 0.15f) -0.2f - z else -9f) })
+        assertTrue(Shells.repair(g, n, 0f, r, Up.PZ, null).filled > 15_000)
+        val k = ((-0.35f + r) / cell).toInt()
+        assertTrue("sotto lo strappo", g[at(mid, mid - 3, k)] > 0f)
+        assertTrue("sotto l'orlo resta aria", g[at(mid, mid, ((-0.58f + r) / cell).toInt())] <= 0f)
+    }
+
     @Test
     fun aWindowKeepsTheInsideEmpty() {
         val g = field(shell { x, y, z -> min(0.35f - sqrt(y * y + z * z), 9f).let { if (x > 0f) it else -9f } })
