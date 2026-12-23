@@ -155,15 +155,21 @@ Per rifare la libreria pronta, elimina la release *libreria-v6* e ricarica il pr
 
 ## Guida della forma
 Dopo il motore (TripoSG o TripoSR), la forma si corregge con la foto principale. Le superfici si spostano **solo lungo la direzione di vista**, quindi la sagoma vista dalla foto resta identica:
-- **Davanti dalla profondità della foto** (Depth Anything V2 Small). La stima è relativa: si adatta alla forma del motore (due passate, scartando i pixel che sbagliano di più) e si usa solo se l'accordo arriva a `Thresholds.DEPTH_MIN_AGREEMENT`; il peso cresce con l'accordo ed è pieno da `Thresholds.DEPTH_FULL_TRUST`. La forza si regola in Opzioni (30–90%). Ai bordi della sagoma la correzione sfuma.
+- **Davanti dalla profondità della foto** (Depth Anything V2 Small), **spento di serie**: misurato con TripoSR su 8 teste e statue di forma nota (dicembre 2026) peggiora quasi sempre il davanti (Max Planck da 47 a 26 punti F1, nefertiti da 46 a 37; dove va meglio non cambia niente). Resta in Opzioni per provarlo. La stima è relativa: si adatta alla forma del motore (due passate, scartando i pixel che sbagliano di più) e si usa solo se l'accordo arriva a `Thresholds.DEPTH_MIN_AGREEMENT`; il peso cresce con l'accordo ed è pieno da `Thresholds.DEPTH_FULL_TRUST`. Da questa voce dipendono anche il viso e le mani fini e la correzione dalle altre foto.
 - **Viso**: 478 punti di MediaPipe, ritaglio della foto ad alta risoluzione con la sua profondità. Il rilievo prende la scala dai punti 3D, così naso e occhi non escono né schiacciati né gonfiati. Peso 90%.
 - **Mani**: 21 punti per mano, stesso dettaglio fine (peso 75%). Dove la foto mostra lo spazio fra le dita, il volume lì si toglie («palmo palmato»), con un limite di sicurezza: se toglierebbe più del 30%, l'allineamento è sbagliato e non tocca niente.
-- **Retro dalla libreria**: il modello più simile (tuo o della libreria pronta, solo se la somiglianza è almeno «discreta»), allineato al grado, dà la forma del retro, che è dove il motore inventa. Peso 60% se affidabile, 35% se discreta. Se il modello è simmetrico e la foto lo vede di fronte o di schiena, la correzione si fa simmetrica destra/sinistra.
+- **Retro dalla libreria**, **spento di serie** (al banco, con un modello simile ma non uguale, la forma intera peggiora: nefertiti da 63 a 53 punti F1, Lee Perry-Smith da 40 a 31): il modello più simile (tuo o della libreria pronta, solo se la somiglianza è almeno «discreta»), allineato al grado, dà la forma del retro, che è dove il motore inventa. Peso 60% se affidabile, 35% se discreta. Se il modello è simmetrico e la foto lo vede di fronte o di schiena, la correzione si fa simmetrica destra/sinistra.
 - La rifinitura della superficie interroga il motore nel punto «di partenza» corrispondente, quindi non annulla le correzioni.
 
 - **Altre foto**: ogni foto allineata (di lato, di schiena; sagoma d'accordo almeno `Thresholds.EXTRA_VIEW_MIN_IOU`) corregge con la sua profondità il lato che vede, dopo la foto principale. Con una foto di schiena il retro dalla libreria pesa meno (×0,3): la foto vera vale di più.
 - **Mani ricostruite dai 21 punti**: falangi come cilindri arrotondati con proporzioni anatomiche, palmo pieno, avambraccio. Vicino alla mano il volume del motore si sostituisce (raccordato), così le dita sono separate e del numero giusto. Solo se la mano, vista dalla foto, cade dentro la sagoma almeno per `Thresholds.HAND_MIN_INSIDE`.
-- **Testa completa dai punti del viso** (serve la libreria pronta v5 o v6): la testa deformabile si adatta ai punti 3D del viso (posizione, rotazione, scala e 37 forme: larghezza, altezza, mento, naso, orecchie, donna/uomo, età). Dietro il piano del viso riempie nuca e lati dove il motore li ha fatti piatti o bucati; davanti non tocca niente (lo dà la foto) e non toglie mai volume, così capelli e cappelli restano. Si usa solo se i punti tornano con una testa (errore sotto `Thresholds.HEAD_FIT_MAX_ERROR`) e se la testa cade nella sagoma almeno per `Thresholds.HEAD_MIN_INSIDE`, ritagliata sulla sagoma. Le note del modello dicono la fascia: *da controllare* (fino a `Thresholds.HEAD_GOOD_INSIDE`), *discreta confidenza* (fino a `Thresholds.HEAD_FULL_INSIDE`), *dettaglio alto* (da lì in su). Prova sintetica (sul server, non sul telefono): con la nuca tagliata, ne ricostruisce circa il 73% con forza `Thresholds.HEAD_STRENGTH` e il davanti resta identico.
+- **Testa completa dai punti del viso** (la testa deformabile si scarica da sola, 1 MB): il motore a volte fa solo una maschera, vuota dietro, o la foto taglia la testa in alto. La testa deformabile si adatta ai punti 3D del viso (posizione, rotazione, scala e 37 forme) e poi:
+  - si stringe dentro la sagoma della foto, senza mai essere tagliata in piano;
+  - se la testa del motore è già tonda (profonda almeno `HeadFit.DEEP_ENOUGH` di quella adattata) si schiaccia su di lei e chiude solo i buchi; se manca meno di `Thresholds.HEAD_MIN_MISSING` non si tocca niente, così capelli e cappelli restano;
+  - riempie tutto quello che sta fra il viso del motore e la nuca, senza passare davanti a quello che la foto vede;
+  - il collo scende e rientra finché entra nella schiena;
+  - se il bordo della foto taglia i capelli, la cima si chiude tonda continuando la sezione dei capelli.
+  Si usa solo se i punti tornano con una testa (errore sotto `Thresholds.HEAD_FIT_MAX_ERROR`) e se cade nella sagoma almeno per `Thresholds.HEAD_MIN_INSIDE`. Misure sul PC, distanza media dalla forma vera su tutto l'oggetto (più bassa è meglio): Max Planck 5,1 → 2,1, Igea 3,5 → 2,4, Max Planck tagliato dalla foto 11,5 → 3,3; dove la testa era già intera resta uguale.
 
 I modelli servono una volta: **Opzioni → Guida della forma → Scarica gli aiuti** (release *aiuti-v1*, circa 110 MB, licenze Apache 2.0). Ogni passo è descritto nelle note del modello.
 
@@ -314,7 +320,7 @@ Dopo la rifinitura sulla superficie vera (`mesh/Sculpt.kt`):
 | Opzione | Predefinito | A cosa serve |
 |---|---|---|
 | Scalpello: spigoli vivi | acceso | spigoli e angoli netti dopo la rifinitura |
-| Dettaglio dalla foto | 60% | rilievo fine dalle ombre (0 = spento) |
+| Dettaglio dalla foto | spento | rilievo fine dalle ombre; al banco, con il rilievo dalle normali acceso, in media non aggiunge niente |
 | Disegni e scritte non diventano rilievo | acceso | spegnere solo su oggetti di un colore se sparisce rilievo vero |
 | Riduzione del rumore | automatica | foto in poca luce: da ISO 1600 (più forte da 3200); «Sempre» anche con buona luce |
 | Somiglianza: dettaglio del viso dai 468 punti | acceso | naso, zigomi, bocca veri oltre le forme medie |

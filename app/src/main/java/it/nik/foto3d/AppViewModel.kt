@@ -1083,9 +1083,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** mani: dettaglio e dita separate */
     var guideHands by mutableStateOf(prefs.getBoolean("guideHands", true)); private set
     fun updateGuideHands(on: Boolean) { guideHands = on; prefs.edit().putBoolean("guideHands", on).apply() }
-    /** retro dal modello più simile della libreria (se affidabile o discreto) */
-    var guideLib by mutableStateOf(prefs.getBoolean("guideLib", true)); private set
-    fun updateGuideLib(on: Boolean) { guideLib = on; prefs.edit().putBoolean("guideLib", on).apply() }
+    /** retro dal modello più simile della libreria (se affidabile o discreto); spento di serie: al banco peggiora la forma intera (nefertiti da 63 a 53 punti F1) */
+    var guideLib by mutableStateOf(prefs.getBoolean("guideLib2", false)); private set
+    fun updateGuideLib(on: Boolean) { guideLib = on; prefs.edit().putBoolean("guideLib2", on).apply() }
     /** quanto pesa la profondità della foto sul davanti (0,3 leggera … 0,9 forte) */
     var guideStrength by mutableStateOf(prefs.getFloat("guideStrength", 0.6f)); private set
     fun updateGuideStrength(v: Float) { guideStrength = v; prefs.edit().putFloat("guideStrength", v).apply() }
@@ -1327,10 +1327,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var sculptSurface by mutableStateOf(prefs.getBoolean("sculpt", true))
         private set
     fun updateSculpt(on: Boolean) { sculptSurface = on; prefs.edit().putBoolean("sculpt", on).apply() }
-    /** Dettaglio dalla foto: rilievo fine ripreso dalle ombre della foto principale. 0 = spento. */
-    var photoDetail by mutableStateOf(prefs.getFloat("photo_detail", 0.6f))
+    /**
+     * Dettaglio dalla foto: rilievo fine ripreso dalle ombre della foto principale. 0 = spento, di serie: al banco, con il
+     * rilievo dalle normali acceso, non aggiunge niente in media, e sulla pelle vera (Lee Perry-Smith) toglie.
+     */
+    var photoDetail by mutableStateOf(prefs.getFloat("photo_detail2", 0f))
         private set
-    fun updatePhotoDetail(v: Float) { photoDetail = v; prefs.edit().putFloat("photo_detail", v).apply() }
+    fun updatePhotoDetail(v: Float) { photoDetail = v; prefs.edit().putFloat("photo_detail2", v).apply() }
     /** Somiglianza: lineamenti accentuati rispetto al viso medio (0..0,6). */
     var likenessExaggerate by mutableStateOf(prefs.getFloat("likeness_exaggerate", 0f))
         private set
@@ -3275,6 +3278,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     notesExtra.add("Sagoma rifilata sulle foto: tolto il ${(rem * 100f / tot).roundToInt()}% di volume in eccesso ai contorni.")
                 }
             }
+        }
+        // il soggetto tagliato dal bordo è la causa più comune dei lati piatti: si dice, con il rimedio
+        pc?.mainFit()?.photo?.prep?.let { q ->
+            val cut = listOfNotNull("sopra".takeIf { q.y0 <= 2 }, "a sinistra".takeIf { q.x0 <= 2 }, "a destra".takeIf { q.x0 + q.cw >= q.fg.width - 2 })
+            if (cut.isNotEmpty()) notesExtra.add("Il bordo della foto taglia il soggetto ${cut.joinToString(" e ")}: lì il motore non vede altro e chiude la forma " +
+                "in piano. Per una figura intera serve una foto con un po' di spazio attorno.")
         }
         // guida della forma: davanti dalla profondità della foto (viso e mani più fini), retro dalla libreria o
         // dalle altre foto, mani ricostruite dai punti. Tutto finisce anche nel rapporto di prova.

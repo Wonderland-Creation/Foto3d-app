@@ -9,7 +9,7 @@ import java.nio.ByteOrder
  * Legge la cartella di bench_tripoSR.py e scrive una mesh per ogni ricetta (mesh_<ricetta>.bin), per misurare chi aiuta e chi no.
  *
  *   java … BancoSRKt <cartella> <testa.bin> <ricette separate da virgola>
- *   ricetta = lettere: S sagoma rifilata, L retro da lib.bin (P = peso pieno 0,6), R superficie rifinita (fine.f32), C scalpello, G profondità generale (peso 0,6), Z zone fini (viso, mani), K testa resa sottile come una maschera, T testa, M mani, N rilievo dalle normali; «motore» = niente
+ *   ricetta = lettere: S sagoma rifilata, L retro da lib.bin (P = peso pieno 0,6), R superficie rifinita (fine.f32), C scalpello, D scalpello con le ombre della foto, G profondità generale (peso 0,6), Z zone fini (viso, mani), K testa resa sottile come una maschera, T testa, M mani, N rilievo dalle normali; «motore» = niente
  */
 private fun fl(f: File): FloatArray { val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer(); return FloatArray(b.remaining()).also { b.get(it) } }
 private fun put(f: File, m: Mesh) {
@@ -36,10 +36,25 @@ fun main(a: Array<String>) {
     val toPhoto: (Float, Float, FloatArray) -> Unit = { u, v, o -> o[0] = px(u); o[1] = py(v) }
     val fine by lazy { val a0 = fl(File(d, "fine.f32")); val m = Math.round(Math.cbrt(a0.size.toDouble())).toInt(); a0 to m }
     val dens: (FloatArray) -> FloatArray = { p -> val (a0, m) = fine; val cl = 2f * r / (m - 1); FloatArray(p.size / 3) { ShapeGuide.trilinear(a0, m, (p[it * 3] + r) / cl, (p[it * 3 + 1] + r) / cl, (p[it * 3 + 2] + r) / cl) } }
+    /** PhotoColor.shading: luminosità, visibilità e colore della foto per ogni punto. */
+    fun shade(w: FloatArray, vw: ShapeGuide.View): ShadeSample {
+        val rgb = fl(File(d, "rgb.f32")); val m = w.size / 3; val see = vw.toView(w); val gg = 256; val tol = 2.5f * 2f * r / (n - 1)
+        val lum = FloatArray(m); val vis = FloatArray(m); val chr = FloatArray(m * 2); val cellOf = IntArray(m); val front = FloatArray(gg * gg) { -Float.MAX_VALUE }
+        for (v in 0 until m) { val a0 = (vw.u(see[v * 3], see[v * 3 + 1]) / size * gg).toInt(); val b0 = (vw.v(see[v * 3 + 2]) / size * gg).toInt()
+            cellOf[v] = if (a0 in 0 until gg && b0 in 0 until gg) b0 * gg + a0 else -1; if (cellOf[v] >= 0) front[cellOf[v]] = maxOf(front[cellOf[v]], vw.depth(see[v * 3], see[v * 3 + 1])) }
+        for (v in 0 until m) { if (cellOf[v] < 0) continue
+            val u = vw.u(see[v * 3], see[v * 3 + 1]); val vv = vw.v(see[v * 3 + 2]); val al = mask[vv.toInt().coerceIn(0, size - 1) * size + u.toInt().coerceIn(0, size - 1)]
+            val t = (1f - (front[cellOf[v]] - vw.depth(see[v * 3], see[v * 3 + 1])) / tol).coerceIn(0f, 1f); vis[v] = t * t * (3 - 2 * t) * ((al - 0.6f) * 2.5f).coerceIn(0f, 1f); if (vis[v] <= 0f) continue
+            val X = (px(u) - 0.5f).coerceIn(0f, W - 1.01f); val Y = (py(vv) - 0.5f).coerceIn(0f, H - 1.01f); val i = X.toInt(); val j = Y.toInt(); val fx = X - i; val fy = Y - j
+            val c3 = FloatArray(3) { c -> val q = { a: Int, b: Int -> rgb[(b * W + a) * 3 + c] }; (q(i, j) * (1 - fx) + q(i + 1, j) * fx) * (1 - fy) + (q(i, j + 1) * (1 - fx) + q(i + 1, j + 1) * fx) * fy }
+            lum[v] = 0.299f * c3[0] + 0.587f * c3[1] + 0.114f * c3[2]; val s0 = c3.sum() + 0.03f; chr[v * 2] = c3[0] / s0; chr[v * 2 + 1] = c3[1] / s0 }
+        return ShadeSample(lum, vis, chr)
+    }
     fun build(name: String, relief: Boolean, save: Boolean = true, fit: PhotoAlign.Cand? = null): Mesh {
         val cell = 2f * r / (n - 1); var cur = fit
         val res = Printable.build(g, n, thr, r, PrintParams(null, "max", false, 0f, Up.PZ), colorFn = null, progress = { _, _ -> },
-            densityFn = if ('R' in name || 'C' in name) dens else null, sculpt = 'C' in name,
+            densityFn = if ('R' in name || 'C' in name || 'D' in name) dens else null, sculpt = 'C' in name || 'D' in name,
+            shadeFn = if ('D' in name && fit != null) { w -> shade(w, fit.view) } else null,
             surfaceFn = if (relief && fit != null && nm != null) { w, nor ->
                 val st = maxOf(1, w.size / 3 / 60_000); fun thin(x: FloatArray) = FloatArray(((x.size / 3 + st - 1) / st) * 3) { x[(it / 3) * st * 3 + it % 3] }
                 cur = PhotoAlign.refine(listOf(fit), mask, inPhoto, thin(w), thin(nor), nm, toPhoto) } else null,

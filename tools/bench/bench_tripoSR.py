@@ -96,6 +96,7 @@ def main():
     a = im[..., 3].astype(np.float32) / 255 if im.shape[2] == 4 else alpha(rgb, aid / "isnet_general_use.onnx")
     x, m, (x0, y0, cw, ch, side) = prepare(rgb, a)
     cv2.imwrite(str(out / "preparata.png"), (x[..., ::-1] * 255).astype(np.uint8))
+    (rgb.astype("<f4") / 255).tofile(out / "rgb.f32")
     (out / "foto.txt").write_text(f"{SIZE} {x0} {y0} {cw} {ch} {side} {W} {H}")
     m.astype("<f4").tofile(out / "maschera.f32")
     # profondità: la foto intera e i ritagli di visi e mani
@@ -127,8 +128,17 @@ def main():
         for k in range(n):
             pl[:, 2] = t[k]; g[k * n * n:(k + 1) * n * n] = dec.run(None, {"scene_codes": codes, "positions": pl})[0].ravel()
         return g
-    if nf: field(nf).tofile(out / "fine.f32")
     g = field(n); g.tofile(out / "campo.f32"); (out / "campo.txt").write_text(f"{n} {n} {r} 25.0")
+    if nf:
+        # la griglia fine serve solo vicino alla superficie: altrove basta quella normale ingrandita
+        from scipy.ndimage import binary_dilation, zoom
+        on = (g > 25).reshape(n, n, n); band = binary_dilation(on, iterations=4) & binary_dilation(~on, iterations=4)
+        z = np.clip(np.round(np.arange(nf) * (n - 1) / (nf - 1)).astype(int), 0, n - 1); band = band[np.ix_(z, z, z)]
+        F = zoom(np.minimum(g, 1000).reshape(n, n, n), nf / n, order=1, grid_mode=False)[:nf, :nf, :nf].astype("<f4").copy()
+        t = np.linspace(-r, r, nf, dtype=np.float32); K, J, I = np.nonzero(band)
+        for q in range(0, len(K), 262144):
+            c = slice(q, q + 262144); F[K[c], J[c], I[c]] = np.minimum(dec.run(None, {"scene_codes": codes, "positions": np.stack([t[I[c]], t[J[c]], t[K[c]]], 1)})[0].ravel(), 1000)
+        F.tofile(out / "fine.f32"); print(f"griglia fine: {band.mean():.1%} delle celle", flush=True)
     print("campo", g.min(), g.max(), "pieno", (g > 25).mean(), flush=True)
 
 

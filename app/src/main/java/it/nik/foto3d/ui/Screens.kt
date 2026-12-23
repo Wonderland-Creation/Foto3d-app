@@ -1296,8 +1296,8 @@ private fun SettingsScreen(vm: AppViewModel) {
             Slider(vm.photoDetail, { vm.updatePhotoDetail(((it * 20).toInt() / 20f)) }, valueRange = 0f..1f, enabled = vm.refineSurface && vm.sculptSurface)
             Hint("Scolpisce il rilievo fine (pieghe, incisioni, lineamenti) dalle ombre della foto principale, solo dove la " +
                 "foto vede il pezzo. 60% = il rilievo nella misura che le ombre indicano, 100% = accentuato. I cambi di " +
-                "colore (disegni, scritte) si riconoscono e non diventano rilievo. Funziona meglio con luce laterale " +
-                "morbida. 0 = spento.")
+                "colore (disegni, scritte) si riconoscono e non diventano rilievo. Di serie è spento: con il rilievo dalle " +
+                "normali della foto acceso non aggiunge niente.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.shadeExclude, { vm.updateShadeExclude(it) }, enabled = vm.refineSurface && vm.sculptSurface && vm.photoDetail > 0f)
                 Spacer(Modifier.width(10.dp))
@@ -1355,9 +1355,8 @@ private fun SettingsScreen(vm: AppViewModel) {
 
         Section("Guida della forma", Ico.Cube) {
             Text(if (vm.aiutiReady) "Aiuti installati ✓" else "Aiuti non installati", fontWeight = FontWeight.SemiBold)
-            Hint("Dopo il motore (TripoSG o TripoSR) la forma si corregge con la foto: il davanti segue la profondità " +
-                "stimata (Depth Anything V2), viso e mani si rifanno ad alta risoluzione con i loro punti 3D (MediaPipe), " +
-                "il retro segue il modello più simile della libreria. La sagoma vista dalla foto non cambia. " +
+            Hint("Dopo il motore la forma si completa con la foto: la testa dai punti 3D del viso, le mani dai loro 21 punti " +
+                "(MediaPipe). Vale per TripoSR e per TripoSG con «TripoSG originale» spento. " +
                 "Circa 110 MB da scaricare una volta, licenze Apache 2.0, poi tutto offline.")
             val adl = vm.aiutiDl
             if (adl != null) LinearProgressIndicator({ adl }, Modifier.fillMaxWidth().padding(top = 8.dp))
@@ -1372,15 +1371,15 @@ private fun SettingsScreen(vm: AppViewModel) {
             if (vm.aiutiReady) Hint(if (HairSegmenter.available(LocalContext.current))
                 "Capelli a parte ✓: nei modelli di persone il 3MF ha i capelli dipinti per il filamento 2."
                 else "Capelli a parte non installati: arrivano con «Riscarica / aggiorna gli aiuti» (meno di 1 MB).")
-            GuideOpt(vm.guideDepth, { vm.updateGuideDepth(it) }, "Davanti dalla profondità della foto")
-            GuideOpt(vm.guideFace, { vm.updateGuideFace(it) }, "Viso fine (478 punti)")
-            GuideOpt(vm.guideHands, { vm.updateGuideHands(it) }, "Mani fini e dita separate")
-            GuideOpt(vm.guideLib, { vm.updateGuideLib(it) }, "Retro dal modello della libreria")
+            GuideOpt(vm.guideDepth, { vm.updateGuideDepth(it) }, "Davanti dalla profondità della foto (di solito peggiora)")
+            GuideOpt(vm.guideFace, { vm.updateGuideFace(it) }, "Viso fine (478 punti, con la profondità)")
+            GuideOpt(vm.guideHands, { vm.updateGuideHands(it) }, "Dita separate (e mani fini, con la profondità)")
+            GuideOpt(vm.guideLib, { vm.updateGuideLib(it) }, "Retro dal modello della libreria (di solito peggiora)")
             GuideOpt(vm.guideHandParts, { vm.updateGuideHandParts(it) }, "Mani ricostruite dai 21 punti")
             GuideOpt(vm.guideHead, { vm.updateGuideHead(it) }, "Testa completa dai punti del viso")
-            Hint("Le altre foto (di lato, di schiena) correggono il lato che vedono con la loro profondità; con una foto " +
-                "di schiena il retro dalla libreria pesa meno. Le mani si ricostruiscono solo se cadono dentro la sagoma della foto. " +
-                "La testa completa (dalla libreria pronta v5) riempie nuca e lati se il motore li ha fatti piatti: aggiunge soltanto, i capelli restano.")
+            Hint("La testa si completa solo se il motore ne ha fatta una parte (viso a maschera, nuca vuota) o se il bordo della foto la " +
+                "taglia: aggiunge soltanto, i capelli restano. Le mani si ricostruiscono solo se cadono dentro la sagoma. " +
+                "Profondità e retro dalla libreria sono spenti di serie: misurati su forme note, quasi sempre allontanano il pezzo da quello vero.")
             Text("Forza della profondità: ${(vm.guideStrength * 100).toInt()}%", style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(top = 10.dp))
             Slider(vm.guideStrength, { vm.updateGuideStrength(((it * 20).toInt() / 20f)) }, valueRange = 0.3f..0.9f)
