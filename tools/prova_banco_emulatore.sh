@@ -18,7 +18,10 @@ grep -q "riservato ad ALIAJ" $O/estraneo.txt || { echo "::error::Il Banco ha ris
 # «Apri nel Banco»: la schermata vera
 id=$(grep -oE "disegno=[A-Za-z0-9_-]+" $O/logcat.txt | tail -1 | cut -d= -f2)
 adb shell am start -W -a it.nik.foto3d.BANCO -n it.nik.foto3d/.MainActivity --es disegno "$id"
-sleep 30; adb exec-out screencap -p > $O/banco-3d.png
+sleep 30
+# launcher dell'emulatore troppo lento: si tocca «Wait», altrimenti l'avviso copre la vista
+adb shell dumpsys window | grep -q "Application Not Responding" && { adb shell input tap 300 1364; sleep 3; }
+adb exec-out screencap -p > $O/banco-3d.png
 pip install -q pillow websocket-client >/dev/null 2>&1
 python3 tools/prova_banco_pagina.py 2>&1 | tee $O/pagina.txt
 adb shell input swipe 500 1100 640 1160 400; sleep 6; adb exec-out screencap -p > $O/banco-3d-ruotato.png
