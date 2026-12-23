@@ -174,11 +174,14 @@ object HeadPatch {
      */
     class Warp(private val x0: Float, private val y0: Float, private val step: Float, private val g: FloatArray, val before: Float) {
         fun at(x: Float, y: Float, o: FloatArray) {
-            val fx = (x - x0) / step; val fy = (y - y0) / step
-            if (fx < 0f || fy < 0f || fx >= G - 1f || fy >= G - 1f) { o[0] = 0f; o[1] = 0f; return }
-            val i = fx.toInt(); val j = fy.toInt(); val a = fx - i; val b = fy - j; val q = (j * G + i) * 2; val d = G * 2
-            for (c in 0..1) o[c] = (g[q + c] * (1 - a) + g[q + 2 + c] * a) * (1 - b) + (g[q + d + c] * (1 - a) + g[q + d + 2 + c] * a) * b
+            val fx = (x - x0) / step; val fy = (y - y0) / step; val i = kotlin.math.floor(fx).toInt(); val j = kotlin.math.floor(fy).toInt()
+            o[0] = 0f; o[1] = 0f
+            if (i < 1 || j < 1 || i > G - 3 || j > G - 3) return
+            // B-spline cubica: con la bilineare i bordi delle caselle si vedrebbero sul viso come righe
+            val a = fx - i; val b = fy - j
+            for (q in 0..3) { val wy = spline(q, b); for (p in 0..3) { val w = wy * spline(p, a); val k = ((j + q - 1) * G + i + p - 1) * 2; o[0] += w * g[k]; o[1] += w * g[k + 1] } }
         }
+        private fun spline(k: Int, t: Float) = when (k) { 0 -> (1 - t) * (1 - t) * (1 - t) / 6; 1 -> (3 * t * t * t - 6 * t * t + 4) / 6; 2 -> (-3 * t * t * t + 3 * t * t + 3 * t + 1) / 6; else -> t * t * t / 6 }
         companion object { const val G = 72 }
     }
 
