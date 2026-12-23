@@ -6,10 +6,19 @@ adb install -r -g "$(ls app/build/outputs/apk/debug/*.apk | head -1)"
 adb install -r "$(ls app/build/outputs/apk/androidTest/debug/*.apk | head -1)"
 adb shell settings put global hide_error_dialogs 1  # gli avvisi del sistema (launcher lento) coprirebbero la schermata
 adb logcat -c
-adb shell am instrument -w it.nik.foto3d.test/androidx.test.runner.AndroidJUnitRunner | tee $O/prova.txt
+# prima il silenzio: app appena installata, motori IA usati, e si guarda chi cerca di uscire (nomi chiesti al DNS)
+adb root >/dev/null 2>&1; adb wait-for-device; sleep 5
+adb shell 'tcpdump -i any -n -l udp port 53 or tcp port 853 2>/dev/null' > $O/dns.txt & TCP=$!
+adb shell am instrument -w -e class it.nik.foto3d.SilenzioTest it.nik.foto3d.test/androidx.test.runner.AndroidJUnitRunner | tee $O/silenzio.txt
+kill $TCP 2>/dev/null
+echo "Nomi cercati da tutto il telefono durante la prova:"; grep -oE '(A|AAAA|HTTPS|Type65)\?+ [a-zA-Z0-9._-]+' $O/dns.txt | awk '{print $2}' | sort | uniq -c | sort -rn | head -40
+grep -iE "microsoft|firebaselogging|firebaseinstallations|firebaseremoteconfig|mobilemlacceleration|fonts\.googleapis" $O/dns.txt | head -5
+adb shell am force-stop it.nik.foto3d
+adb shell am instrument -w -e notClass it.nik.foto3d.SilenzioTest it.nik.foto3d.test/androidx.test.runner.AndroidJUnitRunner | tee $O/prova.txt
 adb logcat -d > $O/logcat.txt
 grep -E "BancoProva|ReteProva" $O/logcat.txt
 esito=0
+grep -q "^OK (" $O/silenzio.txt || { echo "::error title=L'app manda dati da sola::$(grep -m3 -E 'AssertionError|Exception|crash' $O/silenzio.txt | tr '\n' ' ')"; esito=1; }
 grep -q "^OK (" $O/prova.txt || { echo "::error title=Prove sull'emulatore::$(grep -m8 -E 'AssertionError|Exception|FAILURES|crash' $O/prova.txt | tr '\n' ' ')"; esito=1; }
 # un'altra app (qui la shell) non deve entrare
 adb shell content call --uri content://it.nik.foto3d.banco --method stato > $O/estraneo.txt 2>&1

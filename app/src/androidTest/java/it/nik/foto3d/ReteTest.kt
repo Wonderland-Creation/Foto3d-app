@@ -1,14 +1,10 @@
 package it.nik.foto3d
 
-import ai.onnxruntime.OnnxTensor
 import ai.onnxruntime.OrtEnvironment
 import android.content.ComponentName
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
-import android.net.TrafficStats
-import android.os.Process
-import android.util.Base64
 import android.util.Log
 import androidx.test.ext.junit.runners.AndroidJUnit4
 import androidx.test.platform.app.InstrumentationRegistry
@@ -20,7 +16,6 @@ import it.nik.foto3d.data.MacClient
 import it.nik.foto3d.engine.HeadFit
 import it.nik.foto3d.engine.PromptTranslator
 import org.json.JSONObject
-import org.junit.Assert.assertArrayEquals
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
@@ -29,7 +24,6 @@ import org.junit.runner.RunWith
 import java.io.File
 import java.net.HttpURLConnection
 import java.net.URL
-import java.nio.FloatBuffer
 import java.util.concurrent.TimeUnit
 
 /** Cosa passa dalla rete, su un Android vero: niente statistiche, ma i modelli si scaricano. */
@@ -44,22 +38,6 @@ class ReteTest {
         assertTrue("ONNX Runtime", manca { getProviderInfo(ComponentName(ctx, "ai.onnxruntime.TelemetryInitializer"), 0) })
         assertTrue("Google datatransport", manca { getServiceInfo(ComponentName(ctx, "com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"), 0) })
         assertEquals("1", android.system.Os.getenv("ORT_DISABLE_TELEMETRY"))
-    }
-
-    /** Il motore IA calcola giusto e nel frattempo l'app non manda neanche un byte. */
-    @Test fun il_motore_calcola_senza_mandare_niente() {
-        val relu = Base64.decode("CAk6MwoMCgF4EgF5IgRSZWx1EgFnWg8KAXgSCgoICAESBAoCCAJiDwoBeRIKCggIARIECgIIAkIECgAQEQ==", Base64.DEFAULT)
-        val prima = TrafficStats.getUidTxBytes(Process.myUid())
-        val env = OrtEnvironment.getEnvironment()
-        env.createSession(relu).use { s ->
-            OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(-3f, 5f)), longArrayOf(2)).use { x ->
-                s.run(mapOf("x" to x)).use { r -> assertArrayEquals(floatArrayOf(0f, 5f), r[0].value as FloatArray, 0f) }
-            }
-        }
-        Thread.sleep(25_000)  // le statistiche partono a blocchi, con qualche secondo di ritardo
-        val mandati = TrafficStats.getUidTxBytes(Process.myUid()) - prima
-        Log.i("ReteProva", "byte mandati durante il calcolo: $mandati")
-        assertEquals("byte mandati", 0L, mandati)
     }
 
     /** Lo stesso scaricatore dei pulsanti «Scarica…»: file piccolo e file vero del modello, interi. */
