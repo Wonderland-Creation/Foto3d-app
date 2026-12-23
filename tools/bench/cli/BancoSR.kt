@@ -68,11 +68,11 @@ private fun innesto(d: File, tpl: String) {
         val win = HeadPatch.window(p); val fc = File(t, "creta.png"); val gen = File(t, "creta_punti.f32")
         fun clay(name: String) { val im = java.awt.image.BufferedImage(512, 512, 1); im.setRGB(0, 0, 512, 512, HeadPatch.clay(head, hg, nh, thr, r, win), 0, 512); javax.imageio.ImageIO.write(im, "png", File(t, name)) }
         val t0 = System.currentTimeMillis(); clay("creta.png"); println("creta: ${System.currentTimeMillis() - t0} ms")
-        ProcessBuilder("python3", "/tmp/claude-0/s/645663248385/scratchpad/creta.py", fc.path, gen.path).inheritIO().start().waitFor()
+        ProcessBuilder("python3", (System.getenv("BANCO") ?: "tools/bench") + "/creta.py", fc.path, gen.path, File(tpl).absoluteFile.parent).inheritIO().start().waitFor()
         val made = if (gen.exists() && System.getenv("SENZA") == null) fl(gen).let { m -> FloatArray(m.size) { i -> val z = win[2] / 512; when (i % 3) { 0 -> win[0] + m[i] * z; 1 -> win[1] + m[i] * z; else -> m[i] * z } } } else null
         val wp = made?.let { HeadPatch.warp(p, it, s.w) }; println("lineamenti: spostati in media di ${wp?.before} larghezze di viso")
         val pl = HeadPatch.place(HeadPatch.Frame(vb.flat, fb[0], fb[1], fb[2]), g0, n, head, hg, nh, thr, r, s, p, wp)
-        if (pl == null) { println("testa $h: IoU %.3f, scartata".format(vh.flatIou)); return@forEachIndexed }
+        if (pl == null || !gen.exists()) { println("testa $h: IoU %.3f, scartata".format(vh.flatIou)); return@forEachIndexed }
         // i punti del viso nell'immagine preparata della testa, dagli stessi punti della foto
         val pg = made ?: p; val pp = FloatArray(pg.size) { i -> when (i % 3) { 0 -> (pg[i] - fh[0] - o[0]) / fh[2]; 1 -> (pg[i] - fh[1] - o[1]) / fh[2]; else -> pg[i] / fh[2] } }
         val fill = HeadPatch.fill(HeadFit.load(File(tpl))!!, pp, hg, nh, thr, r, vh.flat, fl(File(t, "maschera.f32"))) { u, v -> val x = fh[0] + u * fh[2]; val y = fh[1] + v * fh[2]; x >= 0 && y >= 0 && x < tk[6] && y < tk[7] }

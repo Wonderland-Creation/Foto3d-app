@@ -3238,7 +3238,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 .minByOrNull { g -> kotlin.math.hypot(g[3] - p[3], g[4] - p[4]) }
             val warp = made?.let { HeadPatch.warp(p, it, shape.w) }
             o.put("lineamenti_spostati", warp?.before?.toDouble() ?: JSONObject.NULL).put("viso_ritrovato", made != null)
-            val pl = HeadPatch.place(body, grid, n, head, hg, nh, thr, r, shape, p, warp)
+            // se sulla testa generata MediaPipe non ritrova un viso (pochi pixel, occhiali da sci…) non è meglio di quella di prima
+            val pl = if (made == null) null else HeadPatch.place(body, grid, n, head, hg, nh, thr, r, shape, p, warp)
             if (pl == null) {
                 o.put("esito", "scartata"); notes.add("Teste a parte: ${if (small.size > 1) "la testa ${h + 1}" else "la testa"} generata da sola non era un viso credibile, tenuta quella di prima.")
                 return@runCatching
