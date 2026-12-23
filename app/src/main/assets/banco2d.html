@@ -374,7 +374,7 @@ input[type=range]{width:100%;accent-color:var(--accent)}
   </div>
   <input type="file" id="fStep" accept=".step,.stp,.STEP,.STP,model/step,application/step,application/octet-stream" hidden>
   <div class="pvbody">
-    <div class="pvmain"><canvas id="pvc"></canvas><canvas id="vcube" class="vcube" hidden aria-label="Cubo delle viste"></canvas><div class="pvmsg" id="pvMsg" hidden></div>
+    <div class="pvmain"><canvas id="pvc"></canvas><div id="vcube" class="vcube" role="img" hidden aria-label="Cubo delle viste: tocca una faccia per girare la vista"></div><div class="pvmsg" id="pvMsg" hidden></div>
       <div class="vtools" id="vTools" role="toolbar" aria-label="Vista"><button class="iconb" id="vFit" title="Inquadra tutto (doppio tocco)" aria-label="Inquadra tutto"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5"/></svg></button><button class="iconb" id="vIso" title="Vista isometrica" aria-label="Vista isometrica"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m12 3 8 4.5v9L12 21l-8-4.5v-9z"/><path d="M4 7.5 12 12l8-4.5M12 12v9"/></svg></button><button class="iconb" id="vOrt" aria-pressed="true" title="Assonometria o prospettiva" aria-label="Assonometria o prospettiva"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="4" width="16" height="16"/><path d="M4 12h16M12 4v16"/></svg></button><button class="iconb" id="vLook" title="Aspetto: spigoli, liscio, raggi X, filo" aria-label="Aspetto"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 3.5v17a8.5 8.5 0 0 0 0-17z" fill="currentColor"/></svg></button></div>
       <div class="pickbar" id="ctxBar" hidden><span id="ctxLab"></span><span class="row" id="ctxActs"></span></div>
       <div class="pickbar" id="pickBar" hidden><span id="pickLab"></span>
@@ -4120,24 +4120,26 @@ input[type=range]{width:100%;accent-color:var(--accent)}
   let VC=null;
   function initCube(T){
     const c=$('vcube');if(!c)return;
-    const r=new T.WebGLRenderer({canvas:c,antialias:true,alpha:true});r.setPixelRatio(Math.min(2,window.devicePixelRatio||1));
     const sc=new T.Scene(),cam=new T.OrthographicCamera(-1.45,1.45,1.45,-1.45,0.1,20);cam.up.set(0,0,1);
     const cs=getComputedStyle(document.documentElement),bg=cs.getPropertyValue('--surface').trim()||'#fff',ink=cs.getPropertyValue('--ink').trim()||'#222',bd=cs.getPropertyValue('--border').trim()||'#ccc';
     const lab=t=>{const k=document.createElement('canvas');k.width=k.height=128;const g=k.getContext('2d');g.fillStyle=bg;g.fillRect(0,0,128,128);g.strokeStyle=bd;g.lineWidth=6;g.strokeRect(3,3,122,122);
-      g.fillStyle=ink;g.font='600 22px '+(cs.getPropertyValue('--sans').trim()||'sans-serif');g.textAlign='center';g.textBaseline='middle';g.fillText(t,64,64);const tx=new T.CanvasTexture(k);return new T.MeshBasicMaterial({map:tx});};
+      g.fillStyle=ink;g.font='600 22px '+(cs.getPropertyValue('--sans').trim()||'sans-serif');g.textAlign='center';g.textBaseline='middle';g.fillText(t,64,64);const tx=new T.CanvasTexture(k);return new T.MeshBasicMaterial({map:tx,toneMapped:false});};
     const box=new T.Mesh(new T.BoxGeometry(1.6,1.6,1.6),['DESTRA','SINISTRA','RETRO','FRONTE','SOPRA','SOTTO'].map(lab));
     // le scritte di sopra e sotto si leggono dal davanti
-    sc.add(box);sc.add(new T.LineSegments(new T.EdgesGeometry(box.geometry),new T.LineBasicMaterial({color:ink})));
-    VC={r,sc,cam,box};
+    sc.add(box);sc.add(new T.LineSegments(new T.EdgesGeometry(box.geometry),new T.LineBasicMaterial({color:ink,toneMapped:false})));
+    VC={sc,cam,box};
     c.addEventListener('pointerup',e=>{if(!pv)return;const rr=c.getBoundingClientRect();const ray=new T.Raycaster();
       ray.setFromCamera(new T.Vector2((e.clientX-rr.left)/rr.width*2-1,-(e.clientY-rr.top)/rr.height*2+1),cam);
       const h=ray.intersectObject(box,false)[0];if(!h||!h.face)return;const k=h.face.materialIndex;
       const v=[[0,0],[Math.PI,0],[Math.PI/2,0],[-Math.PI/2,0],[-Math.PI/2,1.55],[-Math.PI/2,-1.55]][k];pv.yaw=v[0];pv.pitch=v[1];pvDraw();});
   }
+  /** Il cubo si disegna nell'angolo della vista con lo stesso motore grafico: #vcube resta sopra, trasparente, solo per il tocco.
+   *  (Con un secondo motore alcuni driver mescolavano i due riquadri e la vista grande restava vuota.) */
   function drawCube(){
-    if(!VC||!pv)return;const c=$('vcube');if(c.hidden||!c.clientWidth)return;
-    VC.r.setSize(c.clientWidth,c.clientHeight,false);
-    const cp=Math.cos(pv.pitch);VC.cam.position.set(4*cp*Math.cos(pv.yaw),4*cp*Math.sin(pv.yaw),4*Math.sin(pv.pitch));VC.cam.lookAt(0,0,0);VC.r.render(VC.sc,VC.cam);
+    if(!VC||!pv)return;const c=$('vcube'),w=c.clientWidth,h=c.clientHeight;if(c.hidden||!w)return;const r=pv.r,x=c.offsetLeft,y=pv.sh-c.offsetTop-h;
+    const cp=Math.cos(pv.pitch);VC.cam.position.set(4*cp*Math.cos(pv.yaw),4*cp*Math.sin(pv.yaw),4*Math.sin(pv.pitch));VC.cam.lookAt(0,0,0);
+    r.setViewport(x,y,w,h);r.setScissor(x,y,w,h);r.setScissorTest(true);r.autoClear=false;r.clearDepth();r.render(VC.sc,VC.cam);
+    r.autoClear=true;r.setScissorTest(false);r.setViewport(0,0,pv.sw,pv.sh);
   }
   async function openPreview(){
     $('pv').hidden=false;modal.hidden=true;
