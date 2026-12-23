@@ -1,0 +1,4 @@
+# per le teste a parte (teste.py): senza queste il server funziona lo stesso, ma le salta
+mediapipe>=0.10.14
+manifold3d
+scipy

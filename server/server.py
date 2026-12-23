@@ -14,6 +14,9 @@ Cose fatte per non perdere lavori:
   - un lavoro interrotto da un riavvio riparte da solo sul server (al massimo 2 volte), l'app non deve rimandarlo;
   - tempo massimo per motore (timeout_s): il processo viene chiuso con tutti i figli invece di restare appeso;
   - la foto si controlla prima di partire (screenshot = lastra dopo ore di calcolo).
+
+Teste a parte (teste.py): se nella foto il viso è piccolo, lo stesso motore genera la testa da sola e la si rimette sul corpo,
+ma solo se somiglia di più alla foto. Si spegne dall'app o con "teste_a_parte": false in config.json (anche per un solo motore).
 """
 from __future__ import annotations
 
@@ -28,13 +31,15 @@ import threading
 import time
 import uuid
 from pathlib import Path
+from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, UploadFile
 from fastapi.responses import FileResponse
 
 import post
+import teste
 
-VERSIONE = "2026.12.16"
+VERSIONE = "2026.12.23"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -220,6 +225,8 @@ async def create(
     base_cut_mm: str = Form("1.0"),
     rotate: str = Form("nessuna"),
     gpu: str = Form("auto"),
+    teste_a_parte: str = Form("auto"),
+    maschera: Optional[UploadFile] = File(None),
 ):
     if engine not in available():
         raise HTTPException(400, f"Motore «{engine}» non disponibile su questo {NOME}")
@@ -238,12 +245,15 @@ async def create(
     if not names:
         shutil.rmtree(d, ignore_errors=True)
         raise HTTPException(400, "Nessuna foto ricevuta")
+    if maschera is not None:
+        (d / "maschera.png").write_bytes(await maschera.read())
     j = {
         "id": jid, "name": name, "engine": engine, "status": "queued", "created": time.time(),
         "inputs": names, "main": max(0, min(main, len(names) - 1)),
         "params": post.params(dim_mm, dim_axis, flat_base, base_cut_mm, rotate),
         "step": "In coda", "progress": 0.0,
         "gpu": "no" if gpu.strip().lower() in ("no", "off", "false", "0") else "auto",
+        "teste": teste_a_parte.strip().lower() not in ("no", "off", "false", "0"),
     }
     with lock:
         jobs[jid] = j
@@ -308,7 +318,7 @@ def reprocess(
     if not raw.exists():
         raise HTTPException(409, "Il modello grezzo non c'è ancora")
     j["params"] = post.params(dim_mm, dim_axis, flat_base, base_cut_mm, rotate)
-    j["result"] = post.finish(jdir(jid), j["params"], raw.name, up_of(j["engine"]), post_cfg(j["engine"]))
+    j["result"] = rifinisci(j)
     save(j)
     return {"ok": True}
 
@@ -382,9 +392,9 @@ def prepare_photo(src: Path) -> Path:
     return dst
 
 
-def command(j, c, d):
-    """Riga di comando del motore e cartella di lavoro."""
-    img = str(prepare_photo(d / j["inputs"][j["main"]]))
+def command(j, c, d, img=None):
+    """Riga di comando del motore e cartella di lavoro. [img] = una foto già pronta (le teste a parte), altrimenti quella del lavoro."""
+    img = str(img or prepare_photo(d / j["inputs"][j["main"]]))
     if c["kind"] == "worker":
         cc = {k: v for k, v in c.items() if k not in ("kind", "worker", "legacy")}
         if j.get("gpu") == "no":
@@ -435,8 +445,67 @@ def run_one(jid):
                 raise RuntimeError(why)
         except ImportError:
             pass
-    cmd, cwd = command(j, c, d)
-    j["step"] = "Avvio del motore"
+    mesh = lancia(jid, c, d)
+    j["raw"] = mesh.name
+    j["avvisi_teste"] = []
+    if (nuova := teste_a_parte_su(jid, c, d, mesh)):
+        j["raw"] = nuova.name
+    j["step"] = "Rifinitura e misure"
+    j["progress"] = max(j.get("progress", 0), 0.96)
+    j["result"] = rifinisci(j)
+
+
+def rifinisci(j):
+    r = post.finish(jdir(j["id"]), j["params"], j.get("raw", "grezzo.glb"), up_of(j["engine"]), post_cfg(j["engine"]))
+    r["avvisi"] = list(j.get("avvisi_teste") or []) + r["avvisi"]
+    return r
+
+
+def teste_a_parte_su(jid, c, d, mesh):
+    """Le teste piccole rifatte da sole con lo stesso motore. Qualunque intoppo: resta il modello di prima, con un avviso."""
+    j = jobs[jid]
+    if not (j.get("teste", True) and CFG.get("teste_a_parte", True) and c.get("teste_a_parte", True)):
+        return None
+    j.update(step="Teste a parte", progress=0.0, eta_until=None)
+    try:
+        if (why := teste.manca()):
+            j["avvisi_teste"].append(f"Teste a parte saltate: {why}")
+            return None
+
+        def fase(t, p):
+            j.update(step=t, progress=p, beat=time.time())
+
+        def genera(png, nome):
+            dd = d / "teste" / nome
+            dd.mkdir(parents=True, exist_ok=True)
+            try:
+                return lancia(jid, c, dd, png, j["step"].split(":")[0])
+            except Exception as e:
+                print(f"{jid} {nome}: {e}", flush=True)
+                return None
+        (d / "teste").mkdir(exist_ok=True)
+        nuova, avvisi, rap = teste.rifai(prepare_photo(d / j["inputs"][j["main"]]), mesh, up_of(j["engine"]), d / "teste", genera, fase,
+                                         d / "maschera.png", c.get("fronte"))
+        (d / "teste.json").write_text(json.dumps(rap, ensure_ascii=False, indent=1), encoding="utf-8")
+        j["avvisi_teste"] += avvisi
+        if nuova is None:
+            return None
+        dst = d / "grezzo_teste.glb"
+        shutil.copyfile(nuova, dst)
+        return dst
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        j["avvisi_teste"].append(f"Teste a parte non riuscite ({e.__class__.__name__}: {str(e)[:120]}): resta il modello intero")
+        return None
+
+
+def lancia(jid, c, d, img=None, titolo=""):
+    """Fa girare il motore su una foto e torna la mesh; l'avanzamento va nel lavoro [jid]. Errore se il motore si ferma."""
+    j = jobs[jid]
+    cmd, cwd = command(j, c, d, img)
+    primo = f"{titolo}: " if titolo else ""
+    j["step"] = primo + "Avvio del motore"
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
     if MAC:
         env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")  # operazioni che MPS non ha: sul processore, non errore
@@ -480,7 +549,7 @@ def run_one(jid):
                     except ValueError:
                         pass
                     if len(parts) > 2:
-                        j["step"] = parts[2]
+                        j["step"] = primo + parts[2]
                 elif line.startswith("@ETA "):
                     try:
                         j["eta_until"] = time.time() + int(line.split()[1])
@@ -497,7 +566,7 @@ def run_one(jid):
                     j["progress"] = min(0.95, (bar + pct) / fasi)
                     n = TQDM_N.search(line)
                     passo = f" · passo {n.group(1)} di {n.group(2)}" if n else ""
-                    j["step"] = (f"Calcolo, fase {bar + 1} di {fasi}" if fasi > 1 else "Calcolo") + f" {int(pct * 100)}%{passo}"
+                    j["step"] = primo + (f"Calcolo, fase {bar + 1} di {fasi}" if fasi > 1 else "Calcolo") + f" {int(pct * 100)}%{passo}"
                 else:
                     last_err = line
         rc = p.wait()
@@ -517,12 +586,9 @@ def run_one(jid):
                            "Chiudi gli altri programmi o usa la versione più leggera del motore")
     mesh = find_mesh(d, c)
     if rc != 0 or mesh is None:
-        rel = os.path.join("lavori", jid, "motore.log")
+        rel = os.path.relpath(d / "motore.log", JOBS.parent)
         raise RuntimeError(f"{c['label']} si è fermato (codice {rc}): {last_err[-300:]} (dettagli in {rel})")
-    j["raw"] = mesh.name
-    j["step"] = "Rifinitura e misure"
-    j["progress"] = max(j.get("progress", 0), 0.96)
-    j["result"] = post.finish(d, j["params"], mesh.name, up_of(eid), post_cfg(eid))
+    return mesh
 
 
 def loop():

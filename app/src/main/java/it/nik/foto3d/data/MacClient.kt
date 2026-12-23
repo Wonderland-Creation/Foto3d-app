@@ -72,12 +72,14 @@ class MacClient(private val baseUrl: String) {
     }
 
     fun submit(photos: List<File>, main: Int, engine: String, name: String, p: Params,
-               extra: Map<String, String> = emptyMap(), progress: (Float) -> Unit = {}): String {
+               extra: Map<String, String> = emptyMap(), mask: File? = null, progress: (Float) -> Unit = {}): String {
         val b = MultipartBody.Builder().setType(MultipartBody.FORM)
         photos.forEach { b.addFormDataPart("files", it.name, it.asRequestBody("image/jpeg".toMediaType())) }
         b.addFormDataPart("main", main.toString()).addFormDataPart("engine", engine).addFormDataPart("name", name)
         form(p).forEach { (k, v) -> b.addFormDataPart(k, v) }
         extra.forEach { (k, v) -> b.addFormDataPart(k, v) }
+        // i server vecchi la ignorano
+        mask?.let { b.addFormDataPart("maschera", it.name, it.asRequestBody("image/png".toMediaType())) }
         slow.newCall(Request.Builder().url("$base/api/jobs").post(Counting(b.build(), progress)).build()).execute().use { r ->
             val body = r.body?.string().orEmpty()
             if (!r.isSuccessful) throw IOException(detail(body) ?: "Errore ${r.code}")

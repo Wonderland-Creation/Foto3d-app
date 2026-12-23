@@ -25,6 +25,12 @@ jobs:
         shell: bash
         run: |
           python prova/prova_server.py 2>&1 | tee prova.txt || { echo "::error title=Prova server ${{ matrix.os }} ${{ matrix.python }}::$(grep -E 'ERRORE|Error|Traceback' -A3 prova.txt | head -n 30 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Prova delle teste a parte
+        working-directory: server
+        shell: bash
+        run: |
+          python -m pip install -q -r requirements-teste.txt
+          python prova/prova_teste.py 2>&1 | tee teste.txt || { echo "::error title=Prova teste ${{ matrix.os }} ${{ matrix.python }}::$(tail -n 12 teste.txt | sed -e "s/%/%25/g" | tr "\n" "~")"; exit 1; }
       - name: Installatore del Mac (casa finta)
         if: runner.os == 'macOS'
         shell: bash

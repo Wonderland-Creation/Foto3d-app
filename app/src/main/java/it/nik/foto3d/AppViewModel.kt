@@ -3820,6 +3820,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (photos.isEmpty()) throw Exception("Foto del lavoro non trovate sul telefono: non si può mandare al $rn.")
         val sent = (macResends[id] ?: 0) + 1
         setMac(id) { MacRun(sent = sent, startedAt = macRun[id]?.startedAt ?: j.created) }
+        // la sagoma del soggetto serve al server per rimettere al loro posto le teste rifatte a parte
+        val mask = if (!sgHeadsOn) null else runCatching {
+            withContext(Dispatchers.Main) { step(id, "Preparo la foto per il $rn…") }
+            remoteMask(photos[0], File(dir, "maschera_pc.png"))
+        }.getOrElse { if (it is CancellationException || it is Stop.Stopped) throw it; null }
         var rid: String? = null
         var last: Exception? = null
         val waits = listOf(5, 15, 30, 60)
@@ -3829,8 +3834,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     step(id, "Invio foto al $rn…" + if (attempt > 1) " (tentativo $attempt di 5)" else "")
                     setMac(id) { macStage(it, 0) }
                 }
-                val extra = if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()
-                rid = MacClient(remoteUrl(j.engine)).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra) { p ->
+                val extra = (if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()) +
+                    ("teste_a_parte" to if (sgHeadsOn) "auto" else "no")
+                rid = MacClient(remoteUrl(j.engine)).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask) { p ->
                     Stop.check()
                     viewModelScope.launch(Dispatchers.Main) { progress[id] = p; macRun[id]?.let { macRun[id] = it.copy(stagePct = p) } }
                 }
@@ -3851,6 +3857,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(remoteId = remote, step = "Foto arrivate al $rn")) } }
         setMac(id) { macStage(it, 1) }
         pollLoop(id)
+    }
+
+    /** Il soggetto della foto in bianco su nero, dritta come la vede il server. */
+    private fun remoteMask(photo: File, dest: File): File? {
+        val prep = Segmenter.prepare(Segmenter.decode(photo, 1536), 512, 0.85f); if (!prep.segmented) return null
+        val fg = prep.fg
+        val w = fg.width; val h = fg.height; val px = IntArray(w * h); fg.getPixels(px, 0, w, 0, 0, w, h)
+        for (q in px.indices) { val a = px[q] ushr 24; px[q] = -0x1000000 or (a shl 16) or (a shl 8) or a }
+        dest.outputStream().use { Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, it) }
+        return dest
     }
 
     /** Il Mac ha perso il lavoro: rimanda le foto (al massimo 3 volte), altrimenti errore chiaro. */
