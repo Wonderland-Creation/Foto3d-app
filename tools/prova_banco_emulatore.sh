@@ -8,11 +8,14 @@ adb shell settings put global hide_error_dialogs 1  # gli avvisi del sistema (la
 adb logcat -c
 # prima il silenzio: app appena installata, motori IA usati, e si guarda chi cerca di uscire (nomi chiesti al DNS)
 adb root >/dev/null 2>&1; adb wait-for-device; sleep 5
-adb shell 'tcpdump -i any -n -l udp port 53 or tcp port 853 2>/dev/null' > $O/dns.txt & TCP=$!
+U=$(adb shell pm list packages -U it.nik.foto3d | tr -d '\r' | grep -E 'foto3d uid' | grep -oE '[0-9]+$' | head -1); echo "uid dell'app: $U"
+for t in iptables ip6tables; do adb shell $t -I OUTPUT -m owner --uid-owner "$U" -j NFLOG --nflog-group 30; done
+adb shell 'tcpdump -i nflog:30 -s 0 -U -w /data/local/tmp/app.pcap' >/dev/null 2>&1 & TCP=$!
+sleep 2
 adb shell am instrument -w -e class it.nik.foto3d.SilenzioTest it.nik.foto3d.test/androidx.test.runner.AndroidJUnitRunner | tee $O/silenzio.txt
-kill $TCP 2>/dev/null
-echo "Nomi cercati da tutto il telefono durante la prova:"; grep -oE '(A|AAAA|HTTPS|Type65)\?+ [a-zA-Z0-9._-]+' $O/dns.txt | awk '{print $2}' | sort | uniq -c | sort -rn | head -40
-grep -iE "microsoft|firebaselogging|firebaseinstallations|firebaseremoteconfig|mobilemlacceleration|fonts\.googleapis" $O/dns.txt | head -5
+adb shell 'pkill tcpdump'; sleep 1; kill $TCP 2>/dev/null; adb pull /data/local/tmp/app.pcap $O/app.pcap
+echo "A chi si collega l'app da sola:"; adb shell 'tcpdump -n -r /data/local/tmp/app.pcap 2>/dev/null' | tee $O/app-pacchetti.txt | cut -c1-170 | head -40
+echo "Nomi dei server (SNI):"; strings -n 6 $O/app.pcap | grep -E '^[^ ]*[a-z0-9-]+\.(com|net|org|io|it|goog)' | sort | uniq -c | head -20
 adb shell am force-stop it.nik.foto3d
 adb shell am instrument -w -e notClass it.nik.foto3d.SilenzioTest it.nik.foto3d.test/androidx.test.runner.AndroidJUnitRunner | tee $O/prova.txt
 adb logcat -d > $O/logcat.txt

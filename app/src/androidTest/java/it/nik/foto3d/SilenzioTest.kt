@@ -31,18 +31,24 @@ class SilenzioTest {
         val relu = Base64.decode("CAk6MwoMCgF4EgF5IgRSZWx1EgFnWg8KAXgSCgoICAESBAoCCAJiDwoBeRIKCggIARIECgIIAkIECgAQEQ==", Base64.DEFAULT)
         val i = InstrumentationRegistry.getInstrumentation()
         val prima = TrafficStats.getUidTxBytes(Process.myUid())
+        fun passo(n: String) { Thread.sleep(3_000); Log.i("ReteProva", "$n: ${TrafficStats.getUidTxBytes(Process.myUid()) - prima} byte mandati") }
+        passo("avvio")
         val env = OrtEnvironment.getEnvironment()
         env.createSession(relu).use { s ->
             OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(-3f, 5f)), longArrayOf(2)).use { x ->
                 s.run(mapOf("x" to x)).use { r -> assertArrayEquals(floatArrayOf(0f, 5f), r[0].value as FloatArray, 0f) }
             }
         }
+        passo("ONNX")
         // anche Google: etichette della foto, lingua del testo, punti del corpo
         val b = Bitmap.createBitmap(320, 320, Bitmap.Config.ARGB_8888).apply { eraseColor(-1) }
         WebModels(i.targetContext.cacheDir).rawLabels(b)
+        passo("etichette")
         Tasks.await(LanguageIdentification.getClient().identifyLanguage("a red wooden ship"), 30, TimeUnit.SECONDS)
+        passo("lingua")
         PoseDetection.getClient(PoseDetectorOptions.Builder().setDetectorMode(PoseDetectorOptions.SINGLE_IMAGE_MODE).build()).use {
             Tasks.await(it.process(InputImage.fromBitmap(b, 0)), 60, TimeUnit.SECONDS) }
+        passo("punti del corpo")
         val a = i.startActivitySync(Intent(i.targetContext, MainActivity::class.java).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
         // le statistiche partono a blocchi, con qualche secondo di ritardo
         for (k in 1..12) { Thread.sleep(5_000); Log.i("ReteProva", "dopo ${k * 5} s: ${TrafficStats.getUidTxBytes(Process.myUid()) - prima} byte mandati, ${TrafficStats.getUidTxPackets(Process.myUid())} pacchetti in tutto") }
