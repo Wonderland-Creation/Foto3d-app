@@ -5,7 +5,7 @@ La testa si ritaglia dalla foto, lo stesso motore la genera da sola e torna sul 
      così si sa da che parte guarda il modello e dov'è ogni viso, senza sapere niente del motore. Senza sagoma si cercano gli
      stessi visi sul modello reso in creta;
   2. la testa ritagliata passa dal motore; sulla testa nuova si ritrovano gli stessi punti;
-  3. si confrontano viso vecchio e viso nuovo con i punti 3D della foto: se quello nuovo non somiglia di più, resta il vecchio;
+  3. si confrontano viso vecchio e viso nuovo con i punti 3D della foto: se quello nuovo torna chiaramente peggio, resta il vecchio;
   4. la testa nuova prende il posto della vecchia con un taglio e un'unione fra solidi: il resto del modello non si tocca.
 
 Librerie in più: mediapipe (con opencv) e manifold3d; il modello dei punti del viso è «face_landmarker.task».
@@ -30,9 +30,13 @@ URL = "https://storage.googleapis.com/mediapipe-models/face_landmarker/face_land
 MIN_VISO, MAX_VISO = 0.04, 0.33   # viso / lato lungo del modello: più grande il motore lo vede già bene
 MAX_TESTE = 4
 MIN_SAGOMA = 0.72                 # sotto, la sagoma della foto e quella del modello non sono la stessa cosa
+# il voto (478 punti) vede la forma larga, non il dettaglio: su una testa nota di TripoSG dava torto alla testa nuova (0,049 contro
+# 0,038) quando la distanza dalla forma vera diceva il contrario (1,39% contro 1,60%). Perciò decide solo i casi chiari.
+BUONO = 0.06                      # sotto, è un viso con la forma di quello della foto
+MARGINE = 0.015                   # quanto può stare sopra quello vecchio
 MAX_ERRORE = 0.09                 # oltre, quello generato non è il viso della foto
 PIENA = 0.72                      # volume della testa / involucro convesso: sotto è una maschera vuota e si riempie
-MIGLIORA = 0.92                   # il viso nuovo si tiene se il suo errore è sotto questa parte di quello vecchio
+MIGLIORA = 0.92                   # fra BUONO e MAX_ERRORE deve essere più vicino di quello vecchio, in questa misura
 OVALE = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150,
          136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
 
@@ -292,6 +296,13 @@ def aggancia(foto, v, f, det, W, H):
         if b and b[0] > m[0]:
             m = b
     return m
+
+
+def accetta(nuovo, vecchio):
+    """Si tiene la testa nuova? [vecchio] può essere infinito: sul modello intero non si riconosce nemmeno un viso."""
+    if nuovo < BUONO and nuovo < vecchio + MARGINE:
+        return True
+    return nuovo < MAX_ERRORE and nuovo < vecchio * MIGLIORA
 
 
 def sagoma(v, f, n=250_000):
@@ -718,8 +729,8 @@ def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t
                 continue
             e, g2, q = min(pr, key=lambda x: x[0])
             r["errore_dopo"] = round(e, 4)
-            if not (e < prima * MIGLIORA and e < MAX_ERRORE):
-                r["esito"] = "tenuta quella di prima: più somigliante"
+            if not accetta(e, prima):
+                r["esito"] = "tenuta quella di prima: quella nuova torna peggio con la foto"
                 continue
             # la posa giusta è quella dei punti 3D della foto, portati nel modello
             dove = np.column_stack([a2, -s * p[:468, 2]])

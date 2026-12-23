@@ -16,7 +16,7 @@ Cose fatte per non perdere lavori:
   - la foto si controlla prima di partire (screenshot = lastra dopo ore di calcolo).
 
 Teste a parte (teste.py): se nella foto il viso è piccolo, lo stesso motore genera la testa da sola e la si rimette sul corpo,
-ma solo se somiglia di più alla foto. Si spegne dall'app o con "teste_a_parte": false in config.json (anche per un solo motore).
+ma non se torna peggio con la foto. Si spegne dall'app o con "teste_a_parte": false in config.json (anche per un solo motore).
 """
 from __future__ import annotations
 

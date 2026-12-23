@@ -36,8 +36,12 @@ Nella cartella `Documenti\Foto3D-PC` vanno copiati `server.py`, `post.py`, `test
 Nelle foto con il corpo o con più persone il viso è piccolo e il motore lo fa povero. Il server ritaglia la testa, la fa
 generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
 - **Quando**: viso fra il 4% e il 33% del modello, al massimo 4 per foto. Costa circa una generazione in più per testa.
-- **Non peggiora per scelta**: il viso nuovo si tiene solo se la sua forma 3D è più vicina ai punti del viso nella foto di
-  quella vecchia. Il corpo non cambia: si taglia e si unisce solo la testa, il collo si raccorda.
+- **Il viso nuovo si scarta** se la sua forma 3D torna chiaramente peggio di quella vecchia con i punti del viso nella foto. Il
+  controllo vede la forma larga, non il dettaglio. Il corpo non cambia: si taglia e si unisce solo la testa, il collo si raccorda.
+- **Teste vuote dietro** (maschere): si riempiono.
+- **Provato con** TripoSR (tre teste note su un corpo e una foto vera) e TripoSG (una testa nota: errore dalla forma vera da 1,60%
+  a 1,39% dell'altezza della testa). Hunyuan3D, TRELLIS.2 e Direct3D-S2 non sono stati provati: girano solo sui computer di casa.
+- I visi di profilo che MediaPipe non vede restano com'erano.
 - **Se qualcosa manca** (librerie, modello dei visi, superfici non chiuse) il lavoro finisce come prima, con un avviso.
 - **La prima volta** installa da solo le librerie di `requirements-teste.txt` e scarica i modelli di MediaPipe (serve internet).
   Se l'installazione non riesce non riprova: cancella il file `.teste_provate` nella cartella del server.

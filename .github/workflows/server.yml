@@ -20,6 +20,9 @@ jobs:
         with: { python-version: "${{ matrix.python }}" }
       - name: Librerie del server
         run: python -m pip install -q -r server/requirements.txt httpx
+      - name: Librerie di sistema (solo Linux, per MediaPipe)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update -q && sudo apt-get install -y -q libegl1 libgles2 libgl1
       - name: Prova
         working-directory: server
         shell: bash

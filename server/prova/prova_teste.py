@@ -78,5 +78,9 @@ ok(len(m.split(only_watertight=False)) == 1, "un pezzo solo")
 ok(abs(V[:, 1].max() - 1.21) < .01, f"c'è la testa nuova (cima {V[:, 1].max():.3f})")
 giu = lambda x: x[x[:, 1] < .5]
 ok(np.allclose(giu(V).min(0), giu(v).min(0), atol=1e-4) and np.allclose(giu(V).max(0)[[0, 2]], giu(v).max(0)[[0, 2]], atol=1e-4), "il corpo non si tocca")
+
+# si tiene la testa nuova?
+ok(T.accetta(.049, .038) and T.accetta(.036, np.inf) and T.accetta(.075, .09), "teste buone tenute")
+ok(not T.accetta(.058, .03) and not T.accetta(.08, .085) and not T.accetta(.12, np.inf), "teste peggiori scartate")
 print("TUTTO OK" if not errori else f"{len(errori)} ERRORI")
 sys.exit(1 if errori else 0)

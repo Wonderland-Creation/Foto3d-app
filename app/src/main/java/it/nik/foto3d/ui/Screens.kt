@@ -1270,7 +1270,7 @@ private fun SettingsScreen(vm: AppViewModel) {
                 "si ritaglia dalla foto a piena risoluzione, il motore la genera da sola e l'app la rimette al suo posto: viso " +
                 "molto più fedele. Vale per TripoSG e per TripoSR. Costa una generazione in più per persona. Con TripoSR la griglia " +
                 "si infittisce da sola e le teste di profilo si rifanno con la testa deformabile. Vale anche per i motori del PC e del Mac, con il " +
-                "server aggiornato: lì la testa nuova si tiene solo se somiglia di più alla foto. " +
+                "server aggiornato: lì la testa nuova si scarta se torna peggio con la foto. " +
                 "Serve scaricare gli aiuti (punti del viso).")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.normalRelief, { vm.updateNormalRelief(it) })
