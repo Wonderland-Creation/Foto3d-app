@@ -1205,8 +1205,8 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Spacer(Modifier.width(10.dp))
                 Text("Prepara la foto per il motore")
             }
-            Hint("Prima del 3D: chiude i buchi piccoli dello scontorno, toglie l'alone dello sfondo ai bordi, corregge " +
-                "dominanti di colore ed esposizione (con limiti stretti) e riduce la foto senza scalini. Vale per tutti i motori " +
+            Hint("Prima del 3D: chiude i buchi piccoli dello scontorno, toglie l'alone dello sfondo ai bordi " +
+                "e riduce la foto senza scalini. I colori non si toccano. Vale per tutti i motori " +
                 "del telefono; cosa ha fatto lo trovi nella diagnosi del modello.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.delightPhotos, { vm.updateDelight(it) }, enabled = vm.photoColors)

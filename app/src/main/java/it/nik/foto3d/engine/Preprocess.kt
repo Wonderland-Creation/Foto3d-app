@@ -1,22 +1,21 @@
 package it.nik.foto3d.engine
 
 import android.graphics.Bitmap
-import kotlin.math.max
-import kotlin.math.pow
 
 /**
  * Pre-elaborazione del soggetto prima del motore 3D (solo l'immagine che entra nel motore: i colori del
  * modello si leggono sempre dalla foto originale).
  *
  * I motori (TripoSR, TripoSG) sono addestrati su rendering puliti: soggetto ben illuminato, bordi netti, niente
- * aloni dello sfondo. Una foto vera ha invece buchi nella maschera, frange colorate ai bordi, dominanti di colore
- * ed esposizione sbagliata. Qui si avvicina la foto a quello che il motore si aspetta, senza inventare niente:
+ * aloni dello sfondo. Una foto vera ha invece buchi nella maschera e frange colorate ai bordi.
+ * Qui si avvicina la foto a quello che il motore si aspetta, senza inventare niente:
  *  1. buchi piccoli della maschera chiusi con i pixel veri della foto (lo scontorno perde spesso zone scure);
  *  2. bordi «decontaminati»: nei pixel semitrasparenti il colore dello sfondo è sostituito da quello del soggetto
  *     vicino (altrimenti un alone chiaro su grigio diventa volume in più);
- *  3. bilanciamento del bianco (luce misurata sullo sfondo) ed esposizione sulle ombre, con limiti;
- *  4. riduzione a 256/512 per media d'area (a passi di metà) invece del bilineare diretto, che da una foto
+ *  3. riduzione a 256/512 per media d'area (a passi di metà) invece del bilineare diretto, che da una foto
  *     di 1500 px produce scalini e sfarfallii sui dettagli fini.
+ * Colori ed esposizione non si toccano: la correzione che c'era (bianco e ombre) al banco peggiorava la forma di TripoSR sia con le
+ * foto giuste sia con quelle buie.
  * Lavora su pixel ARGB non premoltiplicati (come li dà Bitmap.getPixels).
  */
 object Preprocess {
@@ -110,93 +109,6 @@ object Preprocess {
             }
         }
         return fixed
-    }
-
-    /**
-     * Bilanciamento del bianco ed esposizione, con limiti: corregge dominanti e foto scure, non cambia i colori veri.
-     *
-     * Luce: se c'è la foto intera (photo, stesse dimensioni di px) la dominante si misura sullo SFONDO, sui pixel
-     * più chiari e poco saturi (muri, tessuti, carta: quasi sempre bianchi o grigi). Il «mondo grigio» sul solo
-     * soggetto sbaglia quando il soggetto ha un colore suo: su una persona (pelle, capelli) toglie il rosso e
-     * aggiunge verde e blu, e la pelle diventa grigio-verde. Senza sfondo utile resta il mondo grigio, ma stretto (±6%).
-     * Esposizione: curva che schiarisce le ombre e lascia quasi intatti toni medi e alti (il viso non si slava).
-     * Ritorna una descrizione per la diagnosi, vuota se non ha toccato niente.
-     */
-    fun balance(px: IntArray, w: Int, h: Int, photo: IntArray? = null): String {
-        val n = w * h
-        val hist = IntArray(256)
-        var sr = 0.0; var sg = 0.0; var sb = 0.0; var c = 0
-        for (i in 0 until n) {
-            if ((px[i] ushr 24) < 200) continue
-            val rr = (px[i] shr 16) and 255; val gg = (px[i] shr 8) and 255; val bb = px[i] and 255
-            // pixel bruciati o neri non dicono niente della luce: fuori dal conto
-            val l = (0.299 * rr + 0.587 * gg + 0.114 * bb).toInt()
-            hist[l]++
-            if (l < 12 || l > 245) continue
-            sr += rr; sg += gg; sb += bb; c++
-        }
-        if (c < 500) return ""
-        var kr = 1f; var kg = 1f; var kb = 1f
-        var how = ""
-        // 1) luce dallo sfondo: 10% più chiaro dei pixel di sfondo non bruciati e poco saturi
-        if (photo != null && photo.size == n) {
-            val bh = IntArray(256); var nb = 0
-            for (i in 0 until n) {
-                if ((px[i] ushr 24) >= 10) continue
-                val q = photo[i]; val rr = (q shr 16) and 255; val gg = (q shr 8) and 255; val bb = q and 255
-                val mx = max(rr, max(gg, bb)); val mn = kotlin.math.min(rr, kotlin.math.min(gg, bb))
-                if (mx > 245 || mx < 20 || (mx - mn) > 0.35f * mx) continue
-                bh[(0.299 * rr + 0.587 * gg + 0.114 * bb).toInt()]++; nb++
-            }
-            if (nb >= 2000) {
-                var acc = 0; var thr = 255
-                for (l in 255 downTo 0) { acc += bh[l]; if (acc >= nb / 10) { thr = l; break } }
-                var br = 0.0; var bgc = 0.0; var bbl = 0.0; var k = 0
-                for (i in 0 until n) {
-                    if ((px[i] ushr 24) >= 10) continue
-                    val q = photo[i]; val rr = (q shr 16) and 255; val gg = (q shr 8) and 255; val bb = q and 255
-                    val mx = max(rr, max(gg, bb)); val mn = kotlin.math.min(rr, kotlin.math.min(gg, bb))
-                    if (mx > 245 || mx < 20 || (mx - mn) > 0.35f * mx) continue
-                    if ((0.299 * rr + 0.587 * gg + 0.114 * bb).toInt() < thr) continue
-                    br += rr; bgc += gg; bbl += bb; k++
-                }
-                if (k >= 500) {
-                    val gr = (br + bgc + bbl) / (3 * k)
-                    kr = (gr * k / br).coerceIn(0.82, 1.20).toFloat()
-                    kg = (gr * k / bgc).coerceIn(0.82, 1.20).toFloat()
-                    kb = (gr * k / bbl).coerceIn(0.82, 1.20).toFloat()
-                    how = "luce dallo sfondo"
-                }
-            }
-        }
-        // 2) altrimenti mondo grigio sul soggetto, stretto: un oggetto rosso deve restare rosso
-        if (how.isEmpty()) {
-            val mr = sr / c; val mg = sg / c; val mb = sb / c; val gray = (mr + mg + mb) / 3
-            kr = (gray / mr).coerceIn(0.94, 1.06).toFloat()
-            kg = (gray / mg).coerceIn(0.94, 1.06).toFloat()
-            kb = (gray / mb).coerceIn(0.94, 1.06).toFloat()
-            how = "mondo grigio"
-        }
-        var acc = 0; var med = 128
-        val tot = hist.sum()
-        for (l in 0 until 256) { acc += hist[l]; if (acc >= tot / 2) { med = l; break } }
-        // esposizione: gamma che porta la mediana verso 0,45 (al massimo mezzo stop circa), applicata pesando
-        // (1 − v): le ombre si schiariscono quasi del tutto, i toni medi poco, le luci per niente
-        val m = (med / 255f).coerceIn(0.05f, 0.95f)
-        val gamma = (kotlin.math.ln(0.45) / kotlin.math.ln(m.toDouble())).coerceIn(0.7, 1.4).toFloat()
-        val castChange = max(max(kotlin.math.abs(kr - 1f), kotlin.math.abs(kg - 1f)), kotlin.math.abs(kb - 1f))
-        if (castChange < 0.02f && kotlin.math.abs(gamma - 1f) < 0.05f) return ""
-        val lut = IntArray(256) { v -> val x = v / 255f
-            (255f * (x + (x.pow(gamma) - x) * (1f - x))).toInt().coerceIn(0, 255) }
-        for (i in 0 until n) {
-            val a = px[i] ushr 24; if (a == 0) continue
-            val rr = lut[(((px[i] shr 16) and 255) * kr).toInt().coerceIn(0, 255)]
-            val gg = lut[(((px[i] shr 8) and 255) * kg).toInt().coerceIn(0, 255)]
-            val bb = lut[((px[i] and 255) * kb).toInt().coerceIn(0, 255)]
-            px[i] = (a shl 24) or (rr shl 16) or (gg shl 8) or bb
-        }
-        return "bianco ($how) R×%.2f G×%.2f B×%.2f, ombre γ %.2f (mediana %d→%d)".format(
-            java.util.Locale.ITALY, kr, kg, kb, gamma, med, lut[med])
     }
 
     /**

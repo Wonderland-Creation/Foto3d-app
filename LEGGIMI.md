@@ -332,6 +332,19 @@ Ogni scelta finisce nel rapporto di prova (`opzioni`), così un risultato si pu�
 Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
 
 ## Correzioni di dicembre 2026
+- **Controllo generale di TripoSR (23/12)**: ogni passaggio acceso di serie misurato da solo contro forme note (`tools/bench/bench_tripoSR.py`
+  + `cli/BancoSR.kt`, che fa girare il codice vero dell'app). Punti F1 sull'oggetto intero o sul davanti, più alti = meglio:
+
+  | Passaggio | Cosa è venuto fuori | Adesso |
+  |---|---|---|
+  | Testa completa (prima) | seconda testa staccata dietro il viso, collo a blocco | rifatta |
+  | Davanti dalla profondità, viso e mani fini | peggiora quasi sempre: Max Planck davanti 47 → 26 | spento |
+  | Retro dalla libreria | nefertiti intera 63 → 53, Lee Perry-Smith 40 → 31 | spento |
+  | Correzione di bianco ed esposizione | peggiora 7 volte su 8: media 40,4 → 37,8 con foto giuste, 40,1 → 39,2 con foto buie | tolta |
+  | Dettaglio dalle ombre | con il rilievo dalle normali acceso non aggiunge niente | spento |
+  | Rilievo dalle normali | migliora la superficie, soprattutto sulla pelle vera: 46,6 → 50,1 | acceso |
+  | Scalpello, rifinitura, sagoma rifilata | non cambiano quasi niente | accesi |
+  | Mani dai 21 punti, dita separate | non misurate: manca una mano vera di forma nota | accese |
 - **Anelli concentrici sulla superficie** (guida della forma): il davanti e il dietro del volume si leggevano a gradini
   di mezza cella; spostando la superficie verso una profondità liscia, i gradini restavano impressi come curve di
   livello. Ora si cerca il punto esatto lungo il raggio di vista (`ShapeGuide.refine`).

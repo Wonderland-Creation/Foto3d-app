@@ -325,7 +325,6 @@ object Segmenter {
             if (holes > 0) notes.add("buchi della maschera chiusi: $holes px")
             val deco = Preprocess.decontaminate(px, w, h)
             if (deco > 0) notes.add("bordi ripuliti dallo sfondo: $deco px")
-            Preprocess.balance(px, w, h, photoPx).takeIf { it.isNotEmpty() }?.let { notes.add(it) }
         }
         val fg = if (box != null) Bitmap.createBitmap(px, w, h, Bitmap.Config.ARGB_8888) else fgIn
         var x0: Int; var y0: Int; var x1: Int; var y1: Int
