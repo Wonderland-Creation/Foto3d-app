@@ -310,20 +310,7 @@ object HeadPatch {
                 val half = if (s < 0) shape.left else shape.right; if (half >= WIDE) continue
                 weight[a + nn * k] = (if (both) 1f else ease((abs(s) - 0.12f) / 0.15f)) * ease((front0 - dep[a] - 0.42f * wu) / (0.15f * wu)) * ease((t + 0.1f) / 0.15f) } }
         val solid = BooleanArray(field.size) { field[it] > thr }
-        // distanza a passi (6 vicini + diagonali 3-4-5) fino a R: basta per una chiusura
-        fun spread(src: BooleanArray, reach: Int): BooleanArray {
-            val d = IntArray(src.size) { if (src[it]) 0 else 1 shl 20 }
-            fun pass(range: IntProgression, sg: Int) { for (k in range) for (j in range) for (i in range) {
-                val q = i + n * (j + n * k); var b = d[q]
-                for (c in 0..1) for (bb in -1..1) for (a in -1..1) { if (c == 0 && (bb > 0 || bb == 0 && a >= 0)) continue
-                    val x = i - sg * (if (c == 0) -a else a); val y = j - sg * (if (c == 0) -bb else bb); val z = k - sg * c
-                    if (x !in 0 until n || y !in 0 until n || z !in 0 until n) continue
-                    b = min(b, d[x + n * (y + n * z)] + 2 + abs(a) + abs(bb) + c) }
-                d[q] = b } }
-            pass(0 until n, 1); pass(n - 1 downTo 0, -1)
-            return BooleanArray(src.size) { d[it] <= reach * 3 }
-        }
-        val fat = spread(solid, R); val out = BooleanArray(fat.size) { !fat[it] }; val back = spread(out, R)
+        val fat = spread(solid, n, R); val out = BooleanArray(fat.size) { !fat[it] }; val back = spread(out, n, R)
         var c = 0; val touched = ArrayList<Int>()
         for (q in field.indices) { if (weight[q] <= 0.5f) continue
             if (!solid[q] && !back[q]) { field[q] = 2 * thr; c++ }
@@ -333,11 +320,25 @@ object HeadPatch {
         repeat(MEND_SOFT) { for (a in idx.indices) { var s = 2 * at(idx[a]); for (e in st) s += at(idx[a] + e); t[a] = s / 8 }; for (a in idx.indices) field[idx[a]] = t[a] }
         return c
     }
+
+    /** Le celle entro [reach] celle da [src], in un cubo n³: distanza a passi (3-4-5), basta per aprire e chiudere. */
+    internal fun spread(src: BooleanArray, n: Int, reach: Int): BooleanArray {
+        val d = IntArray(src.size) { if (src[it]) 0 else 1 shl 20 }
+        fun pass(range: IntProgression, sg: Int) { for (k in range) for (j in range) for (i in range) {
+            val q = i + n * (j + n * k); var b = d[q]
+            for (c in 0..1) for (bb in -1..1) for (a in -1..1) { if (c == 0 && (bb > 0 || bb == 0 && a >= 0)) continue
+                val x = i - sg * (if (c == 0) -a else a); val y = j - sg * (if (c == 0) -bb else bb); val z = k - sg * c
+                if (x !in 0 until n || y !in 0 until n || z !in 0 until n) continue
+                b = min(b, d[x + n * (y + n * z)] + 2 + abs(a) + abs(bb) + c) }
+            d[q] = b } }
+        pass(0 until n, 1); pass(n - 1 downTo 0, -1)
+        return BooleanArray(src.size) { d[it] <= reach * 3 }
+    }
     private const val CLOSE = 0.13f
     private const val MEND_SOFT = 10
 
     /** Il davanti del volume sul raggio di un pixel della foto. */
-    private fun front(f: Frame, field: FloatArray, n: Int, thr: Float, r: Float, px: Float, py: Float): Float? {
+    fun front(f: Frame, field: FloatArray, n: Int, thr: Float, r: Float, px: Float, py: Float): Float? {
         val v = f.view; val h = ((px - f.ox) / f.s - v.bu) / v.au; val z = ((py - f.oy) / f.s - v.bv) / v.av; val cell = 2f * r / (n - 1)
         var d = r * 1.3f
         while (d > -r * 1.3f) {
@@ -406,6 +407,16 @@ object HeadPatch {
         if (i !in 0 until n - 1 || j !in 0 until n - 1 || k !in 0 until n - 1) return false
         for (c in 0..1) for (b in 0..1) for (a in 0..1) if (filled[i + a + n * (j + b + n * (k + c))]) return true
         return false
+    }
+
+    /**
+     * Lo stesso volume su una griglia più fitta. Una testa piccola in una griglia da 160 è larga una ventina di celle: il viso rifatto a
+     * parte ci perderebbe tutto. La superficie resta dov'era; il dettaglio in più lo mette la rifinitura, che chiede al motore.
+     */
+    fun regrid(g: FloatArray, n: Int, m: Int): FloatArray {
+        val o = FloatArray(m * m * m); val s = (n - 1f) / (m - 1f)
+        java.util.stream.IntStream.range(0, m).parallel().forEach { k -> for (j in 0 until m) for (i in 0 until m) o[i + m * (j + m * k)] = ShapeGuide.trilinear(g, n, i * s, j * s, k * s) }
+        return o
     }
 
     /** Il volume della testa in un punto, 0 (vuoto) fuori dal cubo. */

@@ -43,6 +43,7 @@ import it.nik.foto3d.engine.GuideRunner
 import it.nik.foto3d.engine.HandParts
 import it.nik.foto3d.engine.HeadFit
 import it.nik.foto3d.engine.HeadPatch
+import it.nik.foto3d.engine.HeadMold
 import it.nik.foto3d.engine.Landmarks
 import it.nik.foto3d.engine.Likeness
 import it.nik.foto3d.engine.ShapeGuide
@@ -3159,14 +3160,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Una testa generata da sola da TripoSR ([HeadPatch]): dove va, il suo volume, le celle riempite e i codici per rifinitura e colori. */
     private class SrHead(val place: HeadPatch.Placement, val field: FloatArray, val n: Int, val filled: BooleanArray, val codes: TripoEngine.Codes)
 
-    /**
-     * Teste a parte con TripoSR: ogni viso piccolo si ritaglia con la forma della testa dalla foto a piena risoluzione, il motore la fa
-     * da sola e torna al suo posto in [grid] (sul posto). I codici restano su disco: «Applica» non le rigenera.
-     */
-    private suspend fun srHeads(id: String, dir: File, pc: PhotoColor, grid: FloatArray, n: Int, thr: Float, r: Float,
-                                notes: ArrayList<String>, report: JSONObject): List<SrHead> {
-        val mf = pc.mainFit() ?: return emptyList()
-        if (mf.iou < 0.7f) return emptyList()
+    /** I visi da rifare a parte, nella foto base ([w]×[h]): visti da davanti ([front]: viso e punti) e di profilo ([side]: solo i punti). */
+    private class SrFaces(val w: Int, val h: Int, val all: List<Pair<HeadGraft.Face, FloatArray>>, val front: List<Pair<HeadGraft.Face, FloatArray>>,
+                          val side: List<FloatArray>, val hair: HeadMold.Mask?, val hands: List<FloatArray>)
+
+    private suspend fun srFaces(id: String, pc: PhotoColor, report: JSONObject): SrFaces? {
+        val mf = pc.mainFit() ?: return null
+        if (mf.iou < 0.7f) return null
         val ph = mf.photo; val prep = ph.prep
         withContext(Dispatchers.Main) { step(id, "Teste a parte: cerco i visi nella foto…") }
         val hi = Bitmap.createBitmap(ph.px, ph.w, ph.h, Bitmap.Config.ARGB_8888)
@@ -3175,10 +3175,55 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val det: (Bitmap) -> List<FloatArray> = { lm.faces(it, 6) }
         val found = HeadGraft.find(det, base); val hands = runCatching { lm.hands(base) }.getOrDefault(emptyList())
         val pts = found.mapNotNull { f -> HeadGraft.points(det, base, f)?.let { f to it } }
-        val bw = base.width; val bh = base.height; base.recycle()
-        val side = maxOf(prep.cw, prep.ch).toFloat()
+        val bw = base.width; val bh = base.height; val side = maxOf(prep.cw, prep.ch).toFloat()
         val small = pts.filter { it.first.size > HeadPatch.MIN_FACE * side && it.first.size < HeadPatch.MAX_FACE * side }.sortedByDescending { it.first.size }.take(HeadGraft.MAX_HEADS)
-        if (small.isEmpty()) return emptyList()
+        // di profilo MediaPipe non vede niente nella foto intera: dove ci sono capelli senza un viso si guarda più da vicino
+        var hair: HeadMold.Mask? = null; val prof = ArrayList<FloatArray>()
+        if (HairSegmenter.available(ctx)) runCatching {
+            withContext(Dispatchers.Main) { step(id, "Teste a parte: cerco le teste di profilo…") }
+            val st = max(1, min(bw, bh) / 450); val mw = (bw + st - 1) / st; val mh = (bh + st - 1) / st; val on = BooleanArray(mw * mh)
+            val aw = prep.fg.width; val ah = prep.fg.height; val alpha = IntArray(aw * ah).also { prep.fg.getPixels(it, 0, aw, 0, 0, aw, ah) }
+            for (f in floatArrayOf(1f, 0.75f)) { val s = (min(bw, bh) * f).toInt(); fun starts(l: Int) = (0 until l - s + s / 2 step max(1, s / 2)).map { min(it, l - s) }.distinct()
+                for (y in starts(bh)) for (x in starts(bw)) { Stop.check(); val t = Bitmap.createBitmap(base, x, y, s, s); val m = HairSegmenter.mask(ctx, t); if (t !== base) t.recycle(); if (m == null) continue
+                    for (j in 0 until mh) for (i in 0 until mw) { val a = i * st - x; val b = j * st - y; if (a in 0 until s && b in 0 until s && m[b * s + a]) on[j * mw + i] = true } } }
+            for (j in 0 until mh) for (i in 0 until mw) if (on[j * mw + i] && (alpha[min(ah - 1, j * st * ah / bh) * aw + min(aw - 1, i * st * aw / bw)] ushr 24) < 128) on[j * mw + i] = false
+            val mask = HeadMold.Mask(0f, 0f, st.toFloat(), mw, mh, on); hair = mask
+            val looks = HeadMold.looks(mask, pts.map { floatArrayOf(it.first.cx, it.first.cy, it.first.size) }, HeadPatch.MIN_FACE * side)
+            val js = JSONArray()
+            if (looks.isNotEmpty()) lm.facesMany { one ->
+                val px = 512; val crop = Bitmap.createBitmap(px, px, Bitmap.Config.ARGB_8888); val cv = android.graphics.Canvas(crop); val pt = android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG)
+                for (l in looks) { val hits = ArrayList<FloatArray>()
+                    for (k in l) { Stop.check(); cv.drawColor(android.graphics.Color.WHITE)
+                        cv.drawBitmap(base, android.graphics.Matrix().apply { postTranslate(-k.cx, -k.cy); postRotate(-k.deg); postScale(px / k.side, px / k.side); postTranslate(px / 2f, px / 2f) }, pt)
+                        one(crop).firstOrNull()?.let { hits.add(k.back(it, px)) } }
+                    val p = HeadMold.agree(hits); js.put(JSONObject().put("prove", l.size).put("visi", hits.size).put("trovato", p != null)); if (p != null) prof.add(p) }
+                crop.recycle() }
+            report.put("profili", js)
+        }.onFailure { if (it is kotlinx.coroutines.CancellationException || it is Stop.Stopped) throw it; report.put("errore_profili", it.message ?: "") }
+        base.recycle()
+        return if (small.isEmpty() && prof.isEmpty()) null else SrFaces(bw, bh, pts, small, prof, hair, hands)
+    }
+
+    /** Quanto infittire la griglia perché le teste rifatte abbiano abbastanza celle: la più fitta che serve e che sta in memoria. */
+    private fun finerGrid(n: Int, r: Float, pc: PhotoColor, f: SrFaces): Int {
+        val mf = pc.mainFit() ?: return n; val prep = mf.photo.prep; val unit = mf.view.unit / (prep.side.toFloat() / prep.size * f.w / prep.fg.width)
+        val w = (f.front.map { it.first.size } + f.side.map { p -> 1.2f * kotlin.math.hypot(p[30] - p[456], p[31] - p[457]) }).minOrNull() ?: return n
+        val need = 64 * 2 * r / (w * unit)
+        val rt = Runtime.getRuntime(); val free = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
+        return listOf(385, 321, 257).firstOrNull { m -> m > n && (m == 257 || m <= need * 1.25f) && m.toLong() * m * m * 22 < free } ?: n
+    }
+
+    /**
+     * Teste a parte con TripoSR: ogni viso piccolo si ritaglia con la forma della testa dalla foto a piena risoluzione, il motore la fa
+     * da sola e torna al suo posto in [grid] (sul posto). I codici restano su disco: «Applica» non le rigenera.
+     */
+    private suspend fun srHeads(id: String, dir: File, pc: PhotoColor, sf: SrFaces, grid: FloatArray, n: Int, thr: Float, r: Float, molds: ArrayList<HeadMold.Mold>,
+                                notes: ArrayList<String>, report: JSONObject): List<SrHead> {
+        val mf = pc.mainFit() ?: return emptyList()
+        val ph = mf.photo; val prep = ph.prep; val bw = sf.w; val bh = sf.h; val pts = sf.all; val small = sf.front; val hands = sf.hands
+        val lm = Landmarks(ctx, depthEng.faceTask, depthEng.handTask)
+        val det: (Bitmap) -> List<FloatArray> = { lm.faces(it, 6) }
+        val side = maxOf(prep.cw, prep.ch).toFloat()
         val out = ArrayList<SrHead>(); val js = JSONArray()
         Printable.dropSpecks(grid, n, thr)
         val tpl = headTemplate()
@@ -3188,6 +3233,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             fun a(p: Int, q: Int) = (alpha[q * aw + p] ushr 24).toFloat()
             return ((a(i, j) * (1 - tx) + a(i + 1, j) * tx) * (1 - ty) + (a(i, j + 1) * (1 - tx) + a(i + 1, j + 1) * tx) * ty) / 255f
         }
+        val body = HeadPatch.Frame(mf.view, prep.toPhotoX(0f) * bw / aw, prep.toPhotoY(0f) * bh / ah, prep.side.toFloat() / prep.size * bw / aw)
         for ((h, fp) in small.withIndex()) runCatching {
             Stop.check()
             val (face, p) = fp
@@ -3230,7 +3276,6 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             o.put("allineamento", fit.flatIou.toDouble())
             if (fit.flatIou < 0.8f) { o.put("esito", "non combacia"); return@runCatching }
             val head = HeadPatch.Frame(fit.flat, x0 + hp.toPhotoX(0f) / m, y0 + hp.toPhotoY(0f) / m, hp.side.toFloat() / hp.size / m)
-            val body = HeadPatch.Frame(mf.view, prep.toPhotoX(0f) * bw / aw, prep.toPhotoY(0f) * bh / ah, prep.side.toFloat() / prep.size * bw / aw)
             // i lineamenti dove sono nella foto: MediaPipe ritrova i punti del viso sulla testa resa in creta
             val win = HeadPatch.window(p); val cs = 512
             val made = runCatching { det(Bitmap.createBitmap(HeadPatch.clay(head, hg, nh, thr, r, win, cs), cs, cs, Bitmap.Config.ARGB_8888)) }.getOrDefault(emptyList())
@@ -3259,6 +3304,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             notes.add("Teste a parte: testa ${h + 1} saltata (${if (it is OutOfMemoryError) "memoria piena" else it.message}).")
         }
         report.put("teste_a_parte", js)
+        // di profilo TripoSR fa la testa a rovescio: la dà lo stampo
+        if (tpl != null && sf.side.isNotEmpty()) {
+            val ks = HandParts.slope(grid, n, thr, r); val jm = JSONArray()
+            for (p in sf.side) runCatching {
+                Stop.check(); withContext(Dispatchers.Main) { step(id, "Teste a parte: testa di profilo…") }
+                val m = HeadMold.build(tpl, p, body, grid, n, thr, r, sf.hair); val o = JSONObject().put("messa", m != null); jm.put(o)
+                if (m != null) { o.put("errore", m.fit.err.toDouble()).put("cranio", m.grown.toDouble()).put("celle", HeadMold.apply(grid, n, r, thr, m, ks)); molds.add(m) }
+            }.onFailure { if (it is kotlinx.coroutines.CancellationException || it is Stop.Stopped) throw it; report.put("errore_stampo", it.message ?: "") }
+            report.put("teste_di_profilo", jm)
+            if (molds.isNotEmpty()) notes.add((if (molds.size == 1) "Una testa di profilo rifatta" else "${molds.size} teste di profilo rifatte") + " con la testa deformabile sui punti del viso: " +
+                "di profilo il motore non ci riesce. I capelli sono lisci, ma posizione e misura sono quelle della foto.")
+        }
         if (out.isNotEmpty()) notes.add((if (out.size == 1) "La testa era" else "${out.size} teste erano") + " troppo piccol${if (out.size == 1) "a" else "e"} per il motore: " +
             "generat${if (out.size == 1) "a" else "e"} a parte dal ritaglio a piena risoluzione e rimess${if (out.size == 1) "a" else "e"} al suo posto (si spegne in Opzioni → «Teste a parte»).")
         return out
@@ -3294,11 +3351,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Dal volume al modello stampabile, uguale per i motori del telefono (stesso sistema di riferimento). */
     private suspend fun finishModel(
-        id: String, grid0: FloatArray, n: Int, thr: Float, r: Float,
+        id: String, grid0: FloatArray, n0: Int, thr: Float, r: Float,
         base: ((FloatArray) -> FloatArray)?, dens: (FloatArray) -> FloatArray, genSeconds: Int?, sgMode: Boolean,
     ) {
         val j = jobs[id] ?: return
         val p = j.params
+        var n = n0   // le teste a parte possono infittire la griglia
         var baseOf = base ?: neutral
         // con più foto questa parte dura: ogni passaggio si vede (testo e percentuale), non resta ferma su «Superficie»
         val showP: (String, Float) -> Unit = { s, f ->
@@ -3315,7 +3373,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var solidFn: ((FloatArray) -> BooleanArray)? = null
         fun roomFor(bytesPerCell: Float): Boolean {
             val rt = Runtime.getRuntime()
-            return rt.maxMemory() - (rt.totalMemory() - rt.freeMemory()) > grid0.size * bytesPerCell
+            return rt.maxMemory() - (rt.totalMemory() - rt.freeMemory()) > grid.size * bytesPerCell
         }
         if (sgMode && solidShells) runCatching {
             // grid0 si salva per «Rielabora»: si ripara una copia
@@ -3398,14 +3456,19 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         var grafted: List<SrHead> = emptyList()
         if (!sgMode && sgHeadsOn && pc != null && depthEng.hasLandmarks) runCatching {
             if (!roomFor(14f)) { notesExtra.add("Teste a parte saltate: memoria insufficiente a ${n}³ (prova una griglia più bassa)."); return@runCatching }
-            if (grid === grid0) grid = grid0.copyOf()
-            grafted = srHeads(id, store.dir(id), pc, grid, n, thr, r, notesExtra, report)
-            if (grafted.isNotEmpty()) {
+            val sf = srFaces(id, pc, report) ?: return@runCatching
+            val m = finerGrid(n, r, pc, sf)
+            if (m > n) { showP("Teste a parte: griglia più fitta (${m}³)…", 0f); grid = HeadPatch.regrid(grid, n, m); report.put("griglia_teste", m); n = m }
+            else if (grid === grid0) grid = grid0.copyOf()
+            val molds = ArrayList<HeadMold.Mold>()
+            grafted = srHeads(id, store.dir(id), pc, sf, grid, n, thr, r, molds, notesExtra, report)
+            if (grafted.isNotEmpty() || molds.isNotEmpty()) {
                 pc.straighten()
-                val inner = densFn; val whole = grid; val heads = grafted
+                val inner = densFn; val whole = grid; val heads = grafted; val nn = n
                 densFn = { pts ->
                     var o = inner(pts)
-                    for (hd in heads) o = HeadPatch.values(pts, o, whole, n, r, hd.place) { p ->
+                    for (md in molds) o = HeadMold.values(pts, o, whole, nn, r, md)
+                    for (hd in heads) o = HeadPatch.values(pts, o, whole, nn, r, hd.place) { p ->
                         val d = engine.query(hd.codes, p, wantDensity = true, wantColor = false).first!!; val c = FloatArray(3)
                         for (q in d.indices) { p.copyInto(c, 0, q * 3, q * 3 + 3); if (HeadPatch.filledNear(hd.filled, hd.n, r, c[0], c[1], c[2])) d[q] = HeadPatch.sample(hd.field, hd.n, r, c) }
                         d

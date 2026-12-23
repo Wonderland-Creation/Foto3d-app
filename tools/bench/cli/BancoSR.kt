@@ -51,8 +51,10 @@ private fun align(d: File, g: FloatArray, n: Int, thr: Float, r: Float): PhotoAl
 }
 
 private fun innesto(d: File, tpl: String) {
-    val c = File(d, "campo.txt").readText().trim().split(" "); val n = c[0].toInt(); val r = c[2].toFloat(); val thr = c[3].toFloat()
-    val g = fl(File(d, "campo.f32")); Printable.dropSpecks(g, n, thr); val g0 = g.copyOf()
+    val c = File(d, "campo.txt").readText().trim().split(" "); val nf = c[0].toInt(); val r = c[2].toFloat(); val thr = c[3].toFloat()
+    // G0 = griglia del motore come sul telefono (di serie 160), G1 = griglia dopo l'infittimento
+    val fine = fl(File(d, "campo.f32")); val e0 = System.getenv("G0")?.toInt() ?: nf; val n = System.getenv("G1")?.toInt() ?: e0
+    val g = HeadPatch.regrid(HeadPatch.regrid(fine, nf, e0), e0, n); Printable.dropSpecks(g, n, thr); val g0 = g.copyOf()
     val W = File(d, "foto.txt").readText().trim().split(" "); val faces = list(d, "viso").map { toPhoto(d, it) }; val hands = list(d, "mano").map { toPhoto(d, it) }
     val vb = align(d, g, n, thr, r); val fb = frame(d); println("corpo IoU %.3f".format(vb.flatIou))
     vb.flat.let { v -> File(d, "vista.txt").writeText("${v.dx} ${v.dy} ${v.hx} ${v.hy} ${v.au} ${v.bu} ${v.av} ${v.bv} ${fb[0]} ${fb[1]} ${fb[2]}") }
@@ -79,10 +81,18 @@ private fun innesto(d: File, tpl: String) {
         val t1 = System.currentTimeMillis(); if (System.getenv("SENZAM") == null) println("lato chiuso: ${HeadPatch.mend(hg, nh, thr, r, head, s)} celle, ${System.currentTimeMillis() - t1} ms")
         println("testa $h: IoU %.3f, riempite %d, scala %.3f, profondità %.3f, celle cambiate %d".format(vh.flatIou, fill, pl.k, pl.shift, HeadPatch.apply(g, n, r, thr, pl, hg, nh))); done.add(Triple(pl, hg, nh))
     }
-    val cl = 2 * r / (n - 1)
+    // profili: punti in profilo_N.f32 (pixel della foto), capelli in capelli_N.f32 (x0, y0, passo, larghezza, altezza, 0/1)
+    val molds = ArrayList<HeadMold.Mold>(); val gs = HandParts.slope(g0, n, thr, r)
+    for (h in 0..3) { val pf = File(d, "profilo_$h.f32"); if (!pf.exists()) break
+        val hair = File(d, "capelli_$h.f32").takeIf { it.exists() }?.let { f -> val a = fl(f); HeadMold.Mask(a[0], a[1], a[2], a[3].toInt(), a[4].toInt(), BooleanArray(a[3].toInt() * a[4].toInt()) { a[5 + it] > 0.5f }) }
+        val t0 = System.currentTimeMillis(); val m = HeadMold.build(HeadFit.load(File(tpl))!!, fl(pf), HeadPatch.Frame(vb.flat, fb[0], fb[1], fb[2]), g0, n, thr, r, hair)
+        if (m == null) { println("profilo $h: non adattato"); continue }
+        put(File(d, "mesh_stampo.bin"), Mesh(m.fit.v, m.fit.tri))
+        println("profilo $h: errore %.3f, cranio ×%.2f, celle %d, %d ms".format(m.fit.err, m.grown, HeadMold.apply(g, n, r, thr, m, gs), System.currentTimeMillis() - t0)); molds.add(m) }
+    val cl = 2 * r / (nf - 1)
     val res = Printable.build(g, n, thr, r, PrintParams(null, "max", false, 0f, Up.PZ), colorFn = null, progress = { _, _ -> }, densityFn = { q ->
-        var o = FloatArray(q.size / 3) { i -> ShapeGuide.trilinear(g0, n, (q[i * 3] + r) / cl, (q[i * 3 + 1] + r) / cl, (q[i * 3 + 2] + r) / cl) }
-        for ((pl, hg, nh) in done) o = HeadPatch.values(q, o, g, n, r, pl) { p -> val e = FloatArray(3); FloatArray(p.size / 3) { i -> p.copyInto(e, 0, i * 3, i * 3 + 3); HeadPatch.sample(hg, nh, r, e) } }; o })
+        var o = FloatArray(q.size / 3) { i -> ShapeGuide.trilinear(fine, nf, (q[i * 3] + r) / cl, (q[i * 3 + 1] + r) / cl, (q[i * 3 + 2] + r) / cl) }
+        for ((pl, hg, nh) in done) o = HeadPatch.values(q, o, g, n, r, pl) { p -> val e = FloatArray(3); FloatArray(p.size / 3) { i -> p.copyInto(e, 0, i * 3, i * 3 + 3); HeadPatch.sample(hg, nh, r, e) } }; for (m in molds) o = HeadMold.values(q, o, g, n, r, m); o })
     put(File(d, "mesh_innesto.bin"), Mesh(res.world, res.mesh.idx)); println(res.warnings)
     // com'è nell'app: anche il rilievo dalle normali della foto
     val nm = listOf("moge_b", "sapiens").map { File(d, "normali_$it.f32") }.firstOrNull { it.exists() }?.let { NormalMap.unpack(fl(it)) } ?: return
@@ -90,8 +100,8 @@ private fun innesto(d: File, tpl: String) {
     val inP: (Float, Float) -> Boolean = { u, v -> val e = 0.012f * maxOf(k[6], k[7]); val x = fb[0] + u * fb[2]; val y = fb[1] + v * fb[2]; x >= e && y >= e && x <= k[6] - 1 - e && y <= k[7] - 1 - e }
     var cur = vb; val cell = 2f * r / (n - 1)
     val dens = { q: FloatArray ->
-        var o = FloatArray(q.size / 3) { i -> ShapeGuide.trilinear(g0, n, (q[i * 3] + r) / cl, (q[i * 3 + 1] + r) / cl, (q[i * 3 + 2] + r) / cl) }
-        for ((pl, hg, nh) in done) o = HeadPatch.values(q, o, g, n, r, pl) { p -> val e = FloatArray(3); FloatArray(p.size / 3) { i -> p.copyInto(e, 0, i * 3, i * 3 + 3); HeadPatch.sample(hg, nh, r, e) } }; o }
+        var o = FloatArray(q.size / 3) { i -> ShapeGuide.trilinear(fine, nf, (q[i * 3] + r) / cl, (q[i * 3 + 1] + r) / cl, (q[i * 3 + 2] + r) / cl) }
+        for ((pl, hg, nh) in done) o = HeadPatch.values(q, o, g, n, r, pl) { p -> val e = FloatArray(3); FloatArray(p.size / 3) { i -> p.copyInto(e, 0, i * 3, i * 3 + 3); HeadPatch.sample(hg, nh, r, e) } }; for (m in molds) o = HeadMold.values(q, o, g, n, r, m); o }
     for (mode in listOf("N", "F")) {
         val r2 = Printable.build(g, n, thr, r, PrintParams(null, "max", false, 0f, Up.PZ), colorFn = null, progress = { _, _ -> }, densityFn = dens,
             surfaceFn = { w, nor -> val st = maxOf(1, w.size / 3 / 60_000); val thin = { x: FloatArray -> FloatArray(((x.size / 3 + st - 1) / st) * 3) { x[(it / 3) * st * 3 + it % 3] } }
@@ -109,6 +119,20 @@ private fun innesto(d: File, tpl: String) {
 
 fun main(a: Array<String>) {
     if (a[0] == "ritagli") { ritagli(File(a[1])); return }
+    // profili <cartella> <capelli.f32> <misura minima> <script che prova i riquadri>: scrive profilo_N.f32
+    if (a[0] == "profili") {
+        val d = File(a[1]); val h = fl(File(a[2])); val hair = HeadMold.Mask(h[0], h[1], h[2], h[3].toInt(), h[4].toInt(), BooleanArray(h[3].toInt() * h[4].toInt()) { h[5 + it] > 0.5f })
+        val known = list(d, "viso").map { toPhoto(d, it) }.map { p -> val b = box(p, 1f); floatArrayOf((b[0] + b[2]) / 2, (b[1] + b[3]) / 2, maxOf(b[2] - b[0], b[3] - b[1])) }
+        var c = 0; for (k in 0..3) File(d, "profilo_$k.f32").delete()
+        HeadMold.looks(hair, known, a[3].toFloat()).forEachIndexed { i, l ->
+            File(d, "prove.txt").writeText(l.joinToString("\n") { "${it.cx} ${it.cy} ${it.side} ${it.deg}" })
+            ProcessBuilder("python3", a[4], d.path, File(d, "prove.txt").path, File(d, "prove").path).inheritIO().start().waitFor()
+            val hits = l.indices.mapNotNull { q -> File(d, "prove_$q.f32").takeIf { it.exists() }?.let { f -> l[q].back(fl(f), 512).also { f.delete() } } }
+            val p = HeadMold.agree(hits); println("chioma $i: ${l.size} prove, ${hits.size} visi, ${if (p == null) "niente" else "profilo trovato"}")
+            if (p != null) File(d, "profilo_${c++}.f32").writeBytes(ByteBuffer.allocate(p.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { it.asFloatBuffer().put(p) }.array())
+        }
+        return
+    }
     if (a[0] == "innesto") { innesto(File(a[1]), a[2]); return }
     val d = File(a[0]); val recipes = a[2].split(",")
     val c = File(d, "campo.txt").readText().trim().split(" "); val n = c[0].toInt(); val r = c[2].toFloat(); val thr = c[3].toFloat()

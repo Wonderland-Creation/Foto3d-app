@@ -31,6 +31,17 @@ class Landmarks(private val ctx: Context, private val face: File, private val ha
         }
     }
 
+    /** Come [faces], ma per tante immagini di fila: il modello si carica una volta sola. */
+    fun <T> facesMany(max: Int = 1, block: ((Bitmap) -> List<FloatArray>) -> T): T? {
+        if (!face.exists()) return null
+        val opts = FaceLandmarker.FaceLandmarkerOptions.builder()
+            .setBaseOptions(BaseOptions.builder().setModelAssetBuffer(buffer(face)).build())
+            .setRunningMode(RunningMode.IMAGE).setNumFaces(max).build()
+        return FaceLandmarker.createFromOptions(ctx, opts).use { fl ->
+            block { bmp -> fl.detect(BitmapImageBuilder(argb(bmp)).build()).faceLandmarks().map { pts -> flat(pts.map { Triple(it.x(), it.y(), it.z()) }, bmp.width, bmp.height) } }
+        }
+    }
+
     fun hands(bmp: Bitmap, max: Int = 2): List<FloatArray> {
         if (!hand.exists()) return emptyList()
         val img = BitmapImageBuilder(argb(bmp)).build()
