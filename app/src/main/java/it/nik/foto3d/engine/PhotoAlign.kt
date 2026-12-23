@@ -112,7 +112,7 @@ object PhotoAlign {
         // una foto vera è quasi sempre un po' dall'alto e da vicino, e il motore a volte inclina il pezzo: si cercano anche giro,
         // inclinazione e distanza della fotocamera (solo per le direzioni in gara)
         val top = dirs.maxOf { it.c.iou }
-        for (d in dirs) if (d.c.iou >= top - 0.10f) d.c = fine.tilted(d.c, s0(d.yA, d.yB, zA, zB, u0, u1, v0, v1))
+        for (d in dirs.sortedByDescending { it.c.iou }.take(4)) if (d.c.iou >= top - 0.10f) d.c = fine.tilted(d.c, s0(d.yA, d.yB, zA, zB, u0, u1, v0, v1))
         return dirs.map { it.c }
     }
 

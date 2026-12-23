@@ -2,6 +2,7 @@ package it.nik.foto3d.mesh
 
 import kotlin.math.abs
 import kotlin.math.exp
+import kotlin.math.floor
 import kotlin.math.hypot
 import kotlin.math.ln
 import kotlin.math.max
@@ -448,17 +449,92 @@ object Sculpt {
         val mu = (2 * Math.PI / lowWave).let { (it * it).toFloat() }
         val low = screenedSmooth(h, use, adj, null, mu)
         val edge = rings(use, adj, GROW / 2)
-        var rel = 0.0
+        val d = FloatArray(nv * 3); var rel = 0.0
         for (v in 0 until nv) {
             if (!use[v]) continue
             val t = edge[v] / (GROW / 2f)
             val dd = maxDisp * tanh((h[v] - low[v]) / maxDisp) * t * t * (3 - 2 * t)
-            m.pos[v * 3] += dd * nor[v * 3]; m.pos[v * 3 + 1] += dd * nor[v * 3 + 1]; m.pos[v * 3 + 2] += dd * nor[v * 3 + 2]
+            for (q in 0..2) d[v * 3 + q] = dd * nor[v * 3 + q]
             if (w[v] > 0.3f) rel += abs(dd)
         }
-        return ShadeReport(true, cnt, ns.agreement, "", (rel / cnt).toFloat())
+        val sheet = carryBacks(m, nor, adj, w, d)
+        // una carrozzeria: tutta lamiera, gli orli si accavallano e di dettaglio non ce n'è. Meglio la forma del motore
+        if (sheet > MAX_SHEET) return ShadeReport(false, cnt, 0f, "pezzo di lamiera sottile (${(sheet * 100).toInt()}% della parte vista)")
+        for (v in 0 until nv) if (!fixed[v]) for (q in 0..2) m.pos[v * 3 + q] += d[v * 3 + q]
+        return ShadeReport(true, cnt, ns.agreement, if (sheet > 0.01f) "sottile ${(sheet * 100).toInt()}%" else "", (rel / cnt).toFloat())
     }
 
+    /**
+     * Parti sottili (lamiere, orecchie, falde): la faccia che la foto vede si sposta e quella dietro la segue dello stesso
+     * vettore. Senza, la faccia davanti spinta in dentro usciva dall'altra parte e la lamiera si rovesciava. [d] = spostamenti
+     * (xyz per vertice), cambiati sul posto; [w] = quanto la foto vede ogni vertice. Torna la quota sottile di quel che si vede.
+     */
+    private fun carryBacks(m: Mesh, nor: FloatArray, adj: Adjacency, w: FloatArray, d: FloatArray): Float {
+        val nv = m.vCount
+        // vertici per cella della griglia (tabella a liste)
+        val size = 1 shl 20; val head = IntArray(size) { -1 }; val next = IntArray(nv)
+        fun key(x: Float, y: Float, z: Float) = ((floor(x).toInt() * 73856093) xor (floor(y).toInt() * 19349663) xor (floor(z).toInt() * 83492791)) and (size - 1)
+        for (v in 0 until nv) { val k = key(m.pos[v * 3], m.pos[v * 3 + 1], m.pos[v * 3 + 2]); next[v] = head[k]; head[k] = v }
+        /** Il vertice della faccia opposta dietro a [v], entro [SHEET] celle; -1 = lì è pieno. */
+        fun behind(v: Int): Int {
+            val nx = nor[v * 3]; val ny = nor[v * 3 + 1]; val nz = nor[v * 3 + 2]
+            var s = 0.5f
+            while (s <= SHEET) {
+                val px = m.pos[v * 3] - s * nx; val py = m.pos[v * 3 + 1] - s * ny; val pz = m.pos[v * 3 + 2] - s * nz
+                var best = -1; var bd = 0.9f
+                for (a in -1..1) for (b in -1..1) for (c in -1..1) {
+                    var u = head[key(px + a, py + b, pz + c)]
+                    while (u >= 0) {
+                        if (nor[u * 3] * nx + nor[u * 3 + 1] * ny + nor[u * 3 + 2] * nz < -0.3f) {
+                            val ex = m.pos[u * 3] - px; val ey = m.pos[u * 3 + 1] - py; val ez = m.pos[u * 3 + 2] - pz
+                            val e = sqrt(ex * ex + ey * ey + ez * ez); if (e < bd) { bd = e; best = u }
+                        }
+                        u = next[u]
+                    }
+                }
+                if (best >= 0) return best
+                s += 0.5f
+            }
+            return -1
+        }
+        // chi segue (faccia meno vista) prende lo spostamento medio di chi ha davanti
+        val sum = FloatArray(nv * 3); val k = FloatArray(nv); val thin = BooleanArray(nv); var any = false
+        var seen = 0; var slim = 0
+        for (v in 0 until nv) {
+            if (w[v] <= 0.05f) continue
+            seen++
+            val u = behind(v); if (u < 0) continue
+            slim++
+            thin[v] = true; thin[u] = true
+            if (w[u] >= w[v]) continue
+            any = true
+            for (q in 0..2) sum[u * 3 + q] += w[v] * d[v * 3 + q]; k[u] += w[v]
+        }
+        val share = slim.toFloat() / max(1, seen)
+        if (!any) return share
+        // e chi segue ma non è stato centrato da nessuno guarda quelli vicini
+        for (v in 0 until nv) if (!thin[v] && w[v] <= 0.05f && behind(v).let { it >= 0 && w[it] > 0.05f }) thin[v] = true
+        repeat(3) {
+            val fill = IntList(256)
+            for (v in 0 until nv) if (thin[v] && k[v] == 0f && w[v] <= 0.05f) for (q in adj.vStart[v] until adj.vStart[v + 1]) if (k[adj.vNb[q]] > 0f) { fill.add(v); break }
+            for (v in fill.toArray()) { var kk = 0f; val a = FloatArray(3)
+                for (q in adj.vStart[v] until adj.vStart[v + 1]) { val u = adj.vNb[q]; if (k[u] > 0f) { kk += 1f; for (c in 0..2) a[c] += sum[u * 3 + c] / k[u] } }
+                if (kk > 0f) { for (c in 0..2) sum[v * 3 + c] = a[c] / kk * 1e-3f; k[v] = 1e-3f } }
+        }
+        for (v in 0 until nv) if (k[v] > 0f) for (q in 0..2) d[v * 3 + q] = sum[v * 3 + q] / k[v]
+        // l'orlo fra le due facce si raccorda
+        repeat(2) {
+            val o = d.copyOf()
+            for (v in 0 until nv) if (thin[v]) { var c = 1; val a = floatArrayOf(d[v * 3], d[v * 3 + 1], d[v * 3 + 2])
+                for (q in adj.vStart[v] until adj.vStart[v + 1]) { val u = adj.vNb[q]; c++; for (e in 0..2) a[e] += d[u * 3 + e] }
+                for (e in 0..2) o[v * 3 + e] = a[e] / c }
+            o.copyInto(d)
+        }
+        return share
+    }
+
+    private const val MAX_SHEET = 0.4f    // quota di lamiera oltre la quale il rilievo dalle normali non si fa
+    private const val SHEET = 5f          // celle: più sottile di così è una lamiera e le due facce si muovono insieme
     private const val FAR_COS = 0.5f      // oltre 60° di differenza la foto guarda un'altra cosa
     private const val NEAR_COS = 0.85f    // entro 32° è dettaglio vero
     private const val SOFT = 6            // passate per sfumare il peso

@@ -359,7 +359,8 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
   (TripoSR) usa ancora la vista dritta (`Fit.flat`).
 - **Rilievo dalle normali** (`Sculpt.normalRelief`): con la foto al posto sbagliato peggiorava la forma, con quella giusta la
   migliora ovunque. In più: niente cicatrici (lo spostamento si spegne da solo oltre la zona vista), poco peso accanto ai
-  salti di profondità e dove la normale della foto è lontanissima da quella del pezzo. Due giri: 120 archi, poi 60. Media su
+  salti di profondità e dove la normale della foto è lontanissima da quella del pezzo. Nelle parti sottili le due facce si muovono insieme, e sulle
+  carrozzerie (tutta lamiera) il rilievo non si fa. Due giri: 120 archi, poi 60. Media su
   cinque teste e statue, sul davanti: F-score 1% +4, normali +0,011 (Lee Perry-Smith F-score da 68 a 80).
 - **Rete delle normali per gli oggetti**: MoGe-2 non era mai arrivata nella release degli aiuti, e gli oggetti finivano alla
   rete addestrata sulle persone. Ora si converte dai pesi originali (`tools/normali.py`); se manca, niente rilievo.

@@ -51,7 +51,7 @@ object Printable {
     const val DEFAULT_MAX_MM = 80f
     // molto negativo: i vertici della base cadono esattamente sul piano di taglio
     private const val OUT = -1e6f
-    // rilievo dalle normali: larghezza (in archi) oltre la quale decide il motore, un giro per numero. Misurato sul banco
+    // rilievo dalle normali: larghezza (in archi, con la griglia a 257) oltre la quale decide il motore, un giro per numero. Misurato sul banco
     private val RELIEF_WAVES = floatArrayOf(120f, 60f)
 
     /**
@@ -211,7 +211,7 @@ object Printable {
                 val ns = normalFn(FloatArray(mesh.pos.size) { toW(mesh.pos[it]) }, nor)
                 if (ns == null) { note = "foto non allineata al modello"; break }
                 if (ns.agreement < 0.5f) { note = "le normali della rete non vanno d'accordo con la forma (accordo ${(ns.agreement * 100).roundToInt()}%)"; break }
-                val rep = Sculpt.normalRelief(mesh, nor, adj, fixed, ns, normalStrength, maxCells, wave)
+                val rep = Sculpt.normalRelief(mesh, nor, adj, fixed, ns, normalStrength, maxCells, wave * n / 257f)
                 if (!rep.used) { note = rep.note; break }
                 if (points == 0) agree = ns.agreement
                 points = rep.vertices; relief += rep.relief * mmPerCell

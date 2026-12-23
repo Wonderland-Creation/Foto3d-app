@@ -239,8 +239,7 @@ class Truth:
 
 
 # nome, forza, limite mm, onda lenta (archi), coseno sotto cui la foto non conta, sfumatura al bordo (archi; negativa = senza togliere prima la parte lenta; 99 = rilievo senza cicatrici)
-VARIANTI = [("s120", 1.0, 1.2, "120", 0.25, 99), ("s120_60", 1.0, 1.2, "120/60", 0.25, 99), ("s120_60_60", 1.0, 1.2, "120/60/60", 0.25, 99),
-            ("s240_60", 1.0, 1.2, "240/60", 0.25, 99), ("s180_90_60", 1.0, 1.2, "180/90/60", 0.25, 99)]
+VARIANTI = [("s120", 1.0, 1.2, "120", 0.25, 99), ("s120_60", 1.0, 1.2, "120/60", 0.25, 99)]
 
 
 def run(cmd, what, d):

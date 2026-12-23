@@ -107,7 +107,7 @@ private fun forma(d: File) {
         val f = File(d, "normali_${t[1]}.f32"); if (!f.exists()) continue
         val m = Mesh(cells.copyOf(), base.idx)
         // onde: una per giro («120/60» = due giri, il secondo più stretto)
-        for (onda in t[4].split("/").map { it.toFloat() }) {
+        for (onda in t[4].split("/").map { it.toFloat() * n / 257f }) {
             val nor = Sculpt.vertexNormals(m)
             val sm = NormalAlign.targets(FloatArray(m.pos.size) { m.pos[it] * cell - r }, nor, fit.view, ph.mask, 2.5f * cell, ph.toPhoto, normalMap(f), t[5].toFloat())
             if (sm.agreement < 0.5f) { println("${t[0]}: saltato, accordo ${sm.agreement}"); break }
