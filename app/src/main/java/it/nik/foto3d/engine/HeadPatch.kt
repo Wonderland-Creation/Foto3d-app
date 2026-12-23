@@ -16,7 +16,9 @@ import kotlin.math.sqrt
  *  1. dai 478 punti del viso si disegna la sagoma della testa ([Shape]): ovale di viso e capelli, nel verso in cui è inclinata, più il
  *     collo che si stringe; dove la foto finisce o c'è una mano l'ovale si stringe, altrove valgono i capelli veri dello scontorno;
  *  2. TripoSR la genera da sola;
- *  3. la testa torna al suo posto ([Placement]): posizione e scala dai pixel della foto, che legano le due forme, profondità dal
+ *  3. i lineamenti si riportano dove sono nella foto ([Warp]): TripoSR guarda con la prospettiva e naso, bocca e mento gli escono fino a
+ *     un decimo di viso più in alto. Si rende la testa in creta ([clay]), MediaPipe ci ritrova i suoi punti e la differenza la corregge;
+ *  4. la testa torna al suo posto ([Placement]): posizione e scala dai pixel della foto, che legano le due forme, profondità dal
  *     davanti del viso; nel volume prende il posto di quella piatta e sul collo sfuma nel corpo ([Placement.weight]).
  */
 object HeadPatch {
@@ -148,35 +150,115 @@ object HeadPatch {
     }
 
     /** Una testa al suo posto nel volume intero: punto del volume → punto della testa, e quanto vale lì. */
-    class Placement(val body: Frame, val head: Frame, val shape: Shape, val k: Float, val shift: Float) {
+    class Placement(val body: Frame, val head: Frame, val shape: Shape, val k: Float, val shift: Float, val warp: Warp? = null) {
+
         /** (x, y, z) del volume → (x, y, z) della testa in [o]; torna il peso (0 = la testa qui non c'entra). */
         fun map(x: Float, y: Float, z: Float, o: FloatArray): Float {
             val px = body.ox + body.view.u(x, y) * body.s; val py = body.oy + body.view.v(z) * body.s
             val w = shape.weight(px, py)
             if (w <= 0f) return 0f
-            val hv = head.view
-            val h = ((px - head.ox) / head.s - hv.bu) / hv.au; val zz = ((py - head.oy) / head.s - hv.bv) / hv.av
+            val hv = head.view; val dv = if (warp == null) ZERO else FloatArray(2).also { warp.at(px, py, it) }
+            val h = ((px + dv[0] - head.ox) / head.s - hv.bu) / hv.au; val zz = ((py + dv[1] - head.oy) / head.s - hv.bv) / hv.av
             val d = (x * body.dx + y * body.dy - shift) / k
             o[0] = d * head.dx + h * hv.hx; o[1] = d * head.dy + h * hv.hy; o[2] = zz
             return w
         }
     }
 
+    private val ZERO = FloatArray(2)
+
+    /**
+     * Dove cercare nella testa generata quello che nella foto sta in un pixel: spostamento liscio, zero lontano dal viso (la sagoma dei
+     * capelli combacia già). Tabella di [G]×[G] nodi attorno al viso.
+     */
+    class Warp(private val x0: Float, private val y0: Float, private val step: Float, private val g: FloatArray, val before: Float) {
+        fun at(x: Float, y: Float, o: FloatArray) {
+            val fx = (x - x0) / step; val fy = (y - y0) / step
+            if (fx < 0f || fy < 0f || fx >= G - 1f || fy >= G - 1f) { o[0] = 0f; o[1] = 0f; return }
+            val i = fx.toInt(); val j = fy.toInt(); val a = fx - i; val b = fy - j; val q = (j * G + i) * 2; val d = G * 2
+            for (c in 0..1) o[c] = (g[q + c] * (1 - a) + g[q + 2 + c] * a) * (1 - b) + (g[q + d + c] * (1 - a) + g[q + d + 2 + c] * a) * b
+        }
+        companion object { const val G = 72 }
+    }
+
+    /**
+     * [photo] = punti del viso nella foto, [made] = gli stessi punti ritrovati sulla testa generata, tutti e due in pixel della foto.
+     * null se non tornano (un altro viso, un errore di MediaPipe) o se sono già al loro posto.
+     */
+    fun warp(photo: FloatArray, made: FloatArray, w: Float): Warp? {
+        if (photo.size < 468 * 3 || made.size < 468 * 3) return null
+        val m = 468; val dx = FloatArray(m) { made[it * 3] - photo[it * 3] }; val dy = FloatArray(m) { made[it * 3 + 1] - photo[it * 3 + 1] }
+        val before = (0 until m).map { hypot(dx[it], dy[it]) / w }.average().toFloat()
+        if (before > MAX_MOVE || (0 until m).any { hypot(dx[it], dy[it]) > 2.5f * MAX_MOVE * w }) return null
+        var x0 = Float.MAX_VALUE; var x1 = -x0; var y0 = x0; var y1 = -x0
+        for (q in 0 until m) { x0 = min(x0, photo[q * 3]); x1 = max(x1, photo[q * 3]); y0 = min(y0, photo[q * 3 + 1]); y1 = max(y1, photo[q * 3 + 1]) }
+        val side = max(x1 - x0, y1 - y0) + 2.2f * FADE * w; val ox = (x0 + x1 - side) / 2; val oy = (y0 + y1 - side) / 2; val G = Warp.G; val st = side / (G - 1)
+        val g = FloatArray(G * G * 2)
+        for (j in 0 until G) for (i in 0 until G) {
+            val x = ox + i * st; val y = oy + j * st; var near = Float.MAX_VALUE
+            for (q in 0 until m) near = min(near, hypot(photo[q * 3] - x, photo[q * 3 + 1] - y))
+            val f = 1f - ease((near - 0.08f * w) / (FADE * w)); if (f <= 0f) continue
+            // fuori dal viso il nucleo si allarga: vale la media dei punti più vicini, non un punto solo
+            val s2 = SMOOTH * w + 0.5f * near; var a = 0.0; var b = 0.0; var c = 0.0
+            for (q in 0 until m) { val u = photo[q * 3] - x; val v = photo[q * 3 + 1] - y; val e = kotlin.math.exp(-(u * u + v * v - near * near) / (2.0 * s2 * s2)); a += e * dx[q]; b += e * dy[q]; c += e }
+            g[(j * G + i) * 2] = (f * a / c).toFloat(); g[(j * G + i) * 2 + 1] = (f * b / c).toFloat()
+        }
+        // la superficie non deve ripiegarsi: se lo spostamento cambia troppo in fretta si riduce tutto
+        var steep = 0f
+        for (j in 0 until G - 1) for (i in 0 until G - 1) for (c in 0..1) { val q = (j * G + i) * 2 + c
+            steep = max(steep, max(abs(g[q + 2] - g[q]), abs(g[q + G * 2] - g[q])) / st) }
+        if (steep > MAX_STEEP) for (q in g.indices) g[q] *= MAX_STEEP / steep
+        return Warp(ox, oy, st, g, before)
+    }
+
+    private const val FADE = 0.55f       // oltre il viso, in larghezze di viso, lo spostamento va a zero
+    private const val SMOOTH = 0.07f     // quanto è liscio dentro il viso
+    private const val MAX_MOVE = 0.2f    // spostamento medio oltre il quale i punti non sono credibili
+    private const val MAX_STEEP = 0.6f
+
+    /** Riquadro della foto (angolo e lato, pixel) da rendere con [clay]: il viso e un po' attorno. */
+    fun window(pts: FloatArray): FloatArray {
+        var x0 = Float.MAX_VALUE; var x1 = -x0; var y0 = x0; var y1 = -x0
+        for (q in 0 until 468) { x0 = min(x0, pts[q * 3]); x1 = max(x1, pts[q * 3]); y0 = min(y0, pts[q * 3 + 1]); y1 = max(y1, pts[q * 3 + 1]) }
+        val side = 1.9f * max(x1 - x0, y1 - y0); return floatArrayOf((x0 + x1 - side) / 2, (y0 + y1 - side) / 2, side)
+    }
+
+    /** La testa generata vista dalla foto, in creta con la luce dall'alto: [size]×[size] pixel ARGB del riquadro [win] ([window]). */
+    fun clay(f: Frame, field: FloatArray, n: Int, thr: Float, r: Float, win: FloatArray, size: Int = 512): IntArray {
+        val out = IntArray(size * size) { -0x1000000 or 0x282828 }; val v = f.view; val s = (n - 1) / (2f * r)
+        fun at(x: Float, y: Float, z: Float): Float { val i = (x + r) * s; val j = (y + r) * s; val k = (z + r) * s
+            return if (i < 0f || j < 0f || k < 0f || i > n - 1f || j > n - 1f || k > n - 1f) 0f else ShapeGuide.trilinear(field, n, i, j, k).coerceIn(0f, 2 * thr) }
+        java.util.stream.IntStream.range(0, size).parallel().forEach { b -> for (a in 0 until size) {
+            val px = win[0] + (a + 0.5f) * win[2] / size; val py = win[1] + (b + 0.5f) * win[2] / size
+            val d = front(f, field, n, thr, r, px, py) ?: continue
+            val h = ((px - f.ox) / f.s - v.bu) / v.au; val z = ((py - f.oy) / f.s - v.bv) / v.av
+            val x = d * f.dx + h * v.hx; val y = d * f.dy + h * v.hy; val e = 1.2f / s
+            val gx = at(x - e, y, z) - at(x + e, y, z); val gy = at(x, y - e, z) - at(x, y + e, z); val gz = at(x, y, z - e) - at(x, y, z + e)
+            val l = sqrt(gx * gx + gy * gy + gz * gz).coerceAtLeast(1e-6f); val sx = if (v.au >= 0f) 1f else -1f
+            val lit = ((gx * v.hx + gy * v.hy) * sx * -0.35f + gz * 0.5f + (gx * f.dx + gy * f.dy) * 0.8f) / l / 1.006f
+            val c = 0.2f + 0.8f * lit.coerceIn(0f, 1f)
+            out[b * size + a] = -0x1000000 or ((235 * c).toInt() shl 16) or ((200 * c).toInt() shl 8) or (180 * c).toInt()
+        } }
+        return out
+    }
+
     /**
      * Posa: la scala dai pixel, la profondità portando il davanti del viso della testa su quello del volume (mediana sui punti del
      * viso [pts], in pixel della foto). null se il viso non incontra le due forme.
      */
-    fun place(body: Frame, field: FloatArray, n: Int, head: Frame, headField: FloatArray, nh: Int, thr: Float, r: Float, shape: Shape, pts: FloatArray): Placement? {
+    fun place(body: Frame, field: FloatArray, n: Int, head: Frame, headField: FloatArray, nh: Int, thr: Float, r: Float, shape: Shape, pts: FloatArray,
+              warp: Warp? = null): Placement? {
         val k = body.unit / head.unit
-        val l = ArrayList<Float>(); val a1 = ArrayList<Float>(); val a2 = ArrayList<Float>()
+        val dv = FloatArray(2); val l = ArrayList<Float>(); val a1 = ArrayList<Float>(); val a2 = ArrayList<Float>()
         for (q in 0 until 468 step 3) {
             val a = front(body, field, n, thr, r, pts[q * 3], pts[q * 3 + 1]) ?: continue
-            val b = front(head, headField, nh, thr, r, pts[q * 3], pts[q * 3 + 1]) ?: continue
+            warp?.at(pts[q * 3], pts[q * 3 + 1], dv)
+            val b = front(head, headField, nh, thr, r, pts[q * 3] + dv[0], pts[q * 3 + 1] + dv[1]) ?: continue
             l.add(a - k * b); a1.add(b); a2.add(-pts[q * 3 + 2])
         }
         // viso all'incavo (di profilo, o ritagliato male, TripoSR a volte lo fa a rovescio) o piatto: meglio quello di prima
         if (l.size < 40 || corr(a1, a2) < MIN_RELIEF) return null
-        l.sort(); return Placement(body, head, shape, k, l[l.size / 2])
+        l.sort(); return Placement(body, head, shape, k, l[l.size / 2], warp)
     }
 
     /** Quanto il rilievo del viso generato segue quello dei punti di MediaPipe (correlazione), perché la testa si possa usare. */

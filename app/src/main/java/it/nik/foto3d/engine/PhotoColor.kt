@@ -312,6 +312,7 @@ class PhotoColor(
      * [world], [nor] = superficie del modello e sue normali. Da qui dipendono rilievo e colori: da 3 mm di errore su 80 a meno di uno.
      */
     fun refineMain(world: FloatArray, nor: FloatArray, nm: NormalMap) {
+        if (straight) return
         val ph = views.firstOrNull { it.isMain } ?: return
         val f = fits[ph] ?: return
         val n = world.size / 3; val st = max(1, n / 60_000)
@@ -320,6 +321,16 @@ class PhotoColor(
             thin(world), thin(nor), nm, photoMap(ph)))
         mainRivals = emptyList()
     }
+
+    /**
+     * Foto principale con la fotocamera dritta, e resta così: le teste a parte ([HeadPatch]) si innestano su quella vista, pixel per
+     * pixel. Con la vista inclinata di [refineMain] rilievo e colori del viso cadrebbero qualche centesimo di viso più in là.
+     */
+    fun straighten() {
+        val ph = views.firstOrNull { it.isMain } ?: return
+        fits[ph]?.let { fits[ph] = Fit(it.flat, it.flatIou) }; mainRivals = emptyList(); straight = true
+    }
+    var straight = false; private set
 
     /** La vista della foto principale (dopo [prime] e [refineMain]) per il rapporto di prova: giro e inclinazione in gradi, vicinanza, sagoma. */
     fun mainView(): FloatArray? = fits.entries.firstOrNull { it.key.isMain }?.value?.let { f ->

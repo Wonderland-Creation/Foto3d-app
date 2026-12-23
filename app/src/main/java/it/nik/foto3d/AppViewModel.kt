@@ -3231,7 +3231,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (fit.flatIou < 0.8f) { o.put("esito", "non combacia"); return@runCatching }
             val head = HeadPatch.Frame(fit.flat, x0 + hp.toPhotoX(0f) / m, y0 + hp.toPhotoY(0f) / m, hp.side.toFloat() / hp.size / m)
             val body = HeadPatch.Frame(mf.view, prep.toPhotoX(0f) * bw / aw, prep.toPhotoY(0f) * bh / ah, prep.side.toFloat() / prep.size * bw / aw)
-            val pl = HeadPatch.place(body, grid, n, head, hg, nh, thr, r, shape, p)
+            // i lineamenti dove sono nella foto: MediaPipe ritrova i punti del viso sulla testa resa in creta
+            val win = HeadPatch.window(p); val cs = 512
+            val made = runCatching { det(Bitmap.createBitmap(HeadPatch.clay(head, hg, nh, thr, r, win, cs), cs, cs, Bitmap.Config.ARGB_8888)) }.getOrDefault(emptyList())
+                .map { g -> FloatArray(g.size) { i -> val z = win[2] / cs; when (i % 3) { 0 -> win[0] + g[i] * z; 1 -> win[1] + g[i] * z; else -> g[i] * z } } }
+                .minByOrNull { g -> kotlin.math.hypot(g[3] - p[3], g[4] - p[4]) }
+            val warp = made?.let { HeadPatch.warp(p, it, shape.w) }
+            o.put("lineamenti_spostati", warp?.before?.toDouble() ?: JSONObject.NULL).put("viso_ritrovato", made != null)
+            val pl = HeadPatch.place(body, grid, n, head, hg, nh, thr, r, shape, p, warp)
             if (pl == null) {
                 o.put("esito", "scartata"); notes.add("Teste a parte: ${if (small.size > 1) "la testa ${h + 1}" else "la testa"} generata da sola non era un viso credibile, tenuta quella di prima.")
                 return@runCatching
@@ -3239,7 +3246,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val filled = BooleanArray(hg.size)
             if (tpl != null) {
                 val was = hg.copyOf()
-                val pp = FloatArray(p.size) { i -> when (i % 3) { 0 -> (p[i] - head.ox) / head.s; 1 -> (p[i] - head.oy) / head.s; else -> p[i] / head.s } }
+                val g = if (warp != null) made else p   // la testa di riempimento segue i lineamenti com'erano, si spostano insieme
+                val pp = FloatArray(g.size) { i -> when (i % 3) { 0 -> (g[i] - head.ox) / head.s; 1 -> (g[i] - head.oy) / head.s; else -> g[i] / head.s } }
                 o.put("celle_riempite", HeadPatch.fill(tpl, pp, hg, nh, thr, r, fit.flat, hp.mask, inCrop))
                 for (q in hg.indices) if (hg[q] != was[q]) filled[q] = true
             }
@@ -3392,6 +3400,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (grid === grid0) grid = grid0.copyOf()
             grafted = srHeads(id, store.dir(id), pc, grid, n, thr, r, notesExtra, report)
             if (grafted.isNotEmpty()) {
+                pc.straighten()
                 val inner = densFn; val whole = grid; val heads = grafted
                 densFn = { pts ->
                     var o = inner(pts)
@@ -3586,7 +3595,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             report.put("capelli", JSONObject().put("triangoli", hair.hairTris).put("quota", hair.share.toDouble()))
         }
         // per la texture dalle foto (GLB): da mm di stampa a coordinate modello, dove le foto sono allineate
-        if (pc != null) runCatching { saveTexTransform(dir, res.toPrint, n, sgMode, res.mesh) }
+        if (pc != null) runCatching { saveTexTransform(dir, res.toPrint, n, sgMode, res.mesh, pc.straight) }
         val warn = ArrayList(res.warnings)
         warn.addAll(0, notesExtra)
         if (!j.segmented) warn.add(0, "Scontorno non riuscito: usata la foto intera, il risultato può contenere lo sfondo.")
@@ -4446,7 +4455,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return BooleanArray(m.tCount) { b[nl + 1 + it].toInt() != 0 }
     }
 
-    private fun saveTexTransform(dir: File, toPrint: (FloatArray) -> FloatArray, n: Int, sgMode: Boolean, mesh: Mesh) {
+    private fun saveTexTransform(dir: File, toPrint: (FloatArray) -> FloatArray, n: Int, sgMode: Boolean, mesh: Mesh, straight: Boolean) {
         val o = toPrint(floatArrayOf(0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f, 0f, 0f, 0f, 1f))
         // colonne della matrice avanti
         val m = DoubleArray(9)
@@ -4457,7 +4466,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             (m[4] * m[8] - m[5] * m[7]) / det, (m[2] * m[7] - m[1] * m[8]) / det, (m[1] * m[5] - m[2] * m[4]) / det,
             (m[5] * m[6] - m[3] * m[8]) / det, (m[0] * m[8] - m[2] * m[6]) / det, (m[2] * m[3] - m[0] * m[5]) / det,
             (m[3] * m[7] - m[4] * m[6]) / det, (m[1] * m[6] - m[0] * m[7]) / det, (m[0] * m[4] - m[1] * m[3]) / det)
-        val js = JSONObject().put("n", n).put("sg", sgMode).put("impronta", meshPrint(mesh))
+        val js = JSONObject().put("n", n).put("sg", sgMode).put("impronta", meshPrint(mesh)).put("dritta", straight)
             .put("inv", JSONArray(inv.toList())).put("o", JSONArray(listOf(o[0].toDouble(), o[1].toDouble(), o[2].toDouble())))
         File(dir, "texfoto.json").writeText(js.toString())
     }
@@ -4493,6 +4502,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val pc = photoColorizer(dir, js.getInt("n"), js.optBoolean("sg")) ?: return null
         val world = toWorld(full.pos)
         pc.prime(world, col)
+        if (js.optBoolean("dritta")) pc.straighten()
         // stessa vista fine del modello: con le normali già calcolate, se ci sono
         runCatching {
             val f = File(dir, "normali.bin")

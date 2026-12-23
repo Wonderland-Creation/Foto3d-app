@@ -55,6 +55,7 @@ private fun innesto(d: File, tpl: String) {
     val g = fl(File(d, "campo.f32")); Printable.dropSpecks(g, n, thr); val g0 = g.copyOf()
     val W = File(d, "foto.txt").readText().trim().split(" "); val faces = list(d, "viso").map { toPhoto(d, it) }; val hands = list(d, "mano").map { toPhoto(d, it) }
     val vb = align(d, g, n, thr, r); val fb = frame(d); println("corpo IoU %.3f".format(vb.flatIou))
+    vb.flat.let { v -> File(d, "vista.txt").writeText("${v.dx} ${v.dy} ${v.hx} ${v.hy} ${v.au} ${v.bu} ${v.av} ${v.bv} ${fb[0]} ${fb[1]} ${fb[2]}") }
     val done = ArrayList<Triple<HeadPatch.Placement, FloatArray, Int>>()
     faces.forEachIndexed { h, p ->
         val t = File(d.path + "_testa$h"); if (!File(t, "campo.f32").exists()) return@forEachIndexed
@@ -62,10 +63,18 @@ private fun innesto(d: File, tpl: String) {
         val s = HeadPatch.shape(p, W[6].toInt(), W[7].toInt(), hands, faces.filterIndexed { i, _ -> i != h })!!
         val vh = align(t, hg, nh, thr, r); val fh = frame(t); val o = File(t, "origine.txt").readText().trim().split(" ").map { it.toFloat() }
         val tk = File(t, "foto.txt").readText().trim().split(" ").map { it.toInt() }
-        val pl = HeadPatch.place(HeadPatch.Frame(vb.flat, fb[0], fb[1], fb[2]), g0, n, HeadPatch.Frame(vh.flat, fh[0] + o[0], fh[1] + o[1], fh[2]), hg, nh, thr, r, s, p)
+        val head = HeadPatch.Frame(vh.flat, fh[0] + o[0], fh[1] + o[1], fh[2])
+        // la testa in creta per MediaPipe (creta.py scrive i punti ritrovati)
+        val win = HeadPatch.window(p); val fc = File(t, "creta.png"); val gen = File(t, "creta_punti.f32")
+        fun clay(name: String) { val im = java.awt.image.BufferedImage(512, 512, 1); im.setRGB(0, 0, 512, 512, HeadPatch.clay(head, hg, nh, thr, r, win), 0, 512); javax.imageio.ImageIO.write(im, "png", File(t, name)) }
+        val t0 = System.currentTimeMillis(); clay("creta.png"); println("creta: ${System.currentTimeMillis() - t0} ms")
+        ProcessBuilder("python3", "/tmp/claude-0/s/645663248385/scratchpad/creta.py", fc.path, gen.path).inheritIO().start().waitFor()
+        val made = if (gen.exists() && System.getenv("SENZA") == null) fl(gen).let { m -> FloatArray(m.size) { i -> val z = win[2] / 512; when (i % 3) { 0 -> win[0] + m[i] * z; 1 -> win[1] + m[i] * z; else -> m[i] * z } } } else null
+        val wp = made?.let { HeadPatch.warp(p, it, s.w) }; println("lineamenti: spostati in media di ${wp?.before} larghezze di viso")
+        val pl = HeadPatch.place(HeadPatch.Frame(vb.flat, fb[0], fb[1], fb[2]), g0, n, head, hg, nh, thr, r, s, p, wp)
         if (pl == null) { println("testa $h: IoU %.3f, scartata".format(vh.flatIou)); return@forEachIndexed }
         // i punti del viso nell'immagine preparata della testa, dagli stessi punti della foto
-        val pp = FloatArray(p.size) { i -> when (i % 3) { 0 -> (p[i] - fh[0] - o[0]) / fh[2]; 1 -> (p[i] - fh[1] - o[1]) / fh[2]; else -> p[i] / fh[2] } }
+        val pg = made ?: p; val pp = FloatArray(pg.size) { i -> when (i % 3) { 0 -> (pg[i] - fh[0] - o[0]) / fh[2]; 1 -> (pg[i] - fh[1] - o[1]) / fh[2]; else -> pg[i] / fh[2] } }
         val fill = HeadPatch.fill(HeadFit.load(File(tpl))!!, pp, hg, nh, thr, r, vh.flat, fl(File(t, "maschera.f32"))) { u, v -> val x = fh[0] + u * fh[2]; val y = fh[1] + v * fh[2]; x >= 0 && y >= 0 && x < tk[6] && y < tk[7] }
         println("testa $h: IoU %.3f, riempite %d, scala %.3f, profondità %.3f, celle cambiate %d".format(vh.flatIou, fill, pl.k, pl.shift, HeadPatch.apply(g, n, r, thr, pl, hg, nh))); done.add(Triple(pl, hg, nh))
     }
@@ -79,10 +88,22 @@ private fun innesto(d: File, tpl: String) {
     val k = W.map { it.toInt() }; val size = k[0]; val mask = fl(File(d, "maschera.f32")); val toP: (Float, Float, FloatArray) -> Unit = { u, v, o -> o[0] = fb[0] + u * fb[2]; o[1] = fb[1] + v * fb[2] }
     val inP: (Float, Float) -> Boolean = { u, v -> val e = 0.012f * maxOf(k[6], k[7]); val x = fb[0] + u * fb[2]; val y = fb[1] + v * fb[2]; x >= e && y >= e && x <= k[6] - 1 - e && y <= k[7] - 1 - e }
     var cur = vb; val cell = 2f * r / (n - 1)
-    val r2 = Printable.build(g, n, thr, r, PrintParams(null, "max", false, 0f, Up.PZ), colorFn = null, progress = { _, _ -> },
-        surfaceFn = { w, nor -> val st = maxOf(1, w.size / 3 / 60_000); val thin = { x: FloatArray -> FloatArray(((x.size / 3 + st - 1) / st) * 3) { x[(it / 3) * st * 3 + it % 3] } }; cur = PhotoAlign.refine(listOf(vb), mask, inP, thin(w), thin(nor), nm, toP) },
-        normalFn = { w, nor -> val t = Thresholds.reliefTrust(cur.iou); if (t <= 0.05f) null else NormalAlign.targets(w, nor, cur.view, mask, 2.5f * cell, toP, nm, grazing = 0.25f).also { if (t < 1f) for (v in it.vis.indices) it.vis[v] *= t } })
-    put(File(d, "mesh_innestoN.bin"), Mesh(r2.world, r2.mesh.idx)); println("IoU ${cur.iou} ${r2.warnings}")
+    val dens = { q: FloatArray ->
+        var o = FloatArray(q.size / 3) { i -> ShapeGuide.trilinear(g0, n, (q[i * 3] + r) / cl, (q[i * 3 + 1] + r) / cl, (q[i * 3 + 2] + r) / cl) }
+        for ((pl, hg, nh) in done) o = HeadPatch.values(q, o, g, n, r, pl) { p -> val e = FloatArray(3); FloatArray(p.size / 3) { i -> p.copyInto(e, 0, i * 3, i * 3 + 3); HeadPatch.sample(hg, nh, r, e) } }; o }
+    for (mode in listOf("N", "F")) {
+        val r2 = Printable.build(g, n, thr, r, PrintParams(null, "max", false, 0f, Up.PZ), colorFn = null, progress = { _, _ -> }, densityFn = dens,
+            surfaceFn = { w, nor -> val st = maxOf(1, w.size / 3 / 60_000); val thin = { x: FloatArray -> FloatArray(((x.size / 3 + st - 1) / st) * 3) { x[(it / 3) * st * 3 + it % 3] } }
+                cur = PhotoAlign.refine(listOf(vb), mask, inP, thin(w), thin(nor), nm, toP); val cv = cur.view
+                println("vista: inclinazione %.1f° vicinanza %.2f giro %.1f° IoU %.3f".format(Math.toDegrees(cv.pitch.toDouble()), cv.persp, Math.toDegrees(kotlin.math.atan2(cv.dy, cv.dx).toDouble()), cur.iou))
+                // di quanti pixel della foto si sposta il viso fra le due viste
+                for ((pl, _, _) in done) { val o = FloatArray(3); var sx = 0.0; var sy = 0.0; var c = 0; val tv = cv.toView(w)
+                    for (q in 0 until w.size / 3 step 7) { if (pl.map(w[q * 3], w[q * 3 + 1], w[q * 3 + 2], o) < 1f || nor[q * 3] * cv.dx + nor[q * 3 + 1] * cv.dy < 0.5f) continue
+                        sx += (cv.u(tv[q * 3], tv[q * 3 + 1]) - vb.flat.u(w[q * 3], w[q * 3 + 1])) * fb[2]; sy += (cv.v(tv[q * 3 + 2]) - vb.flat.v(w[q * 3 + 2])) * fb[2]; c++ }
+                    println("il viso si sposta di %.1f, %.1f px".format(sx / c, sy / c)) } },
+            normalFn = { w, nor -> NormalAlign.targets(w, nor, if (mode == "F") vb.flat else cur.view, mask, 2.5f * cell, toP, nm, grazing = 0.25f) })
+        put(File(d, "mesh_innesto$mode.bin"), Mesh(r2.world, r2.mesh.idx)); println("$mode ${r2.warnings}")
+    }
 }
 
 fun main(a: Array<String>) {
