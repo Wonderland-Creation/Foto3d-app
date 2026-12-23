@@ -292,6 +292,16 @@ object Printable {
         }
     }
 
+    /**
+     * Toglie subito dal volume (sul posto) i frammenti staccati: poche celle vaganti dietro o davanti al soggetto ingannano chi,
+     * prima della superficie, legge dove comincia e dove finisce la forma (guida, testa).
+     */
+    fun dropSpecks(field: FloatArray, n: Int, thr: Float): Int {
+        for (q in field.indices) field[q] -= thr
+        // anche se la memoria non basta il volume torna com'era
+        return try { keepMainBodies(field, n) } finally { for (q in field.indices) field[q] += thr }
+    }
+
     /** Componenti connesse (6-vicini) dei campioni interni: elimina quelle < 2% del totale. Ritorna quante, -1 se vuoto. */
     internal fun keepMainBodies(g: FloatArray, n: Int): Int {
         val label = IntArray(g.size)

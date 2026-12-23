@@ -7,16 +7,8 @@ class ThresholdsTest {
     @Test
     fun bandsAreOrdered() {
         assertTrue(Thresholds.DEPTH_MIN_AGREEMENT < Thresholds.DEPTH_FULL_TRUST)
-        assertTrue(Thresholds.HEAD_MIN_INSIDE < Thresholds.HEAD_GOOD_INSIDE)
-        assertTrue(Thresholds.HEAD_GOOD_INSIDE < Thresholds.HEAD_FULL_INSIDE)
-        listOf(Thresholds.DEPTH_MIN_AGREEMENT, Thresholds.DEPTH_FULL_TRUST, Thresholds.HEAD_MIN_INSIDE, Thresholds.HEAD_FULL_INSIDE,
+        listOf(Thresholds.DEPTH_MIN_AGREEMENT, Thresholds.DEPTH_FULL_TRUST, Thresholds.HEAD_MIN_INSIDE, Thresholds.HEAD_MIN_MISSING,
             Thresholds.HAND_MIN_INSIDE, Thresholds.EXTRA_VIEW_MIN_IOU, Thresholds.HEAD_FIT_MAX_ERROR).forEach { assertTrue(it in 0f..1f) }
-    }
-
-    @Test
-    fun headBandsDiffer() {
-        val labels = listOf(0.65f, 0.8f, 0.9f).map(Thresholds::headBand).toSet()
-        assertTrue(labels.size == 3)
     }
 
     /** Il LEGGIMI cita le soglie per nome: ogni nome citato deve esistere (si legge il file dal progetto). */

@@ -1071,9 +1071,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var aiutiDl by mutableStateOf<Float?>(null)
     var aiutiMsg by mutableStateOf("")
     private val aiutiUrl: String get() = BuildConfig.MODEL_URL.replace("/modello-v1", "/aiuti-v1")
-    /** profondità dalla foto sul davanti */
-    var guideDepth by mutableStateOf(prefs.getBoolean("guideDepth", true)); private set
-    fun updateGuideDepth(on: Boolean) { guideDepth = on; prefs.edit().putBoolean("guideDepth", on).apply() }
+    /**
+     * Profondità dalla foto sul davanti (e viso e mani fini, e le altre foto). Spenta di serie: misurata su 8 forme note
+     * (tools/bench, bench_tripoSR) peggiora quasi sempre il motore. Chiave nuova, così si spegne anche dove era accesa.
+     */
+    var guideDepth by mutableStateOf(prefs.getBoolean("guideDepth2", false)); private set
+    fun updateGuideDepth(on: Boolean) { guideDepth = on; prefs.edit().putBoolean("guideDepth2", on).apply() }
     /** viso: dettaglio ad alta risoluzione e rilievo in scala coi 478 punti */
     var guideFace by mutableStateOf(prefs.getBoolean("guideFace", true)); private set
     fun updateGuideFace(on: Boolean) { guideFace = on; prefs.edit().putBoolean("guideFace", on).apply() }
@@ -3308,53 +3311,63 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val inner = densFn; densFn = { pts -> inner(src(pts)) }
                 solidFn = solidFn?.let { f -> { pts -> f(src(pts)) } }
             }
-            if (out.faces.size >= 2) notesExtra.add(0, "Nella foto ci sono ${out.faces.size} persone: il motore vede tutta la scena in 224 px, " +
+            if (out.faces.size >= 2) notesExtra.add(0, "Nella foto ci sono ${out.faces.size} persone: il motore vede tutta la scena in ${if (sgMode) 224 else 512} px, " +
                 "quindi ogni viso ha poche decine di pixel. Per volti definiti: Immagini → «Leva lo sfondo» → scegli una persona → 3D.")
-            // testa completa dai punti del viso: riempie il retro e i lati che la foto non vede (solo aggiunge)
+            // testa completa dai punti del viso: riempie nuca, lati e la cima che la foto non vede (solo aggiunge)
             val tpl = if (guideHead && out.faces.isNotEmpty()) headTemplate() else null
             if (guideHead && out.faces.isNotEmpty() && tpl == null)
                 notesExtra.add("Testa dai punti del viso: serve la libreria pronta aggiornata (v5, con la testa deformabile).")
             if (tpl != null) {
                 show("Adatto la testa ai punti del viso…")
+                Printable.dropSpecks(grid, n, thr)
                 val k = HandParts.slope(grid, n, thr, r)
-                val guides = ArrayList<HeadFit.Guide>()
+                val mask = mf.photo.prep.mask; val seen = pc.insidePhoto(mf.photo)
+                val adds = ArrayList<(Float, Float, Float, Float) -> Float>()
                 out.faces.forEachIndexed { h, pts ->
                     val js = JSONObject()
                     val target = HeadFit.place(pts, mf.view, grid, n, thr, r)
                     val fit0 = target?.let { HeadFit.fit(tpl, it) }
                     // tutti i ~468 punti del viso per rifinire forme e posa (si tiene solo se migliora)
                     val fit = fit0?.let { f0 -> runCatching { HeadFit.refineDense(tpl, f0, target) }.getOrNull() ?: f0 }
-                    val agree = fit?.let { HeadFit.agreement(it, mf.view, mf.photo.prep.mask) } ?: 0f
+                    val agree = fit?.let { HeadFit.agreement(it, mf.view, mask) } ?: 0f
                     js.put("messa", fit != null).put("errore_punti", (fit?.err ?: -1f).toDouble()).put("accordo_sagoma", agree.toDouble())
                         .put("errore_punti_prima", (fit0?.err ?: -1f).toDouble()).put("punti_densi", fit?.densePoints ?: 0)
                         .put("errore_denso", (fit?.denseErr ?: -1f).toDouble())
                     fit?.let { f -> js.put("forme", JSONObject(f.topShapes(6).associate { it.first to it.second.toDouble() })) }
                     val tag = if (out.faces.size > 1) "Testa ${h + 1}" else "Testa"
                     when {
-                        fit == null -> notesExtra.add("$tag: non adattata (il viso non incontra il volume).")
+                        fit == null || target == null -> notesExtra.add("$tag: non adattata (il viso non incontra il volume).")
                         fit.err > Thresholds.HEAD_FIT_MAX_ERROR -> notesExtra.add("$tag: non usata, i punti del viso non tornano con una testa (errore ${(fit.err * 100).roundToInt()}%).")
-                        // la testa adattata ai punti è più affidabile della sagoma su cranio e nuca (capelli corti, colletto,
-                        // testa tagliata dal bordo): sotto il 60% è un'altra cosa, sopra si usa ritagliata sulla sagoma
+                        // sotto il 60% dentro la sagoma è un'altra cosa; sopra, dove sporge si stringe fin dentro la sagoma
                         agree < Thresholds.HEAD_MIN_INSIDE -> notesExtra.add("$tag: non usata, cadrebbe fuori dalla sagoma (${(agree * 100).roundToInt()}%).")
                         else -> {
-                            val g = HeadFit.guide(fit, mf.view, Thresholds.HEAD_STRENGTH, k, thr, mf.photo.prep.mask, pts)
-                            val ch = HeadFit.apply(grid, n, r, g)
-                            val cut = HeadFit.lastRemoved
-                            if (cut > 0) notesExtra.add("$tag: tolta la «maschera» davanti al viso ($cut celle oltre la testa adattata).")
-                            guides.add(g); js.put("celle_aggiunte", ch).put("celle_tolte_viso", cut).put("fascia", Thresholds.headBand(agree))
-                            notesExtra.add("$tag: retro e lati completati dalla testa adattata ai punti del viso" +
-                                (if (fit.densePoints > 0) " (rifinita su ${fit.densePoints} punti)" else "") +
-                                " (accordo ${(agree * 100).roundToInt()}%: ${Thresholds.headBand(agree)}, " +
-                                "${ch} celle aggiunte; capelli e cappelli restano).")
+                            val eyes = ((target[33]?.get(2) ?: 0f) + (target[263]?.get(2) ?: 0f)) / 2
+                            val head = HeadFit.inside(fit, mf.view, mask, seen, eyes)
+                            val g = HeadFit.guide(head, mf.view, grid, n, r, k, thr, mask, seen)
+                            val gone = HeadFit.missing(grid, n, r, thr, g)
+                            js.put("profondita_motore", g.deep.toDouble()).put("manca", gone.toDouble())
+                            if (gone < Thresholds.HEAD_MIN_MISSING) notesExtra.add("$tag: quella del motore è già intera, lasciata com'è.")
+                            else {
+                                val ch = HeadFit.apply(grid, n, r, g, thr)
+                                adds.add { x, y, z, o -> g.value(x, y, z, o) }
+                                js.put("celle_aggiunte", ch)
+                                notesExtra.add("$tag: il motore ne aveva fatta solo una parte (mancava il ${(gone * 100).roundToInt()}%), nuca e lati completati " +
+                                    "con la testa adattata ai punti del viso" + (if (fit.densePoints > 0) " (rifinita su ${fit.densePoints} punti)." else "."))
+                            }
+                            HeadFit.crown(head, g, mf.view, grid, n, r, k, thr, mask, seen, eyes)?.let { c ->
+                                js.put("celle_calotta", HeadFit.apply(grid, n, r, c, thr))
+                                adds.add { x, y, z, o -> c.value(x, y, z, o) }
+                                notesExtra.add("$tag: il bordo della foto la taglia in alto, la cima è stata chiusa continuando i capelli.")
+                            }
                         }
                     }
                     report.put(if (out.faces.size > 1) "testa_${h + 1}" else "testa", js)
                 }
-                if (guides.isNotEmpty()) {
+                if (adds.isNotEmpty()) {
                     val inner = densFn
                     densFn = { pts ->
                         val o = inner(pts)
-                        for (q in 0 until pts.size / 3) for (g in guides) o[q] = g.value(pts[q * 3], pts[q * 3 + 1], pts[q * 3 + 2], o[q])
+                        for (q in 0 until pts.size / 3) for (f in adds) o[q] = f(pts[q * 3], pts[q * 3 + 1], pts[q * 3 + 2], o[q])
                         o
                     }
                 }

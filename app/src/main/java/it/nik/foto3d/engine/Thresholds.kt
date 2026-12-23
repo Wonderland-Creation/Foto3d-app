@@ -19,12 +19,8 @@ object Thresholds {
     const val HEAD_FIT_MAX_ERROR = 0.06f
     /** Quota minima della testa che cade dentro la sagoma della foto per usarla (sotto è un'altra cosa). */
     const val HEAD_MIN_INSIDE = 0.60f
-    /** Da qui la testa è «usata con discreta confidenza». */
-    const val HEAD_GOOD_INSIDE = 0.75f
-    /** Da qui la testa si usa intera, senza ritaglio sulla sagoma («dettaglio alto»). */
-    const val HEAD_FULL_INSIDE = 0.85f
-    /** Forza con cui la testa adattata riempie nuca e lati. */
-    const val HEAD_STRENGTH = 0.85f
+    /** Quota della testa (dalla nuca in su) che deve mancare al motore per completarla: sotto, la sua è già intera. */
+    const val HEAD_MIN_MISSING = 0.04f
 
     // ---- rilievo dalle normali
     /**
@@ -36,11 +32,4 @@ object Thresholds {
     // ---- mani
     /** Quota minima della mano ricostruita che cade nella sagoma; vale anche per separare le dita dalla foto. */
     const val HAND_MIN_INSIDE = 0.85f
-
-    /** Fascia di confidenza della testa, mostrata nelle note del modello. */
-    fun headBand(inside: Float): String = when {
-        inside >= HEAD_FULL_INSIDE -> "dettaglio alto"
-        inside >= HEAD_GOOD_INSIDE -> "discreta confidenza, ritagliata sulla sagoma"
-        else -> "da controllare: potrebbe richiedere ritocchi, ritagliata sulla sagoma"
-    }
 }

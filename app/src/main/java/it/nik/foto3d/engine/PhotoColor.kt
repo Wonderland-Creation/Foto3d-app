@@ -91,6 +91,9 @@ class PhotoColor(
     /** Una foto e come vede il volume (dopo prime), con la fotocamera dritta: serve alla guida della forma. [bestIou] = con la vista vera. */
     class MainFit(val photo: Photo, val view: ShapeGuide.View, val iou: Float, val bestIou: Float)
 
+    /** Pixel dell'immagine preparata che stanno davvero dentro la foto (fuori: il soggetto può continuare, ma non si sa come). */
+    fun insidePhoto(ph: Photo): (Float, Float) -> Boolean = { u, v -> inPhoto(ph, u, v) }
+
     fun mainFit(): MainFit? = allFits().firstOrNull { it.photo.isMain }
 
     /** Tutte le foto allineate al volume (la principale per prima): le altre guidano i lati e il retro. */
