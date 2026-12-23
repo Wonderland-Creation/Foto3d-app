@@ -42,6 +42,7 @@ import it.nik.foto3d.engine.Domain
 import it.nik.foto3d.engine.GuideRunner
 import it.nik.foto3d.engine.HandParts
 import it.nik.foto3d.engine.HeadFit
+import it.nik.foto3d.engine.HeadPatch
 import it.nik.foto3d.engine.Landmarks
 import it.nik.foto3d.engine.Likeness
 import it.nik.foto3d.engine.ShapeGuide

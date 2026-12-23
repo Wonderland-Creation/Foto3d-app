@@ -74,6 +74,15 @@ private fun innesto(d: File, tpl: String) {
         var o = FloatArray(q.size / 3) { i -> ShapeGuide.trilinear(g0, n, (q[i * 3] + r) / cl, (q[i * 3 + 1] + r) / cl, (q[i * 3 + 2] + r) / cl) }
         for ((pl, hg, nh) in done) o = HeadPatch.values(q, o, g, n, r, pl) { p -> val e = FloatArray(3); FloatArray(p.size / 3) { i -> p.copyInto(e, 0, i * 3, i * 3 + 3); HeadPatch.sample(hg, nh, r, e) } }; o })
     put(File(d, "mesh_innesto.bin"), Mesh(res.world, res.mesh.idx)); println(res.warnings)
+    // com'è nell'app: anche il rilievo dalle normali della foto
+    val nm = listOf("moge_b", "sapiens").map { File(d, "normali_$it.f32") }.firstOrNull { it.exists() }?.let { NormalMap.unpack(fl(it)) } ?: return
+    val k = W.map { it.toInt() }; val size = k[0]; val mask = fl(File(d, "maschera.f32")); val toP: (Float, Float, FloatArray) -> Unit = { u, v, o -> o[0] = fb[0] + u * fb[2]; o[1] = fb[1] + v * fb[2] }
+    val inP: (Float, Float) -> Boolean = { u, v -> val e = 0.012f * maxOf(k[6], k[7]); val x = fb[0] + u * fb[2]; val y = fb[1] + v * fb[2]; x >= e && y >= e && x <= k[6] - 1 - e && y <= k[7] - 1 - e }
+    var cur = vb; val cell = 2f * r / (n - 1)
+    val r2 = Printable.build(g, n, thr, r, PrintParams(null, "max", false, 0f, Up.PZ), colorFn = null, progress = { _, _ -> },
+        surfaceFn = { w, nor -> val st = maxOf(1, w.size / 3 / 60_000); val thin = { x: FloatArray -> FloatArray(((x.size / 3 + st - 1) / st) * 3) { x[(it / 3) * st * 3 + it % 3] } }; cur = PhotoAlign.refine(listOf(vb), mask, inP, thin(w), thin(nor), nm, toP) },
+        normalFn = { w, nor -> val t = Thresholds.reliefTrust(cur.iou); if (t <= 0.05f) null else NormalAlign.targets(w, nor, cur.view, mask, 2.5f * cell, toP, nm, grazing = 0.25f).also { if (t < 1f) for (v in it.vis.indices) it.vis[v] *= t } })
+    put(File(d, "mesh_innestoN.bin"), Mesh(r2.world, r2.mesh.idx)); println("IoU ${cur.iou} ${r2.warnings}")
 }
 
 fun main(a: Array<String>) {
