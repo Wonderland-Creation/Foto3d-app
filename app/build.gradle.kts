@@ -20,7 +20,9 @@ android {
         val build = (project.findProperty("versionCode") as String?)?.toIntOrNull() ?: 1
         versionCode = build
         versionName = "1.$build"
-        ndk { abiFilters += listOf("arm64-v8a") }
+        // (x86_64 solo per la prova del Banco sull'emulatore di GitHub: -PabiProva=x86_64)
+        ndk { abiFilters += listOf((project.findProperty("abiProva") as String?) ?: "arm64-v8a") }
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
         // da dove scaricare il modello del telefono senza Mac (lo imposta GitHub quando crea l'APK)
         val modelUrl = (project.findProperty("modelUrl") as String?) ?: ""
         buildConfigField("String", "MODEL_URL", "\"$modelUrl\"")
@@ -75,6 +77,9 @@ dependencies {
 
     // test JVM (senza telefono): catena di ripiego della memoria, superficie chiusa, soglie
     testImplementation("junit:junit:4.13.2")
+    // prova del Banco su un Android vero (emulatore, .github/workflows/banco2d.yml)
+    androidTestImplementation("androidx.test:runner:1.6.2")
+    androidTestImplementation("androidx.test.ext:junit:1.2.1")
 
     // IA sul telefono
     implementation("com.microsoft.onnxruntime:onnxruntime-android:1.32.0")

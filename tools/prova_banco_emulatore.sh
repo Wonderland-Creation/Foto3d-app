@@ -1,0 +1,23 @@
+#!/usr/bin/env bash
+# Installa app e prova sull'emulatore, le lancia e fotografa il Banco aperto sul disegno appena fatto.
+set -uo pipefail
+O=prova-banco; mkdir -p $O
+adb install -r -g "$(ls app/build/outputs/apk/debug/*.apk | head -1)"
+adb install -r "$(ls app/build/outputs/apk/androidTest/debug/*.apk | head -1)"
+adb logcat -c
+adb shell am instrument -w it.nik.foto3d.test/androidx.test.runner.AndroidJUnitRunner | tee $O/prova.txt
+adb logcat -d > $O/logcat.txt
+grep "BancoProva" $O/logcat.txt
+esito=0
+grep -q "^OK (" $O/prova.txt || { echo "::error title=Banco sull'emulatore::$(grep -m3 -E 'AssertionError|Exception|FAILURES|crash' $O/prova.txt | tr '\n' ' ')"; esito=1; }
+# un'altra app (qui la shell) non deve entrare
+adb shell content call --uri content://it.nik.foto3d.banco --method stato > $O/estraneo.txt 2>&1
+cat $O/estraneo.txt
+grep -q "riservato ad ALIAJ" $O/estraneo.txt || { echo "::error::Il Banco ha risposto a un'app senza firma"; esito=1; }
+# «Apri nel Banco»: la schermata vera
+id=$(grep -oE "disegno=[A-Za-z0-9_-]+" $O/logcat.txt | tail -1 | cut -d= -f2)
+adb shell am start -W -a it.nik.foto3d.BANCO -n it.nik.foto3d/.MainActivity --es disegno "$id"
+sleep 25; adb exec-out screencap -p > $O/banco-3d.png
+adb shell am start -W -n it.nik.foto3d/.banco.SvegliaActivity; sleep 2; adb exec-out screencap -p > $O/dopo-sveglia.png
+adb logcat -d -b crash > $O/crash.txt; grep -q "it.nik.foto3d" $O/crash.txt && { echo "::error::L'app si è chiusa con un errore"; head -40 $O/crash.txt; esito=1; }
+exit $esito

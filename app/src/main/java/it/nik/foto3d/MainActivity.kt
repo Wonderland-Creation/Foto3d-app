@@ -44,6 +44,11 @@ class MainActivity : ComponentActivity() {
 
     /** Foto condivise dalla galleria con "Condividi -> Foto3D"; file 3D (Apri con / Condividi) → visore. */
     private fun handleShare(i: Intent?) {
+        // da ALIAJ: «Apri nel Banco» su un disegno preciso
+        if (i?.action == AZIONE_BANCO) {
+            vm.openBanco(i.getStringExtra("disegno")?.takeIf { d -> d.matches(Regex("[\\w-]{1,64}")) })
+            return
+        }
         val single: Uri? = when (i?.action) {
             Intent.ACTION_VIEW -> i.data
             Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(i, Intent.EXTRA_STREAM, Uri::class.java)
@@ -51,8 +56,11 @@ class MainActivity : ComponentActivity() {
         }
         if (single != null) {
             val type = i?.type ?: contentResolver.getType(single) ?: ""
+            val nome = displayName(single)
+            // disegni e pezzi CAD si aprono nel Banco, le mesh nel visore
+            if (nome.substringAfterLast('.', "").lowercase() in setOf("dxf", "step", "stp")) { vm.openBancoFile(single, nome); return }
             if (i?.action == Intent.ACTION_VIEW || !type.startsWith("image/")) {
-                vm.openViewer(single, displayName(single))
+                vm.openViewer(single, nome)
                 return
             }
         }
@@ -63,6 +71,8 @@ class MainActivity : ComponentActivity() {
         }
         if (uris.isNotEmpty()) { vm.pickPhotos(uris); vm.screen = Screen.Home }
     }
+
+    companion object { const val AZIONE_BANCO = "it.nik.foto3d.BANCO" }
 
     private fun displayName(u: Uri): String {
         var name: String? = null

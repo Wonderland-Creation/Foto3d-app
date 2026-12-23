@@ -610,6 +610,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         screen = Screen.Viewer
     }
 
+    /** Disegno del Banco da mostrare appena la pagina è pronta (id), oppure file da importarci: {nome, testo}. */
+    var bancoDoc by mutableStateOf<String?>(null)
+    var bancoFile by mutableStateOf<String?>(null)
+
+    fun openBanco(id: String?) { bancoDoc = id; screen = Screen.Drawing }
+
+    /** DXF o STEP aperto da un'altra app: finisce nel Banco come disegno nuovo. */
+    fun openBancoFile(uri: Uri, name: String) {
+        viewModelScope.launch {
+            try {
+                val t = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { String(it.readBytes(), Charsets.UTF_8) } }
+                bancoFile = JSONObject().put("nome", name).put("testo", t).put("nuovo", true).toString()
+                screen = Screen.Drawing
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(ctx, "Non riesco a leggere «$name»: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     /** Un file dell'app (per esempio il pezzo estruso dal Banco 2D) nel visore. */
     fun openViewerFile(f: File, name: String) {
         viewerSource = ViewerSource(file = f, name = name)
