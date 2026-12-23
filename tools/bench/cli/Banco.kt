@@ -106,11 +106,14 @@ private fun forma(d: File) {
         val t = line.split(";").map { it.trim() }
         val f = File(d, "normali_${t[1]}.f32"); if (!f.exists()) continue
         val m = Mesh(cells.copyOf(), base.idx)
-        for (giro in 1..(t.getOrNull(7)?.toInt() ?: 1)) {
+        // onde: una per giro («120/60» = due giri, il secondo più stretto)
+        for (onda in t[4].split("/").map { it.toFloat() }) {
             val nor = Sculpt.vertexNormals(m)
             val sm = NormalAlign.targets(FloatArray(m.pos.size) { m.pos[it] * cell - r }, nor, fit.view, ph.mask, 2.5f * cell, ph.toPhoto, normalMap(f), t[5].toFloat())
             if (sm.agreement < 0.5f) { println("${t[0]}: saltato, accordo ${sm.agreement}"); break }
-            val rep = Sculpt.normalDetail(m, nor, adj, BooleanArray(m.vCount), sm, t[2].toFloat(), (t[3].toFloat() / mmPerCell).coerceIn(1.5f, 8f), t[4].toFloat(), t[6].toInt())
+val mx = (t[3].toFloat() / mmPerCell).coerceIn(1.5f, 8f)
+            val rep = if (t[6].toInt() == 99) Sculpt.normalRelief(m, nor, adj, BooleanArray(m.vCount), sm, t[2].toFloat(), mx, onda)
+                else Sculpt.normalDetail(m, nor, adj, BooleanArray(m.vCount), sm, t[2].toFloat(), mx, onda, t[6].toInt())
             println("%s: accordo %.3f, %d punti, rilievo medio %.3f mm %s".format(t[0], sm.agreement, rep.vertices, rep.relief * mmPerCell, rep.note))
         }
         save(File(d, "mesh_${t[0]}.bin"), FloatArray(m.pos.size) { m.pos[it] * cell - r }, m.idx)

@@ -406,6 +406,64 @@ object Sculpt {
         return ShadeReport(true, cnt, ns.agreement, "", (rel / cnt).toFloat())
     }
 
+    /**
+     * Rilievo dalle normali senza cicatrici. Come [normalDetail], ma: 1) dove la normale della foto è lontanissima da quella del
+     * pezzo (fianchi del naso, bordi che si coprono: lì la foto guarda un'altra cosa) conta poco o niente; 2) il peso sfuma da un
+     * vertice all'altro; 3) lo spostamento si calcola anche oltre la zona vista, dove la pendenza voluta è quella che c'è già,
+     * così si spegne da solo in [GROW] archi invece di fermarsi al bordo.
+     */
+    fun normalRelief(m: Mesh, nor: FloatArray, adj: Adjacency, fixed: BooleanArray, ns: NormalSample,
+                     strength: Float, maxDisp: Float, lowWave: Float = 120f): ShadeReport {
+        val nv = m.vCount
+        val cnt = (0 until nv).count { ns.vis[it] > 0.3f && !fixed[it] }
+        if (cnt < 500) return ShadeReport(false, cnt, 0f, "poche parti visibili nella foto")
+        var w = FloatArray(nv) { v ->
+            val dot = ns.tn[v * 3] * nor[v * 3] + ns.tn[v * 3 + 1] * nor[v * 3 + 1] + ns.tn[v * 3 + 2] * nor[v * 3 + 2]
+            val t = ((dot - FAR_COS) / (NEAR_COS - FAR_COS)).coerceIn(0f, 1f)
+            if (fixed[v]) 0f else ns.vis[v] * t * t * (3 - 2 * t)
+        }
+        // peso morbido: media coi vicini, ma mai più alto di com'era
+        val w0 = w; w = w.copyOf()
+        repeat(SOFT) {
+            val o = FloatArray(nv)
+            for (v in 0 until nv) { var a = w[v]; var k = 1; for (q in adj.vStart[v] until adj.vStart[v + 1]) { a += w[adj.vNb[q]]; k++ }; o[v] = min(w0[v], a / k) }
+            w = o
+        }
+        // zona di lavoro: quel che la foto vede più una fascia attorno
+        val use = BooleanArray(nv) { w[it] > 0.02f }
+        var front = IntList(1024); for (v in 0 until nv) if (use[v]) front.add(v)
+        repeat(GROW) {
+            val next = IntList(1024)
+            for (v in front.toArray()) for (q in adj.vStart[v] until adj.vStart[v + 1]) { val u = adj.vNb[q]; if (!use[u] && !fixed[u]) { use[u] = true; next.add(u) } }
+            front = next
+        }
+        val tn = FloatArray(nv * 3)
+        for (v in 0 until nv) {
+            val k = strength * w[v]
+            var x = nor[v * 3] + k * (ns.tn[v * 3] - nor[v * 3]); var y = nor[v * 3 + 1] + k * (ns.tn[v * 3 + 1] - nor[v * 3 + 1]); var z = nor[v * 3 + 2] + k * (ns.tn[v * 3 + 2] - nor[v * 3 + 2])
+            val l = sqrt(x * x + y * y + z * z).coerceAtLeast(1e-6f); x /= l; y /= l; z /= l
+            tn[v * 3] = x; tn[v * 3 + 1] = y; tn[v * 3 + 2] = z
+        }
+        val h = integrate(m, nor, tn, use, adj, FloatArray(nv) { if (use[it]) max(0.15f, w[it]) else 0f }, null)
+        val mu = (2 * Math.PI / lowWave).let { (it * it).toFloat() }
+        val low = screenedSmooth(h, use, adj, null, mu)
+        val edge = rings(use, adj, GROW / 2)
+        var rel = 0.0
+        for (v in 0 until nv) {
+            if (!use[v]) continue
+            val t = edge[v] / (GROW / 2f)
+            val dd = maxDisp * tanh((h[v] - low[v]) / maxDisp) * t * t * (3 - 2 * t)
+            m.pos[v * 3] += dd * nor[v * 3]; m.pos[v * 3 + 1] += dd * nor[v * 3 + 1]; m.pos[v * 3 + 2] += dd * nor[v * 3 + 2]
+            if (w[v] > 0.3f) rel += abs(dd)
+        }
+        return ShadeReport(true, cnt, ns.agreement, "", (rel / cnt).toFloat())
+    }
+
+    private const val FAR_COS = 0.5f      // oltre 60° di differenza la foto guarda un'altra cosa
+    private const val NEAR_COS = 0.85f    // entro 32° è dettaglio vero
+    private const val SOFT = 6            // passate per sfumare il peso
+    private const val GROW = 40           // archi oltre la zona vista in cui il rilievo si spegne
+
     /** Quanti archi separano ogni vertice usato dal bordo della zona usata (al massimo [limit]); 0 fuori. */
     private fun rings(use: BooleanArray, adj: Adjacency, limit: Int): IntArray {
         val d = IntArray(use.size) { if (use[it]) limit else 0 }

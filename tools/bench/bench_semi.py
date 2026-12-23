@@ -53,12 +53,15 @@ def main(sg, nets, rese, finali, d, out, cmd):
     if finali and Path(finali).exists():
         res["finali"] = next(iter(json.loads(Path(finali).read_text()).values()))
     e = B.Engine(sg)
+    e.so.enable_cpu_mem_arena = e.so.enable_mem_pattern = False   # se no il server resta senza memoria
+    tutti = {}
     cond = e.encode(B.prep_photo(rese / "foto.png", e.meta))
     tier = "q8n" if e.has("q8n") else "q8"
     for s in SEMI:
         early, sec = e.sample(cond, tier, PASSI, GUIDA, GETTONI, s, FERMATE)
         print(f"seme {s}: {sec:.0f} s", flush=True)
         for k, (lat, _) in early.items():
+            tutti[f"s{s}_p{k}"] = lat.astype(np.float16)
             t = time.time(); F, b = field(e, lat)
             for res_, G in (("97", F), ("49", F[::2, ::2, ::2])):
                 for ln, l in LIVELLI.items():
@@ -70,6 +73,7 @@ def main(sg, nets, rese, finali, d, out, cmd):
                     if res_ == "97":
                         res["stime"][n] = T.measure(*m, T.align(*m))
             print(f"  passo {k}: campo e misure {time.time() - t:.0f} s", flush=True)
+    np.savez_compressed(out.with_name(out.stem + "_latenti.npz"), **tutti)
     R.run(cmd, "misura", d)
     for n, s in R.photo_scores(d).items():
         res["stime"].setdefault(n, {})["foto"] = s

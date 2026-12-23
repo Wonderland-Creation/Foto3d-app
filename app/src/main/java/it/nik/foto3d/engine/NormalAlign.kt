@@ -2,6 +2,7 @@ package it.nik.foto3d.engine
 
 import it.nik.foto3d.mesh.NormalSample
 import kotlin.math.max
+import kotlin.math.min
 
 /**
  * Dalla mappa delle normali della rete alle normali volute per i punti del modello (Kotlin puro: app e banco di
@@ -30,6 +31,13 @@ object NormalAlign {
             cell[v] = if (gu in 0 until g && gv in 0 until g) gv * g + gu else -1
             if (cell[v] >= 0) front[cell[v]] = max(front[cell[v]], f.depth(world[v * 3], world[v * 3 + 1]))
         }
+        // accanto a un salto di profondità (naso davanti alla guancia, braccio davanti al petto) la rete mescola le due
+        // superfici: chi sta dietro il bordo conta poco, chi sta davanti la metà
+        val soft = FloatArray(g * g) { 1f }
+        for (y in 0 until g) for (x in 0 until g) { val c = y * g + x; val d = front[c]; if (d == -Float.MAX_VALUE) continue
+            for (b in -2..2) for (a in -2..2) { val xx = x + a; val yy = y + b; if (xx !in 0 until g || yy !in 0 until g) continue
+                val e = front[yy * g + xx]; if (e == -Float.MAX_VALUE) continue
+                if (e - d > 4f * tolerance) soft[c] = min(soft[c], 0.1f) else if (d - e > 4f * tolerance) soft[c] = min(soft[c], 0.5f) } }
         val vis = FloatArray(n); val raw = FloatArray(n * 3)
         val s = FloatArray(3); val xy = FloatArray(2)
         for (v in 0 until n) {
@@ -39,7 +47,7 @@ object NormalAlign {
             val d = front[cell[v]] - f.depth(world[v * 3], world[v * 3 + 1])
             val t = (1f - d / tolerance).coerceIn(0f, 1f)
             val inside = ((a - 0.6f) * 2.5f).coerceIn(0f, 1f)
-            var w = t * t * (3 - 2 * t) * inside
+            var w = t * t * (3 - 2 * t) * inside * soft[cell[v]]
             if (grazing > 0f) {
                 val c = (f.dx * meshNor[v * 3] + f.dy * meshNor[v * 3 + 1]) / kotlin.math.sqrt(f.dx * f.dx + f.dy * f.dy).coerceAtLeast(1e-6f)
                 val q = ((c - grazing * 0.5f) / (grazing * 0.5f)).coerceIn(0f, 1f); w *= q * q * (3 - 2 * q)
