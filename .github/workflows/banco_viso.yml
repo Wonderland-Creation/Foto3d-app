@@ -1,0 +1,72 @@
+# Banco dei ritratti: sulle forme già generate dal «Banco di prova» (più semi per ogni volto) misura contro la mesh vera la correzione dei
+# lineamenti e il controllo della nuca, col codice vero dell'app. Parte quando cambia tools/bench/giro_viso.json.
+name: Banco dei ritratti
+on:
+  push:
+    branches-ignore: [main]
+    paths: ["tools/bench/giro_viso.json"]
+  workflow_dispatch:
+permissions:
+  contents: write
+  actions: read
+concurrency:
+  group: banco-viso
+  cancel-in-progress: true
+defaults:
+  run:
+    shell: bash -eo pipefail {0}
+jobs:
+  elenco:
+    runs-on: ubuntu-latest
+    outputs: { oggetti: "${{ steps.o.outputs.oggetti }}" }
+    steps:
+      - uses: actions/checkout@v5
+      - id: o
+        run: python3 -c "import json;print('oggetti='+json.dumps(json.load(open('tools/bench/giro_viso.json'))['oggetti']))" >> "$GITHUB_OUTPUT"
+  misura:
+    needs: elenco
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix: { oggetto: "${{ fromJSON(needs.elenco.outputs.oggetti) }}" }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-python@v5
+        with: { python-version: "3.11" }
+      - name: Programmi e codice dell'app
+        run: |
+          sudo apt-get update -qq >/dev/null && sudo apt-get install -y -qq libegl1 libgles2 >/dev/null
+          pip install -q bpy==5.0.1 onnxruntime==1.32.0 numpy scipy scikit-image pillow mediapipe
+          curl -fsSL -o json.jar https://repo1.maven.org/maven2/org/json/json/20240303/json-20240303.jar
+          E=app/src/main/java/it/nik/foto3d/engine
+          kotlinc -nowarn -cp json.jar -include-runtime -d viso.jar app/src/main/java/it/nik/foto3d/mesh/*.kt $E/{ShapeGuide,PhotoAlign,NormalAlign,NormalMap,Fidelity,SeedScreen,Thresholds,PhotoMeasure,HeadPatch,HeadFit,HandParts,FaceWarp,FaceAlign,Nape}.kt tools/bench/cli/BancoViso.kt
+      - name: Modelli veri e foto
+        run: |
+          mkdir -p modelli
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/alecjacobson/common-3d-test-models c3d && (cd c3d && git sparse-checkout set data) && cp c3d/data/*.obj modelli/
+          git clone -q --depth 1 --filter=blob:none --sparse https://github.com/mrdoob/three.js threejs && (cd threejs && git sparse-checkout set examples/models/gltf/LeePerrySmith) && cp threejs/examples/models/gltf/LeePerrySmith/LeePerrySmith.glb modelli/
+          python tools/bench/render.py modelli rese "${{ matrix.oggetto }}"
+      - name: Forme già generate e reti
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          mkdir -p forme sg reti
+          gh run download "$(python -c "import json;print(json.load(open('tools/bench/giro_viso.json'))['giro'])")" --repo "$GITHUB_REPOSITORY" -n "banco-${{ matrix.oggetto }}" -D x || true
+          find x -name '*__latente.npy' ! -name '*_p[0-9]*' -exec cp {} forme/ \; ; ls -la forme
+          (cd sg && gh release download triposg-v1 --repo "$GITHUB_REPOSITORY" -p meta.json -p vae_latents.onnx -p vae_query.onnx)
+          (cd reti && gh release download aiuti-v1 --repo "$GITHUB_REPOSITORY" -p meta.json -p moge2_vitb_normal.onnx -p face_landmarker.task)
+          python - <<'EOF'
+          import json
+          m = json.load(open("reti/meta.json")); json.dump({"normals": {"moge_b": m["normals"]["moge_b"]}}, open("reti/meta.json", "w"))
+          EOF
+      - name: Misura
+        env: { FOTO3D_BENCH_RES: "257" }
+        run: |
+          mkdir -p ris; for f in forme/*.npy; do n=$(basename "$f" __latente.npy)
+            { python tools/bench/bench_viso.py "rese/${{ matrix.oggetto }}" "$f" reti reti/face_landmarker.task "lav/$n" "java -Xmx8g -cp viso.jar:json.jar BancoVisoKt" sg ; } 2>&1 | tee "ris/$n.txt" || echo "non riuscito: $n"
+            [ -f "lav/$n/viso.json" ] && cp "lav/$n/viso.json" "ris/$n.json" && cp "lav/$n/confronto.png" "ris/$n.png"; done; ls ris
+      - name: Numeri e immagini (si leggono anche senza login)
+        env: { GH_TOKEN: "${{ github.token }}" }
+        run: |
+          gh release view banco-viso --repo "$GITHUB_REPOSITORY" >/dev/null 2>&1 || gh release create banco-viso --repo "$GITHUB_REPOSITORY" --title "Banco dei ritratti" --notes "Nuca e lineamenti dei ritratti contro mesh vere (workflow «Banco dei ritratti»)." --prerelease || true
+          gh release upload banco-viso ris/* --repo "$GITHUB_REPOSITORY" --clobber

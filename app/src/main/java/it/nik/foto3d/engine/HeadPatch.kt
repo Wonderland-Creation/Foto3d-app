@@ -189,7 +189,7 @@ object HeadPatch {
      * [photo] = punti del viso nella foto, [made] = gli stessi punti ritrovati sulla testa generata, tutti e due in pixel della foto.
      * null se non tornano (un altro viso, un errore di MediaPipe) o se sono già al loro posto.
      */
-    fun warp(photo: FloatArray, made: FloatArray, w: Float): Warp? {
+    fun warp(photo: FloatArray, made: FloatArray, w: Float, smooth: Float = SMOOTH): Warp? {
         if (photo.size < 468 * 3 || made.size < 468 * 3) return null
         val m = 468; val dx = FloatArray(m) { made[it * 3] - photo[it * 3] }; val dy = FloatArray(m) { made[it * 3 + 1] - photo[it * 3 + 1] }
         val before = (0 until m).map { hypot(dx[it], dy[it]) / w }.average().toFloat()
@@ -203,7 +203,7 @@ object HeadPatch {
             for (q in 0 until m) near = min(near, hypot(photo[q * 3] - x, photo[q * 3 + 1] - y))
             val f = 1f - ease((near - 0.08f * w) / (FADE * w)); if (f <= 0f) continue
             // fuori dal viso il nucleo si allarga: vale la media dei punti più vicini, non un punto solo
-            val s2 = SMOOTH * w + 0.5f * near; var a = 0.0; var b = 0.0; var c = 0.0
+            val s2 = smooth * w + 0.5f * near; var a = 0.0; var b = 0.0; var c = 0.0
             for (q in 0 until m) { val u = photo[q * 3] - x; val v = photo[q * 3 + 1] - y; val e = kotlin.math.exp(-(u * u + v * v - near * near) / (2.0 * s2 * s2)); a += e * dx[q]; b += e * dy[q]; c += e }
             g[(j * G + i) * 2] = (f * a / c).toFloat(); g[(j * G + i) * 2 + 1] = (f * b / c).toFloat()
         }
@@ -219,6 +219,15 @@ object HeadPatch {
     private const val SMOOTH = 0.07f     // quanto è liscio dentro il viso
     private const val MAX_MOVE = 0.2f    // spostamento medio oltre il quale i punti non sono credibili
     private const val MAX_STEEP = 0.6f
+
+    /** Larghezza del viso in pixel, di traverso all'asse mento-fronte (null = punti mancanti). */
+    fun width(pts: FloatArray): Float? {
+        if (pts.size < 468 * 3) return null
+        val ux = pts[30] - pts[456]; val uy = pts[31] - pts[457]; val l = hypot(ux, uy); if (l < 4f) return null
+        var a = Float.MAX_VALUE; var b = -a
+        for (q in OVAL) { val s = (pts[q * 3 + 1] * ux - pts[q * 3] * uy) / l; a = min(a, s); b = max(b, s) }
+        return b - a
+    }
 
     /** Riquadro della foto (angolo e lato, pixel) da rendere con [clay]: il viso e un po' attorno. */
     fun window(pts: FloatArray): FloatArray {
