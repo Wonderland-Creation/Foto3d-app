@@ -8,9 +8,9 @@ adb shell settings put global hide_error_dialogs 1  # gli avvisi del sistema (la
 adb logcat -c
 adb shell am instrument -w it.nik.foto3d.test/androidx.test.runner.AndroidJUnitRunner | tee $O/prova.txt
 adb logcat -d > $O/logcat.txt
-grep "BancoProva" $O/logcat.txt
+grep -E "BancoProva|ReteProva" $O/logcat.txt
 esito=0
-grep -q "^OK (" $O/prova.txt || { echo "::error title=Banco sull'emulatore::$(grep -m3 -E 'AssertionError|Exception|FAILURES|crash' $O/prova.txt | tr '\n' ' ')"; esito=1; }
+grep -q "^OK (" $O/prova.txt || { echo "::error title=Prove sull'emulatore::$(grep -m8 -E 'AssertionError|Exception|FAILURES|crash' $O/prova.txt | tr '\n' ' ')"; esito=1; }
 # un'altra app (qui la shell) non deve entrare
 adb shell content call --uri content://it.nik.foto3d.banco --method stato > $O/estraneo.txt 2>&1
 cat $O/estraneo.txt

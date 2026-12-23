@@ -7,6 +7,10 @@ on:
       - "app/src/main/java/it/nik/foto3d/banco/**"
       - "app/src/main/java/it/nik/foto3d/ui/Drawing.kt"
       - "app/src/androidTest/**"
+      - "app/build.gradle.kts"
+      - "app/src/main/AndroidManifest.xml"
+      - "app/src/main/res/xml/**"
+      - "app/src/main/java/it/nik/foto3d/engine/Rete.kt"
       - "tools/prepara_lib_banco.sh"
       - ".github/workflows/banco2d.yml"
   workflow_dispatch:
