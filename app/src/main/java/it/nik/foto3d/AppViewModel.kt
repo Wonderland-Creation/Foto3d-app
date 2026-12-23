@@ -3210,7 +3210,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val w = (f.front.map { it.first.size } + f.side.map { p -> 1.2f * kotlin.math.hypot(p[30] - p[456], p[31] - p[457]) }).minOrNull() ?: return n
         val need = 64 * 2 * r / (w * unit)
         val rt = Runtime.getRuntime(); val free = rt.maxMemory() - (rt.totalMemory() - rt.freeMemory())
-        return listOf(385, 321, 257).firstOrNull { m -> m > n && (m == 257 || m <= need * 1.25f) && m.toLong() * m * m * 22 < free } ?: n
+        return listOf(385, 321, 257).firstOrNull { m -> m > n && (m == 257 || m <= need * 1.25f) && m.toLong() * m * m * (if (m == 257) 22 else 26) < free } ?: n
     }
 
     /**
@@ -3321,11 +3321,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         return out
     }
 
-    private suspend fun finishPhone(id: String, codes: TripoEngine.Codes, grid: FloatArray, n: Int, genSeconds: Int?) =
-        finishModel(id, grid, n, engine.threshold, engine.radius,
+    private suspend fun finishPhone(id: String, codes: TripoEngine.Codes, grid: FloatArray, n: Int, genSeconds: Int?) {
+        suspend fun run(finer: Boolean) = finishModel(id, grid, n, engine.threshold, engine.radius,
             base = { pts -> engine.query(codes, pts, wantDensity = false, wantColor = true).second!! },
             dens = { pts -> engine.query(codes, pts, wantDensity = true, wantColor = false).first!! },
-            genSeconds = genSeconds, sgMode = false)
+            genSeconds = genSeconds, sgMode = false, finer = finer)
+        // la griglia infittita per le teste piccole può non stare in memoria: allora si finisce con quella di partenza
+        try { run(true) } catch (e: OutOfMemoryError) { if (n >= 257) throw e; System.gc(); run(false) }
+    }
 
     /**
      * Foto col grandangolo (focale equivalente sotto 28 mm: fotocamera frontale, selfie): da vicino la prospettiva
@@ -3353,6 +3356,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private suspend fun finishModel(
         id: String, grid0: FloatArray, n0: Int, thr: Float, r: Float,
         base: ((FloatArray) -> FloatArray)?, dens: (FloatArray) -> FloatArray, genSeconds: Int?, sgMode: Boolean,
+        finer: Boolean = true,
     ) {
         val j = jobs[id] ?: return
         val p = j.params
@@ -3457,7 +3461,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!sgMode && sgHeadsOn && pc != null && depthEng.hasLandmarks) runCatching {
             if (!roomFor(14f)) { notesExtra.add("Teste a parte saltate: memoria insufficiente a ${n}³ (prova una griglia più bassa)."); return@runCatching }
             val sf = srFaces(id, pc, report) ?: return@runCatching
-            val m = finerGrid(n, r, pc, sf)
+            val m = if (finer) finerGrid(n, r, pc, sf) else n
             if (m > n) { showP("Teste a parte: griglia più fitta (${m}³)…", 0f); grid = HeadPatch.regrid(grid, n, m); report.put("griglia_teste", m); n = m }
             else if (grid === grid0) grid = grid0.copyOf()
             val molds = ArrayList<HeadMold.Mold>()
