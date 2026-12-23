@@ -453,7 +453,8 @@ def ritaglio(rgba, sg):
         return None
     m = max(2, int(.03 * sg.w))
     x0, x1, y0, y1 = max(0, xs.min() - m), min(W, xs.max() + m + 1), max(0, ys.min() - m), min(H, ys.max() + m + 1)
-    out = np.dstack([rgba[..., :3], al])[y0:y1, x0:x1]
+    # fuori dal ritaglio bianco, non la foto: un motore che ignora la trasparenza rivedrebbe lo sfondo
+    out = np.dstack([np.where(al[..., None] > 0, rgba[..., :3], 255).astype(np.uint8), al])[y0:y1, x0:x1]
     k = 1024 / max(out.shape[:2])
     if k > 1:   # i motori lavorano a 512-1024: ingrandire bene qui evita che lo facciano male loro
         out = cv2.resize(out, None, fx=k, fy=k, interpolation=cv2.INTER_CUBIC)

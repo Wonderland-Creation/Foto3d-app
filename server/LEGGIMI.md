@@ -17,8 +17,8 @@ Lo stesso server per il Mac e per il PC Windows. L'app ci parla come sempre: Opz
 Per aggiornare: rifai il punto 2 con la cartella nuova. `config.json` e i lavori restano.
 
 ## PC (Windows)
-Nella cartella `Documenti\Foto3D-PC` vanno sostituiti `server.py`, `post.py` e `controllo_foto.py`; il resto
-(motori privati, `config.json`, `AVVIA-FOTO3D.bat`) resta com'è. Hunyuan3D-2.1 e i suoi script restano solo sul PC.
+Nella cartella `Documenti\Foto3D-PC` vanno copiati `server.py`, `post.py`, `teste.py`, `controllo_foto.py` e
+`requirements-teste.txt` (sostituendo quelli che ci sono); il resto (motori privati, `config.json`, `AVVIA-FOTO3D.bat`) resta com'è. Hunyuan3D-2.1 e i suoi script restano solo sul PC.
 
 ### TripoSR e TripoSG sul PC (anche con 4 GB di scheda video)
 1. Cartella `server` sul PC (anche una nuova, es. sul MSI), doppio clic su `pc\INSTALLA-TRIPO.bat`. Serve internet e circa 20 GB liberi;
@@ -31,6 +31,21 @@ Nella cartella `Documenti\Foto3D-PC` vanno sostituiti `server.py`, `post.py` e `
   a blocchi (lento). Passi e risoluzione si cambiano negli `args` di `config.json` (`--passi 30`, `--risoluzione 385`, `--precisione 32`).
 - Provati qui solo su processore con modelli in miniatura (forma, orientamento, chiusura della mesh, config e server): i tempi e
   le strade «16 bit» e «a blocchi» sulla GTX 1650 vanno misurati sul PC.
+
+## Teste a parte (`teste.py`)
+Nelle foto con il corpo o con più persone il viso è piccolo e il motore lo fa povero. Il server ritaglia la testa, la fa
+generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
+- **Quando**: viso fra il 4% e il 33% del modello, al massimo 4 per foto. Costa circa una generazione in più per testa.
+- **Non peggiora per scelta**: il viso nuovo si tiene solo se la sua forma 3D è più vicina ai punti del viso nella foto di
+  quella vecchia. Il corpo non cambia: si taglia e si unisce solo la testa, il collo si raccorda.
+- **Se qualcosa manca** (librerie, modello dei visi, superfici non chiuse) il lavoro finisce come prima, con un avviso.
+- **La prima volta** installa da solo le librerie di `requirements-teste.txt` e scarica i modelli di MediaPipe (serve internet).
+  Se l'installazione non riesce non riprova: cancella il file `.teste_provate` nella cartella del server.
+- L'app manda anche la sagoma del soggetto (`maschera`): serve a capire da che lato guarda il modello. Con un'app vecchia il
+  server cerca i visi sul modello.
+- **Si spegne** nell'app (Opzioni → Teste a parte) o con `"teste_a_parte": false` in `config.json`, in alto per tutti i motori o
+  dentro un motore. `"fronte": gradi` dice da che parte guarda un motore se non è il solito (+Z con Y in alto, +X con Z in alto).
+- Nella cartella del lavoro restano `grezzo.glb` (com'era), `grezzo_teste.glb` e `teste.json` con i voti dei visi.
 
 ## Cosa fa in più del vecchio server
 - **Niente stop durante il calcolo**: sul Mac `caffeinate` finché il motore lavora, su Windows lo stesso con il
@@ -56,5 +71,5 @@ Motori «a comando» nella sezione `engines` (il formato del vecchio server del 
 Il resto: `nome`, `porta` (Mac 8000, PC 8010), `lavori`, `mobile_dir`, `postprocess.default_max_mm`.
 
 ## Prova
-`python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
+`python prova/prova_teste.py`: l'innesto delle teste su forme semplici. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
 macOS, Windows e Linux a ogni modifica della cartella `server`.

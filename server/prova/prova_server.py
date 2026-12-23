@@ -72,6 +72,8 @@ r = s.get("result") or {}
 ok(abs(r.get("dimensioni_mm", [0, 0, 0])[2] - 120) < 0.6, f"altezza 120 mm con la base piana: {r.get('dimensioni_mm')}")
 ok(r.get("chiusa") is True, "superficie chiusa")
 ok(any("pezzetti" in a for a in r.get("avvisi", [])), "briciola tolta")
+if os.environ.get("CI"):   # con internet: librerie e modello dei visi si installano da soli, e una foto senza visi passa liscia
+    ok(not any("este a parte" in a for a in r.get("avvisi", [])), f"teste a parte pronte: {r.get('avvisi')}")
 ok(any("fase 2 di 2" in (v.get("step") or "") for v in visti), "fasi lette dalle barre di tqdm")
 ok(c.get(f"/api/jobs/{jid}/files/modello.stl").status_code == 200, "STL scaricabile")
 ok(c.post(f"/api/jobs/{jid}/reprocess", data=dict(dim_mm="50", flat_base="false")).json()["ok"], "rifinitura di nuovo")
