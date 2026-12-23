@@ -1260,7 +1260,8 @@ private fun SettingsScreen(vm: AppViewModel) {
             }
             Hint("Una rete stima dalla foto le normali della superficie (Sapiens per le persone, MoGe-2 per gli oggetti), " +
                 "ogni viso anche da solo ad alta risoluzione; la mesh si scolpisce finché coincidono: occhi, labbra, " +
-                "pieghe e capelli veri. La forma d'insieme resta quella del motore. Serve scaricare gli aiuti.")
+                "pieghe e capelli veri, dove la foto li vede. Le stesse normali dicono da che altezza e distanza è stata scattata la " +
+                "foto, così anche i colori cadono al posto giusto. Serve scaricare gli aiuti.")
             if (vm.normalRelief) {
                 Text("Forza del rilievo: ${(vm.normalStrength * 100).toInt()}%", style = MaterialTheme.typography.bodyMedium)
                 Slider(vm.normalStrength, { vm.updateNormalStrength(it) }, valueRange = 0.2f..1f)

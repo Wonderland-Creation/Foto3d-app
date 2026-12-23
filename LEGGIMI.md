@@ -350,9 +350,17 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
   maggiolino) si chiudono; finestrini e passaruota restano aperti. Maggiolino vero: F-score 1% da 14 a 69.
 - **Fedeltà**: si misura sul pezzo FINITO, dopo tutti i ritocchi: sagoma 35%, altre foto 15%, forma (normali lente) 30%,
   dettaglio (normali veloci) 20%. I voti vecchi non sono confrontabili e spariscono finché non si preme «Rielabora».
-- **Rilievo dalle normali**: quello di prima, al 100%, peggiorava le normali su tutti i soggetti del banco (la rete sbaglia un
-  poco la forma grande, e al bordo della zona vista restava una cicatrice). Ora si toglie la parte lenta prima di
-  integrare e verso il bordo il rilievo sfuma: resta solo il dettaglio fine.
+- **Foto allineate al modello** (`engine/PhotoAlign.kt`): colori, rilievo e voto dipendono da dove la foto cade sul modello, e
+  cadeva male: 2-6 mm fuori posto in media su un pezzo di 8 cm. Due cause: la sagoma del modello si allargava di una cella
+  prima del confronto (scala 5% troppo piccola), e la fotocamera era sempre dritta e lontanissima. Ora si cercano anche giro
+  fino, inclinazione e vicinanza della fotocamera (`ShapeGuide.View`: `pitch`, `persp`, `toView`), prima con la sagoma, poi,
+  sulla superficie finita, con le normali della rete (`refine`). Errore medio, contro la fotocamera vera del banco: Max Planck
+  3,2 → 0,3 mm, Lee Perry-Smith 2,3 → 0,7, Igea 3,3 → 0,9, bimba 3,8 → 1,5, maggiolino 5,7 → 1,1. La guida della forma
+  (TripoSR) usa ancora la vista dritta (`Fit.flat`).
+- **Rilievo dalle normali** (`Sculpt.normalRelief`): con la foto al posto sbagliato peggiorava la forma, con quella giusta la
+  migliora ovunque. In più: niente cicatrici (lo spostamento si spegne da solo oltre la zona vista), poco peso accanto ai
+  salti di profondità e dove la normale della foto è lontanissima da quella del pezzo. Due giri: 120 archi, poi 60. Media su
+  cinque teste e statue, sul davanti: F-score 1% +4, normali +0,011 (Lee Perry-Smith F-score da 68 a 80).
 - **Rete delle normali per gli oggetti**: MoGe-2 non era mai arrivata nella release degli aiuti, e gli oggetti finivano alla
   rete addestrata sulle persone. Ora si converte dai pesi originali (`tools/normali.py`); se manca, niente rilievo.
 - **Banco**: «Banco del rilievo» (`tools/bench/bench_rilievo.py`) usa il codice vero dell'app, non una copia

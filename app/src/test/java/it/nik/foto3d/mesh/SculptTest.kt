@@ -108,7 +108,30 @@ class SculptTest {
 
     /** Ponte delle normali: con le normali vere dei bozzi, la sfera liscia li riprende nel verso e nella misura giusti. */
     @Test
-    fun normalsBridgeRecoversBumps() {
+    fun normalsBridgeRecoversBumps() = bridge { m, nor, ns -> Sculpt.normalDetail(m, nor, Sculpt.adjacency(m), BooleanArray(m.vCount), ns, 1f, 3f) }
+
+    /** Lo stesso senza cicatrici: dove finisce la zona vista dalla foto il rilievo si spegne piano, e il retro resta fermo. */
+    @Test
+    fun theReliefFadesOutWithoutScars() {
+        /** Il salto più grande fra due vertici vicini a cavallo del bordo della zona vista (x = 6), e quanto si muove il retro. */
+        fun jump(run: (Mesh, FloatArray, NormalSample) -> Sculpt.ShadeReport): Pair<Float, Float> {
+            var before = FloatArray(0); var out: Mesh? = null
+            bridge { m, nor, ns -> before = m.pos.copyOf(); run(m, nor, ns).also { out = m } }
+            val m = out!!; val c = 40f
+            val d = FloatArray(m.vCount) { v -> var a = 0f; var b = 0f; for (q in 0..2) { a += (m.pos[v * 3 + q] - c).let { it * it }; b += (before[v * 3 + q] - c).let { it * it } }; sqrt(a) - sqrt(b) }
+            val adj = Sculpt.adjacency(m); var j = 0f; var back = 0f
+            for (v in 0 until m.vCount) { val x = before[v * 3] - c
+                if (x < -28f) back = max(back, abs(d[v]))
+                if (x > 6f) for (q in adj.vStart[v] until adj.vStart[v + 1]) { val u = adj.vNb[q]; if (before[u * 3] - c <= 6f) j = max(j, abs(d[v] - d[u])) } }
+            return j to back
+        }
+        val old = jump { m, nor, ns -> Sculpt.normalDetail(m, nor, Sculpt.adjacency(m), BooleanArray(m.vCount), ns, 1f, 3f) }
+        val new = jump { m, nor, ns -> Sculpt.normalRelief(m, nor, Sculpt.adjacency(m), BooleanArray(m.vCount), ns, 1f, 3f) }
+        assertTrue("gradino al bordo: prima ${old.first}, ora ${new.first}", new.first < 0.33f && new.first < 0.75f * old.first)
+        assertTrue("il retro si muove di ${new.second}", new.second < 0.05f)
+    }
+
+    private fun bridge(run: (Mesh, FloatArray, NormalSample) -> Sculpt.ShadeReport) {
         val n = 81; val R = 30f; val c = 40f; val a = 0.8f; val f = 6
         fun bump(x: Float, y: Float, z: Float): Float { val r = sqrt(x * x + y * y + z * z); return a * sin(f * acos(z / r)) * sin(f * atan2(y, x)) }
         val grid = FloatArray(n * n * n) { q -> val i = q % n; val j = (q / n) % n; val k = q / (n * n); R - sqrt((i - c) * (i - c) + (j - c) * (j - c) + (k - c) * (k - c)) }
@@ -131,7 +154,7 @@ class SculptTest {
             tn[v * 3] = s * gx; tn[v * 3 + 1] = s * gy; tn[v * 3 + 2] = s * gz
             vis[v] = if (x > 0.2f * R) 1f else 0f
         }
-        val rep = Sculpt.normalDetail(m, nor, Sculpt.adjacency(m), BooleanArray(m.vCount), NormalSample(tn, vis, 1f, 0), 1f, 3f)
+        val rep = run(m, nor, NormalSample(tn, vis, 1f, 0))
         assertTrue(rep.note, rep.used)
         closed(m)
         var sxy = 0.0; var sxx = 0.0; var syy = 0.0

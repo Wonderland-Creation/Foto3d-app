@@ -51,6 +51,8 @@ object Printable {
     const val DEFAULT_MAX_MM = 80f
     // molto negativo: i vertici della base cadono esattamente sul piano di taglio
     private const val OUT = -1e6f
+    // rilievo dalle normali: larghezza (in archi) oltre la quale decide il motore, un giro per numero. Misurato sul banco
+    private val RELIEF_WAVES = floatArrayOf(120f, 60f)
 
     /**
      * field = densità grezza del modello (n³), thr = soglia superficie, radius = semi-lato del cubo in coordinate modello.
@@ -200,29 +202,31 @@ object Printable {
         }.onFailure { warnings.add("Allineamento fine della foto saltato: ${it.message}") }
         if (normalFn != null) runCatching {
             progress("Rilievo dalle normali della foto…", 0.73f)
-            val nor = Sculpt.vertexNormals(mesh)
-            val ns = normalFn(FloatArray(mesh.pos.size) { toW(mesh.pos[it]) }, nor)
-            when {
-                ns == null -> warnings.add("Rilievo dalle normali saltato: foto non allineata al modello.")
-                ns.agreement < 0.5f -> warnings.add("Rilievo dalle normali saltato: le normali della rete non vanno d'accordo con la forma " +
-                    "(accordo ${(ns.agreement * 100).roundToInt()}%).")
-                else -> {
-                    val adj = Sculpt.adjacency(mesh)
-                    val maxCells = (normalMaxMm / mmPerCell).coerceIn(1.5f, 8f)
-                    val rep = Sculpt.normalRelief(mesh, nor, adj, fixed, ns, normalStrength, maxCells)
-                    // la base resta piana: nessun vertice sotto il piano di taglio
-                    if (!baseLevel.isNaN()) {
-                        val a = p.up.axis
-                        for (v in 0 until mesh.vCount) {
-                            if (p.up.sign > 0 && mesh.pos[v * 3 + a] < baseLevel) mesh.pos[v * 3 + a] = baseLevel
-                            if (p.up.sign < 0 && mesh.pos[v * 3 + a] > baseLevel) mesh.pos[v * 3 + a] = baseLevel
-                        }
+            val adj = Sculpt.adjacency(mesh)
+            val maxCells = (normalMaxMm / mmPerCell).coerceIn(1.5f, 8f)
+            var points = 0; var agree = 0f; var relief = 0f; var note = ""
+            // due giri: il primo mette a posto fronte, guance, pieghe larghe; il secondo, sulla superficie già corretta, il dettaglio
+            for (wave in RELIEF_WAVES) {
+                val nor = Sculpt.vertexNormals(mesh)
+                val ns = normalFn(FloatArray(mesh.pos.size) { toW(mesh.pos[it]) }, nor)
+                if (ns == null) { note = "foto non allineata al modello"; break }
+                if (ns.agreement < 0.5f) { note = "le normali della rete non vanno d'accordo con la forma (accordo ${(ns.agreement * 100).roundToInt()}%)"; break }
+                val rep = Sculpt.normalRelief(mesh, nor, adj, fixed, ns, normalStrength, maxCells, wave)
+                if (!rep.used) { note = rep.note; break }
+                if (points == 0) agree = ns.agreement
+                points = rep.vertices; relief += rep.relief * mmPerCell
+                // la base resta piana: nessun vertice sotto il piano di taglio
+                if (!baseLevel.isNaN()) {
+                    val a = p.up.axis
+                    for (v in 0 until mesh.vCount) {
+                        if (p.up.sign > 0 && mesh.pos[v * 3 + a] < baseLevel) mesh.pos[v * 3 + a] = baseLevel
+                        if (p.up.sign < 0 && mesh.pos[v * 3 + a] > baseLevel) mesh.pos[v * 3 + a] = baseLevel
                     }
-                    warnings.add(if (rep.used) "Rilievo dalle normali della foto (IA) su ${rep.vertices} punti, accordo con la forma " +
-                        "${(ns.agreement * 100).roundToInt()}%" + String.format(java.util.Locale.ITALIAN, ", rilievo medio %.2f mm.", rep.relief * mmPerCell)
-                        else "Rilievo dalle normali saltato: ${rep.note}.")
                 }
             }
+            warnings.add(if (points > 0) "Rilievo dalle normali della foto (IA) su $points punti, accordo con la forma " +
+                "${(agree * 100).roundToInt()}%" + String.format(java.util.Locale.ITALIAN, ", spostamento medio %.2f mm.", relief)
+                else "Rilievo dalle normali saltato: $note.")
         }.onFailure { warnings.add("Rilievo dalle normali saltato: ${it.message}") }
 
         // 7. colori (coordinate modello)

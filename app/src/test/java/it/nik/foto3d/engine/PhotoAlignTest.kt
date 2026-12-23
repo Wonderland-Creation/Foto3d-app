@@ -1,5 +1,7 @@
 package it.nik.foto3d.engine
 
+import it.nik.foto3d.mesh.Mesh
+import it.nik.foto3d.mesh.Sculpt
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
@@ -15,8 +17,7 @@ class PhotoAlignTest {
     private val size = 256
 
     /** Mesh del soggetto: semiassi (profondità lungo X, larghezza lungo Y, altezza lungo Z), più un naso verso +X. */
-    private fun subject(depth: Float): Pair<FloatArray, IntArray> {
-        val nu = 96; val nv = 48
+    private fun subject(depth: Float, nu: Int = 96, nv: Int = 48): Pair<FloatArray, IntArray> {
         val p = FloatArray(nu * (nv + 1) * 3); val idx = ArrayList<Int>()
         for (j in 0..nv) for (i in 0 until nu) {
             val a = i * 2 * Math.PI / nu; val b = Math.PI * j / nv
@@ -82,5 +83,39 @@ class PhotoAlignTest {
         val ball = FloatArray(p.size) { k -> val v = k / 3; val l = sqrt(p[v * 3] * p[v * 3] + p[v * 3 + 1] * p[v * 3 + 1] + p[v * 3 + 2] * p[v * 3 + 2]); p[k] / l * 0.55f }
         val wrong = PhotoMeasure.measure(PhotoMeasure.draw(ball, idx, view), view, mask, inside, nm, same)
         assertTrue("${wrong.iou} ${wrong.shape}", wrong.iou < 0.85f && abs(good.shape!!) > wrong.shape!!)
+    }
+
+    /** Foto scattata dall'alto, da vicino e un po' di lato: la vista vera si ritrova, e con le normali ancora meglio. */
+    @Test
+    fun aPhotoFromAboveAndCloseIsAligned() {
+        val (p, idx) = subject(1f, 192, 96)
+        val yaw = Math.toRadians(8.0).toFloat(); val c = cos(yaw); val s = sin(yaw)
+        val real = ShapeGuide.View(c, s, -s, c, 135f, 126f, -135f, 131f, size, Math.toRadians(18.0).toFloat(), 0.2f)
+        val d = PhotoMeasure.draw(p, idx, real); val g = PhotoMeasure.G
+        val mask = FloatArray(size * size) { if (d.hit[(it / size * g / size) * g + it % size * g / size]) 1f else 0f }
+        fun error(v: ShapeGuide.View): Float {   // pixel, sui punti rivolti alla fotocamera
+            val a = real.toView(p); val b = v.toView(p); var e = 0f; var k = 0
+            for (q in 0 until p.size / 3) if (p[q * 3] > 0.2f) { e += sqrt((real.u(a[q * 3], a[q * 3 + 1]) - v.u(b[q * 3], b[q * 3 + 1])).let { it * it } + (real.v(a[q * 3 + 2]) - v.v(b[q * 3 + 2])).let { it * it }); k++ }
+            return e / k
+        }
+        fun pick(tilt: Boolean) = PhotoAlign.candidates(size, mask, inside, p, (0 until 8).toList(), tilt = tilt).let { l -> val m = l.maxOf { it.iou }; l.filter { it.iou >= m - 0.03f }.maxBy { it.view.dx } }
+        val flat = pick(false); val tilted = pick(true)
+        val nm = NormalMap(0f, 0f, size.toFloat() / g, g, g, d.n)
+        val fine = PhotoAlign.refine(tilted, mask, inside, p, Sculpt.vertexNormals(Mesh(p, idx)), nm, { u, v, o -> o[0] = u; o[1] = v })
+        val e = listOf(flat, tilted, fine).map { error(it.view) }
+        assertTrue("errore in pixel: dritta ${e[0]}, inclinata ${e[1]}, con le normali ${e[2]}", e[1] <= e[0] + 0.1f && e[2] < 1.2f)
+        assertEquals(18.0, Math.toDegrees(fine.view.pitch.toDouble()), 3.0)
+    }
+
+    /** Le normali girate negli assi della fotocamera e indietro tornano le stesse; da dietro si proietta sugli stessi pixel. */
+    @Test
+    fun turningBackAndForthChangesNothing() {
+        val v = ShapeGuide.View(1f, 0f, 0f, 1f, 130f, 128f, -130f, 128f, size, 0.3f, 0.15f)
+        val a = floatArrayOf(0.2f, -0.5f, 0.84f, 0.6f, 0.6f, -0.52f)
+        val b = v.turn(v.turn(a), back = true)
+        for (i in a.indices) assertEquals(a[i], b[i], 1e-5f)
+        val back = ShapeGuide.View(-1f, 0f, 0f, 1f, 130f, 128f, -130f, 128f, size, -0.3f, -0.15f)
+        val x = v.toView(a); val y = back.toView(a)
+        for (q in 0..1) { assertEquals(v.u(x[q * 3], x[q * 3 + 1]), back.u(y[q * 3], y[q * 3 + 1]), 1e-3f); assertEquals(v.v(x[q * 3 + 2]), back.v(y[q * 3 + 2]), 1e-3f) }
     }
 }
