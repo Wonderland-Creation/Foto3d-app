@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
 
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- scanner 3D (ARCore): camera; l'app funziona anche sui telefoni senza ARCore -->
@@ -25,7 +26,22 @@
         android:label="Foto3D"
         android:largeHeap="true"
         android:usesCleartextTraffic="true"
+        android:networkSecurityConfig="@xml/rete"
         android:theme="@style/Theme.Foto3D">
+
+        <!-- niente statistiche d'uso: né ONNX Runtime (Microsoft) né ML Kit (Google) né la WebView. Vedi anche xml/rete.xml.
+             Di datatransport si toglie solo l'elenco dei destinatari: così gli eventi si buttano; il suo servizio resta
+             dichiarato, perché Android dà errore se la libreria prova a programmarlo e non lo trova. -->
+        <provider
+            android:name="ai.onnxruntime.TelemetryInitializer"
+            android:authorities="${applicationId}.onnxruntime_telemetry_initializer"
+            tools:node="remove" />
+        <service
+            android:name="com.google.android.datatransport.runtime.backends.TransportBackendDiscovery"
+            tools:node="remove" />
+        <meta-data android:name="android.webkit.WebView.MetricsOptOut" android:value="true" />
+        <!-- le pagine sono solo quelle dentro l'app: non c'è nessun sito da controllare presso Google -->
+        <meta-data android:name="android.webkit.WebView.EnableSafeBrowsing" android:value="false" />
 
         <!-- ARCore facoltativo: se manca, lo scanner chiede di installarlo, il resto dell'app funziona uguale -->
         <meta-data android:name="com.google.ar.core" android:value="optional" />

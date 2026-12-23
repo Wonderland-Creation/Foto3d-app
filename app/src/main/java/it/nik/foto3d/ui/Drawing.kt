@@ -26,6 +26,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.core.content.FileProvider
 import androidx.webkit.WebViewAssetLoader
+import it.nik.foto3d.engine.Rete
 import it.nik.foto3d.AppViewModel
 import it.nik.foto3d.banco.BancoProvider
 import org.json.JSONObject
@@ -71,7 +72,7 @@ fun DrawingScreen(vm: AppViewModel) {
                     .build()
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? =
-                        loader.shouldInterceptRequest(r.url)
+                        Rete.soloLocale(loader, r)
                     override fun onPageFinished(v: WebView, url: String) { web = v }
                     override fun onRenderProcessGone(v: WebView, d: RenderProcessGoneDetail): Boolean {
                         web = null; giro++  // i disegni sono salvati: si riparte da lì invece di chiudere l'app
