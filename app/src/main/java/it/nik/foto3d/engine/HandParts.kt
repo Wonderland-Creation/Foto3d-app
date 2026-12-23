@@ -38,6 +38,11 @@ object HandParts {
             val l = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-6f)
             segs.add(floatArrayOf(p[0], p[1], p[2], p[0] + dx / l * palm * 1.2f, p[1] + dy / l * palm * 1.2f, p[2] + dz / l * palm * 1.2f, palm * 0.26f))
         }
+        /** Quanto si è oltre il polso, verso il gomito: 0 al polso, 1 dopo mezzo palmo. */
+        fun pastWrist(x: Float, y: Float, z: Float): Float {
+            val s = segs.last(); val dx = s[3] - s[0]; val dy = s[4] - s[1]; val dz = s[5] - s[2]; val l = sqrt(dx * dx + dy * dy + dz * dz).coerceAtLeast(1e-6f)
+            return ((x - s[0]) * dx + (y - s[1]) * dy + (z - s[2]) * dz) / l / (palm * 0.5f)
+        }
         /** Zona sostituita: fino a «reach» dalla superficie della mano. */
         val reach get() = palm * 0.35f
         val blendIn get() = palm * 0.22f
@@ -139,7 +144,10 @@ object HandParts {
         val handVal = thr - s * k
         val t = ((s - hand.blendIn) / (hand.reach - hand.blendIn)).coerceIn(0f, 1f)
         val w = t * t * (3 - 2 * t)
-        return handVal * (1 - w) + orig * w
+        val v = handVal * (1 - w) + orig * w
+        // dal polso in su verso il gomito il braccio del motore resta e si unisce: prima si svuotava anche lì, e la mano restava staccata
+        val a = hand.pastWrist(x, y, z).coerceIn(0f, 1f)
+        return v + a * a * (3 - 2 * a) * (max(orig, handVal) - v)
     }
 
     /**
@@ -159,21 +167,47 @@ object HandParts {
         return if (tot == 0) 0f else inside.toFloat() / tot
     }
 
-    /** Scrive la mano nel volume (sul posto). Torna le celle cambiate. */
+    /** Quanto volume si può togliere attorno alla mano, rispetto alla mano stessa: di più vuol dire che è appoggiata a qualcosa (testa, viso, corpo). */
+    const val MAX_LOST = 0.9f
+
+    /**
+     * Scrive la mano nel volume (sul posto) e torna le celle cambiate, o −1 lasciando tutto com'era se farebbe danni: la mano nuova
+     * resterebbe staccata dal braccio, o per farle posto si scaverebbe in quello che ha dietro (una mano nei capelli: spariva la mano
+     * e restava un buco nella testa).
+     */
     fun apply(field: FloatArray, n: Int, thr: Float, r: Float, hand: Hand, k: Float): Int {
         val cell = 2f * r / (n - 1)
         val b = hand.bounds()
-        fun idx(v: Float) = ((v + r) / cell)
-        val i0 = idx(b[0]).toInt().coerceIn(0, n - 1); val i1 = (idx(b[3]) + 1).toInt().coerceIn(0, n - 1)
-        val j0 = idx(b[1]).toInt().coerceIn(0, n - 1); val j1 = (idx(b[4]) + 1).toInt().coerceIn(0, n - 1)
-        val k0 = idx(b[2]).toInt().coerceIn(0, n - 1); val k1 = (idx(b[5]) + 1).toInt().coerceIn(0, n - 1)
-        var changed = 0
-        for (kk in k0..k1) for (j in j0..j1) for (i in i0..i1) {
-            val q = i + n * (j + n * kk)
-            val x = -r + i * cell; val y = -r + j * cell; val z = -r + kk * cell
-            val v = blend(hand, x, y, z, field[q], thr, k)
-            if (v != field[q]) { field[q] = v; changed++ }
+        fun lo(v: Float) = ((v + r) / cell).toInt().coerceIn(0, n - 1)
+        fun hi(v: Float) = ((v + r) / cell + 1).toInt().coerceIn(0, n - 1)
+        val i0 = lo(b[0]); val i1 = hi(b[3]); val j0 = lo(b[1]); val j1 = hi(b[4]); val k0 = lo(b[2]); val k1 = hi(b[5])
+        val a = i1 - i0 + 1; val c = j1 - j0 + 1; val e = k1 - k0 + 1
+        val new = FloatArray(a * c * e); val zone = ByteArray(new.size)   // 1 = mano, 2 = volume del motore che non si tocca
+        var changed = 0; var lost = 0; var own = 0
+        for (z in 0 until e) for (y in 0 until c) for (x in 0 until a) {
+            val q = i0 + x + n * (j0 + y + n * (k0 + z)); val m = x + a * (y + c * z)
+            val px = -r + (i0 + x) * cell; val py = -r + (j0 + y) * cell; val pz = -r + (k0 + z) * cell
+            val v = blend(hand, px, py, pz, field[q], thr, k); new[m] = v
+            val s = hand.sdf(px, py, pz)
+            if (s < 0f) { own++; zone[m] = 1 } else if (s >= hand.reach && field[q] > thr) zone[m] = 2
+            if (v != field[q]) changed++
+            if (field[q] > thr && v <= thr) lost++
         }
+        if (own == 0 || lost > own * MAX_LOST || !attached(new, zone, a, c, e, thr)) return -1
+        for (z in 0 until e) for (y in 0 until c) for (x in 0 until a) field[i0 + x + n * (j0 + y + n * (k0 + z))] = new[x + a * (y + c * z)]
         return changed
+    }
+
+    /** Dalla mano si arriva, sempre nel pieno, al volume del motore? */
+    private fun attached(v: FloatArray, zone: ByteArray, a: Int, c: Int, e: Int, thr: Float): Boolean {
+        val seen = BooleanArray(v.size); val st = IntArray(v.size); var sp = 0
+        for (m in v.indices) if (zone[m].toInt() == 1 && v[m] > thr) { seen[m] = true; st[sp++] = m }
+        while (sp > 0) {
+            val m = st[--sp]; if (zone[m].toInt() == 2) return true
+            val x = m % a; val y = m / a % c; val z = m / (a * c)
+            fun go(t: Int) { if (!seen[t] && v[t] > thr) { seen[t] = true; st[sp++] = t } }
+            if (x > 0) go(m - 1); if (x < a - 1) go(m + 1); if (y > 0) go(m - a); if (y < c - 1) go(m + a); if (z > 0) go(m - a * c); if (z < e - 1) go(m + a * c)
+        }
+        return false
     }
 }

@@ -162,7 +162,8 @@ Dopo il motore (TripoSG o TripoSR), la forma si corregge con la foto principale.
 - La rifinitura della superficie interroga il motore nel punto «di partenza» corrispondente, quindi non annulla le correzioni.
 
 - **Altre foto**: ogni foto allineata (di lato, di schiena; sagoma d'accordo almeno `Thresholds.EXTRA_VIEW_MIN_IOU`) corregge con la sua profondità il lato che vede, dopo la foto principale. Con una foto di schiena il retro dalla libreria pesa meno (×0,3): la foto vera vale di più.
-- **Mani ricostruite dai 21 punti**: falangi come cilindri arrotondati con proporzioni anatomiche, palmo pieno, avambraccio. Vicino alla mano il volume del motore si sostituisce (raccordato), così le dita sono separate e del numero giusto. Solo se la mano, vista dalla foto, cade dentro la sagoma almeno per `Thresholds.HAND_MIN_INSIDE`.
+- **Teste a parte** (anche con TripoSR, `engine/HeadPatch.kt`): se il viso è piccolo nella foto (fra `HeadPatch.MIN_FACE` e `HeadPatch.MAX_FACE` del soggetto) TripoSR lo fa piatto, come un bassorilievo. La testa si ritaglia dalla foto a piena risoluzione, il motore la genera da sola e torna al suo posto (scala dai pixel, profondità dal davanti del viso). Il ritaglio ha la **forma di una testa**: con le spalle se i lati sono liberi, solo ovale e collo dove la foto finisce o c'è una mano, perché con un taglio dritto TripoSR fa una cartolina con il viso in rilievo. Se il viso esce al contrario o piatto (di profilo può succedere) resta quello di prima. I codici restano nel modello: «Applica» non rigenera le teste.
+- **Mani ricostruite dai 21 punti**, **spente di serie**: falangi come cilindri arrotondati con proporzioni anatomiche, palmo pieno, avambraccio. Escono ossute e, con la mano appoggiata a testa o corpo, prima cancellavano la mano e scavavano un buco. Ora in quei casi (e se la mano resterebbe staccata) si lascia quella del motore. Solo se la mano, vista dalla foto, cade dentro la sagoma almeno per `Thresholds.HAND_MIN_INSIDE`.
 - **Testa completa dai punti del viso** (la testa deformabile si scarica da sola, 1 MB): il motore a volte fa solo una maschera, vuota dietro, o la foto taglia la testa in alto. La testa deformabile si adatta ai punti 3D del viso (posizione, rotazione, scala e 37 forme) e poi:
   - si stringe dentro la sagoma della foto, senza mai essere tagliata in piano;
   - se la testa del motore è già tonda (profonda almeno `HeadFit.DEEP_ENOUGH` di quella adattata) si schiaccia su di lei e chiude solo i buchi; se manca meno di `Thresholds.HEAD_MIN_MISSING` non si tocca niente, così capelli e cappelli restano;
@@ -344,7 +345,8 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
   | Dettaglio dalle ombre | con il rilievo dalle normali acceso non aggiunge niente | spento |
   | Rilievo dalle normali | migliora la superficie, soprattutto sulla pelle vera: 46,6 → 50,1 | acceso |
   | Scalpello, rifinitura, sagoma rifilata | non cambiano quasi niente | accesi |
-  | Mani dai 21 punti, dita separate | non misurate: manca una mano vera di forma nota | accese |
+  | Mani dai 21 punti | su una foto vera cancellavano la mano nei capelli e bucavano la testa | spente |
+  | Teste a parte (nuovo) | visi piccoli: vedi sotto | accese |
 - **Anelli concentrici sulla superficie** (guida della forma): il davanti e il dietro del volume si leggevano a gradini
   di mezza cella; spostando la superficie verso una profondità liscia, i gradini restavano impressi come curve di
   livello. Ora si cerca il punto esatto lungo il raggio di vista (`ShapeGuide.refine`).

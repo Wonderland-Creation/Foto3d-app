@@ -22,7 +22,63 @@ private fun box(p: FloatArray, grow: Float): FloatArray {
     return floatArrayOf(cx - hw, cy - hh, cx + hw, cy + hh)
 }
 
+/** Punti in coordinate della foto intera (da quelle dell'immagine preparata). */
+private fun toPhoto(d: File, p: FloatArray): FloatArray { val f = frame(d); return FloatArray(p.size) { i -> when (i % 3) { 0 -> f[0] + p[i] * f[2]; 1 -> f[1] + p[i] * f[2]; else -> p[i] * f[2] } } }
+private fun frame(d: File): FloatArray { val k = File(d, "foto.txt").readText().trim().split(" ").map { it.toFloat() }; return floatArrayOf(k[1] - (k[5] - k[3]) / 2, k[2] - (k[5] - k[4]) / 2, k[5] / k[0]) }
+private fun list(d: File, kind: String) = (0..5).map { File(d, "${kind}_$it.f32") }.filter { it.exists() }.map { fl(it) }
+
+/** ritagli <cartella>: per ogni viso piccolo la maschera della testa (testa_k.f32, W×H della foto) */
+private fun ritagli(d: File) {
+    val k = File(d, "foto.txt").readText().trim().split(" ").map { it.toInt() }; val W = k[6]; val H = k[7]
+    val faces = list(d, "viso").map { toPhoto(d, it) }; val hands = list(d, "mano").map { toPhoto(d, it) }
+    faces.forEachIndexed { h, p ->
+        val b = box(p, 1f); val sz = maxOf(b[2] - b[0], b[3] - b[1]) / maxOf(k[3], k[4]); println("viso $h: %.2f del soggetto".format(sz))
+        val s = HeadPatch.shape(p, W, H, hands, faces.filter { it !== p })!!
+        println("  sagoma: sinistra ${s.left} destra ${s.right}, foto finisce sopra: ${s.tightTop}")
+        val o = FloatArray(W * H) { q -> (s.crop(q % W + 0.5f, q / W + 0.5f) / 2f + 0.5f).coerceIn(0f, 1f) }
+        File(d, "testa_$h.f32").writeBytes(ByteBuffer.allocate(o.size * 4).order(ByteOrder.LITTLE_ENDIAN).also { it.asFloatBuffer().put(o) }.array())
+    }
+}
+
+/** innesto <cartella> <testa.bin>: le teste generate a parte (<cartella>_testaK) rimesse nel volume */
+private fun align(d: File, g: FloatArray, n: Int, thr: Float, r: Float): PhotoAlign.Cand {
+    val m = Printable.build(g, n, thr, r, PrintParams(null, "max", false, 0f, Up.PZ), colorFn = null, progress = { _, _ -> }).world
+    val st = maxOf(1, m.size / 3 / 60_000); val sp = FloatArray(((m.size / 3 + st - 1) / st) * 3) { m[(it / 3) * st * 3 + it % 3] }
+    val k = File(d, "foto.txt").readText().trim().split(" ").map { it.toInt() }; val f = frame(d); val W = k[6]; val H = k[7]
+    val inP: (Float, Float) -> Boolean = { u, v -> val e = 0.012f * maxOf(W, H); val x = f[0] + u * f[2]; val y = f[1] + v * f[2]; x >= e && y >= e && x <= W - 1 - e && y <= H - 1 - e }
+    val c = PhotoAlign.candidates(k[0], fl(File(d, "maschera.f32")), inP, sp, listOf(0, 4), tilt = true); val b = c.maxOf { it.iou }
+    return c.filter { it.iou >= b - 0.04f }.maxBy { it.view.dx }
+}
+
+private fun innesto(d: File, tpl: String) {
+    val c = File(d, "campo.txt").readText().trim().split(" "); val n = c[0].toInt(); val r = c[2].toFloat(); val thr = c[3].toFloat()
+    val g = fl(File(d, "campo.f32")); Printable.dropSpecks(g, n, thr); val g0 = g.copyOf()
+    val W = File(d, "foto.txt").readText().trim().split(" "); val faces = list(d, "viso").map { toPhoto(d, it) }; val hands = list(d, "mano").map { toPhoto(d, it) }
+    val vb = align(d, g, n, thr, r); val fb = frame(d); println("corpo IoU %.3f".format(vb.flatIou))
+    val done = ArrayList<Triple<HeadPatch.Placement, FloatArray, Int>>()
+    faces.forEachIndexed { h, p ->
+        val t = File(d.path + "_testa$h"); if (!File(t, "campo.f32").exists()) return@forEachIndexed
+        val nh = File(t, "campo.txt").readText().trim().split(" ")[0].toInt(); val hg = fl(File(t, "campo.f32")); Printable.dropSpecks(hg, nh, thr)
+        val s = HeadPatch.shape(p, W[6].toInt(), W[7].toInt(), hands, faces.filterIndexed { i, _ -> i != h })!!
+        val vh = align(t, hg, nh, thr, r); val fh = frame(t); val o = File(t, "origine.txt").readText().trim().split(" ").map { it.toFloat() }
+        val tk = File(t, "foto.txt").readText().trim().split(" ").map { it.toInt() }
+        val pl = HeadPatch.place(HeadPatch.Frame(vb.flat, fb[0], fb[1], fb[2]), g0, n, HeadPatch.Frame(vh.flat, fh[0] + o[0], fh[1] + o[1], fh[2]), hg, nh, thr, r, s, p)
+        if (pl == null) { println("testa $h: IoU %.3f, scartata".format(vh.flatIou)); return@forEachIndexed }
+        // i punti del viso nell'immagine preparata della testa, dagli stessi punti della foto
+        val pp = FloatArray(p.size) { i -> when (i % 3) { 0 -> (p[i] - fh[0] - o[0]) / fh[2]; 1 -> (p[i] - fh[1] - o[1]) / fh[2]; else -> p[i] / fh[2] } }
+        val fill = HeadPatch.fill(HeadFit.load(File(tpl))!!, pp, hg, nh, thr, r, vh.flat, fl(File(t, "maschera.f32"))) { u, v -> val x = fh[0] + u * fh[2]; val y = fh[1] + v * fh[2]; x >= 0 && y >= 0 && x < tk[6] && y < tk[7] }
+        println("testa $h: IoU %.3f, riempite %d, scala %.3f, profondità %.3f, celle cambiate %d".format(vh.flatIou, fill, pl.k, pl.shift, HeadPatch.apply(g, n, r, thr, pl, hg, nh))); done.add(Triple(pl, hg, nh))
+    }
+    val cl = 2 * r / (n - 1)
+    val res = Printable.build(g, n, thr, r, PrintParams(null, "max", false, 0f, Up.PZ), colorFn = null, progress = { _, _ -> }, densityFn = { q ->
+        var o = FloatArray(q.size / 3) { i -> ShapeGuide.trilinear(g0, n, (q[i * 3] + r) / cl, (q[i * 3 + 1] + r) / cl, (q[i * 3 + 2] + r) / cl) }
+        for ((pl, hg, nh) in done) o = HeadPatch.values(q, o, g, n, r, pl) { p -> val e = FloatArray(3); FloatArray(p.size / 3) { i -> p.copyInto(e, 0, i * 3, i * 3 + 3); HeadPatch.sample(hg, nh, r, e) } }; o })
+    put(File(d, "mesh_innesto.bin"), Mesh(res.world, res.mesh.idx)); println(res.warnings)
+}
+
 fun main(a: Array<String>) {
+    if (a[0] == "ritagli") { ritagli(File(a[1])); return }
+    if (a[0] == "innesto") { innesto(File(a[1]), a[2]); return }
     val d = File(a[0]); val recipes = a[2].split(",")
     val c = File(d, "campo.txt").readText().trim().split(" "); val n = c[0].toInt(); val r = c[2].toFloat(); val thr = c[3].toFloat()
     val raw = fl(File(d, "campo.f32")); var g = raw
@@ -115,14 +171,14 @@ fun main(a: Array<String>) {
                 if (fit.err > Thresholds.HEAD_FIT_MAX_ERROR || ag < Thresholds.HEAD_MIN_INSIDE) return@forEachIndexed
                 val eyes = (target[33]!![2] + target[263]!![2]) / 2; val hd = HeadFit.inside(fit, view, mask, inPhoto, eyes)
                 put(File(d, "mesh_stampo$h.bin"), Mesh(hd.v, hd.tri))
-                val gd = HeadFit.guide(hd, view, g, n, r, sl, thr, mask, inPhoto)
+                val gd = HeadFit.guide(hd, view, g, n, r, sl, thr, mask, inPhoto = inPhoto)
                 println("testa $h: profonda %.2f, manca %.2f, aggiunte %d".format(gd.deep, HeadFit.missing(g, n, r, thr, gd), HeadFit.apply(g, n, r, gd, thr)))
                 HeadFit.crown(hd, gd, view, g, n, r, sl, thr, mask, inPhoto, eyes)?.let { println("testa $h: calotta da z %.3f, aggiunte %d".format(it.zCut, HeadFit.apply(g, n, r, it, thr))) }
             }
         }
         if ('M' in rec) hands.forEachIndexed { h, p ->
             val sl = HandParts.slope(g, n, thr, r); val hd = HandParts.place(p, view, g, n, thr, r); val ag = hd?.let { HandParts.agreement(it, view, mask) } ?: 0f
-            println("mano $h: ${hd != null}, sagoma %.2f".format(ag)); if (hd != null && ag >= Thresholds.HAND_MIN_INSIDE) HandParts.apply(g, n, thr, r, hd, sl)
+            println("mano $h: ${hd != null}, sagoma %.2f".format(ag)); if (hd != null && ag >= Thresholds.HAND_MIN_INSIDE) println("  celle ${HandParts.apply(g, n, thr, r, hd, sl)}")
         }
         build(rec, 'N' in rec, true, f)
     }

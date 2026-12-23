@@ -1257,11 +1257,11 @@ private fun SettingsScreen(vm: AppViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.sgHeadsOn, { vm.updateSgHeads(it) })
                 Spacer(Modifier.width(10.dp))
-                Text("Teste a parte (foto di gruppo)")
+                Text("Teste a parte (visi piccoli nella foto)")
             }
-            Hint("In una foto con più persone ogni viso ha poche decine di pixel per il motore. Così ogni testa piccola " +
-                "si ritaglia dalla foto a piena risoluzione, TripoSG la genera da sola e la rimette al suo posto: viso " +
-                "molto più fedele (banco, tre teste: errore del viso in media da 3,4% a 2,1%). Costa una generazione in più per persona. " +
+            Hint("In una foto con il corpo o con più persone ogni viso è piccolo per il motore, e TripoSR lo fa piatto. Così ogni testa piccola " +
+                "si ritaglia dalla foto a piena risoluzione, il motore la genera da sola e l'app la rimette al suo posto: viso " +
+                "molto più fedele. Vale per TripoSG e per TripoSR. Costa una generazione in più per persona. " +
                 "Serve scaricare gli aiuti (punti del viso).")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.normalRelief, { vm.updateNormalRelief(it) })
@@ -1375,10 +1375,10 @@ private fun SettingsScreen(vm: AppViewModel) {
             GuideOpt(vm.guideFace, { vm.updateGuideFace(it) }, "Viso fine (478 punti, con la profondità)")
             GuideOpt(vm.guideHands, { vm.updateGuideHands(it) }, "Dita separate (e mani fini, con la profondità)")
             GuideOpt(vm.guideLib, { vm.updateGuideLib(it) }, "Retro dal modello della libreria (di solito peggiora)")
-            GuideOpt(vm.guideHandParts, { vm.updateGuideHandParts(it) }, "Mani ricostruite dai 21 punti")
+            GuideOpt(vm.guideHandParts, { vm.updateGuideHandParts(it) }, "Mani ricostruite dai 21 punti (in prova)")
             GuideOpt(vm.guideHead, { vm.updateGuideHead(it) }, "Testa completa dai punti del viso")
             Hint("La testa si completa solo se il motore ne ha fatta una parte (viso a maschera, nuca vuota) o se il bordo della foto la " +
-                "taglia: aggiunge soltanto, i capelli restano. Le mani si ricostruiscono solo se cadono dentro la sagoma. " +
+                "taglia: aggiunge soltanto, i capelli restano. Le mani ricostruite sono spente di serie: escono ossute, di solito è meglio quella del motore. " +
                 "Profondità e retro dalla libreria sono spenti di serie: misurati su forme note, quasi sempre allontanano il pezzo da quello vero.")
             Text("Forza della profondità: ${(vm.guideStrength * 100).toInt()}%", style = MaterialTheme.typography.labelLarge,
                 modifier = Modifier.padding(top = 10.dp))

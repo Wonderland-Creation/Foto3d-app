@@ -1090,8 +1090,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var guideStrength by mutableStateOf(prefs.getFloat("guideStrength", 0.6f)); private set
     fun updateGuideStrength(v: Float) { guideStrength = v; prefs.edit().putFloat("guideStrength", v).apply() }
     /** mani rifatte dai 21 punti (dita vere invece della «moffola» del motore) */
-    var guideHandParts by mutableStateOf(prefs.getBoolean("guideHandParts", true)); private set
-    fun updateGuideHandParts(on: Boolean) { guideHandParts = on; prefs.edit().putBoolean("guideHandParts", on).apply() }
+    var guideHandParts by mutableStateOf(prefs.getBoolean("guideHandParts2", false)); private set
+    fun updateGuideHandParts(on: Boolean) { guideHandParts = on; prefs.edit().putBoolean("guideHandParts2", on).apply() }
     /** testa completa dai punti del viso (testa deformabile della libreria pronta): riempie retro e lati nascosti */
     var guideHead by mutableStateOf(prefs.getBoolean("guideHead", true)); private set
     fun updateGuideHead(on: Boolean) { guideHead = on; prefs.edit().putBoolean("guideHead", on).apply() }
@@ -3155,6 +3155,105 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Una testa generata da sola da TripoSR ([HeadPatch]): dove va, il suo volume, le celle riempite e i codici per rifinitura e colori. */
+    private class SrHead(val place: HeadPatch.Placement, val field: FloatArray, val n: Int, val filled: BooleanArray, val codes: TripoEngine.Codes)
+
+    /**
+     * Teste a parte con TripoSR: ogni viso piccolo si ritaglia con la forma della testa dalla foto a piena risoluzione, il motore la fa
+     * da sola e torna al suo posto in [grid] (sul posto). I codici restano su disco: «Applica» non le rigenera.
+     */
+    private suspend fun srHeads(id: String, dir: File, pc: PhotoColor, grid: FloatArray, n: Int, thr: Float, r: Float,
+                                notes: ArrayList<String>, report: JSONObject): List<SrHead> {
+        val mf = pc.mainFit() ?: return emptyList()
+        if (mf.iou < 0.7f) return emptyList()
+        val ph = mf.photo; val prep = ph.prep
+        withContext(Dispatchers.Main) { step(id, "Teste a parte: cerco i visi nella foto…") }
+        val hi = Bitmap.createBitmap(ph.px, ph.w, ph.h, Bitmap.Config.ARGB_8888)
+        val base = Bitmap.createScaledBitmap(hi, (ph.w / ph.scale).roundToInt(), (ph.h / ph.scale).roundToInt(), true); if (base !== hi) hi.recycle()
+        val lm = Landmarks(ctx, depthEng.faceTask, depthEng.handTask)
+        val det: (Bitmap) -> List<FloatArray> = { lm.faces(it, 6) }
+        val found = HeadGraft.find(det, base); val hands = runCatching { lm.hands(base) }.getOrDefault(emptyList())
+        val pts = found.mapNotNull { f -> HeadGraft.points(det, base, f)?.let { f to it } }
+        val bw = base.width; val bh = base.height; base.recycle()
+        val side = maxOf(prep.cw, prep.ch).toFloat()
+        val small = pts.filter { it.first.size > HeadPatch.MIN_FACE * side && it.first.size < HeadPatch.MAX_FACE * side }.sortedByDescending { it.first.size }.take(HeadGraft.MAX_HEADS)
+        if (small.isEmpty()) return emptyList()
+        val out = ArrayList<SrHead>(); val js = JSONArray()
+        Printable.dropSpecks(grid, n, thr)
+        val tpl = headTemplate()
+        val aw = prep.fg.width; val ah = prep.fg.height; val alpha = IntArray(aw * ah).also { prep.fg.getPixels(it, 0, aw, 0, 0, aw, ah) }
+        fun alphaAt(x: Float, y: Float): Float {   // pixel della foto base; lo scontorno può differire di un pixel
+            val fx = (x * aw / bw - 0.5f).coerceIn(0f, aw - 1.001f); val fy = (y * ah / bh - 0.5f).coerceIn(0f, ah - 1.001f); val i = fx.toInt(); val j = fy.toInt(); val tx = fx - i; val ty = fy - j
+            fun a(p: Int, q: Int) = (alpha[q * aw + p] ushr 24).toFloat()
+            return ((a(i, j) * (1 - tx) + a(i + 1, j) * tx) * (1 - ty) + (a(i, j + 1) * (1 - tx) + a(i + 1, j + 1) * tx) * ty) / 255f
+        }
+        for ((h, fp) in small.withIndex()) runCatching {
+            Stop.check()
+            val (face, p) = fp
+            val tag = if (small.size > 1) "testa ${h + 1} di ${small.size}" else "la testa"
+            val o = JSONObject().put("viso", face.size / side.toDouble()); js.put(o)
+            val shape = HeadPatch.shape(p, bw, bh, hands, pts.filter { it !== fp }.map { it.second }) ?: return@runCatching
+            // riquadro del ritaglio, nella foto
+            var x0 = Float.MAX_VALUE; var y0 = Float.MAX_VALUE; var x1 = -1f; var y1 = -1f
+            for (y in 0 until bh step 2) for (x in 0 until bw step 2) if (shape.crop(x + 0.5f, y + 0.5f) > -1f) { x0 = min(x0, x.toFloat()); x1 = max(x1, x + 2f); y0 = min(y0, y.toFloat()); y1 = max(y1, y + 2f) }
+            if (x1 <= x0 || y1 <= y0) return@runCatching
+            val pad = 0.08f * max(x1 - x0, y1 - y0); x0 -= pad; y0 -= pad; x1 += pad; y1 += pad
+            val m = min(ph.scale, 1100f / max(x1 - x0, y1 - y0)); val cw = ((x1 - x0) * m).toInt(); val ch = ((y1 - y0) * m).toInt()
+            val px = IntArray(cw * ch)
+            for (j in 0 until ch) for (i in 0 until cw) {
+                val x = x0 + (i + 0.5f) / m; val y = y0 + (j + 0.5f) / m
+                if (x < 0f || y < 0f || x >= bw || y >= bh) continue
+                val a = alphaAt(x, y) * (shape.crop(x, y) / 2f + 0.5f).coerceIn(0f, 1f); if (a <= 0.004f) continue
+                val c = ph.px[(y * ph.scale).toInt().coerceIn(0, ph.h - 1) * ph.w + (x * ph.scale).toInt().coerceIn(0, ph.w - 1)]
+                px[j * cw + i] = ((a * 255).roundToInt() shl 24) or (c and 0xFFFFFF)
+            }
+            val hp = Segmenter.fromForeground(Bitmap.createBitmap(px, cw, ch, Bitmap.Config.ARGB_8888), engine.imageSize, engine.fgRatio)
+            if (!hp.segmented) { o.put("esito", "ritaglio vuoto"); return@runCatching }
+            runCatching { File(dir, "diagnosi").mkdirs(); File(dir, "diagnosi/testa_SR_${h + 1}.png").outputStream().use { hp.preview.compress(Bitmap.CompressFormat.PNG, 100, it) } }
+            // i codici si riusano solo se il viso è lo stesso, al pixel
+            val key = "testa_sr_${face.cx.roundToInt()}_${face.cy.roundToInt()}_${face.size.roundToInt()}"
+            val fc = File(dir, "$key.bin"); val fj = File(dir, "$key.json")
+            val codes = if (fc.exists() && fj.exists()) TripoEngine.Codes(TripoEngine.loadFloats(fc), JSONArray(fj.readText()).let { a -> LongArray(a.length()) { a.getLong(it) } }) else {
+                withContext(Dispatchers.Main) { step(id, "Teste a parte: il motore guarda solo $tag…") }
+                pauseWhileLowMemory { msg -> viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = msg), false) } } }
+                engine.encode(hp.input).also { c -> TripoEngine.saveFloats(fc, c.data); fj.writeText(JSONArray(c.shape.toList()).toString()) }
+            }
+            withContext(Dispatchers.Main) { step(id, "Teste a parte: volume del${if (small.size > 1) "la $tag" else "la testa"}…") }
+            val nh = HeadPatch.GRID; val hg = engine.densityGrid(codes, nh) { prog(id, it) }
+            Printable.dropSpecks(hg, nh, thr)
+            // come il ritaglio vede la testa: davanti (o dietro, a pari merito vince il davanti)
+            val inCrop: (Float, Float) -> Boolean = { u, v -> hp.toPhotoX(u) in 0f..(cw - 1f) && hp.toPhotoY(v) in 0f..(ch - 1f) }
+            val cands = PhotoAlign.candidates(hp.size, hp.mask, inCrop, Parts.surfacePoints(hg, nh, thr, r, 60_000), listOf(0, 4), tilt = true)
+            val best = cands.maxOfOrNull { it.iou } ?: return@runCatching
+            val fit = cands.filter { it.iou >= best - 0.04f }.maxByOrNull { it.view.dx } ?: return@runCatching
+            o.put("allineamento", fit.flatIou.toDouble())
+            if (fit.flatIou < 0.8f) { o.put("esito", "non combacia"); return@runCatching }
+            val head = HeadPatch.Frame(fit.flat, x0 + hp.toPhotoX(0f) / m, y0 + hp.toPhotoY(0f) / m, hp.side.toFloat() / hp.size / m)
+            val body = HeadPatch.Frame(mf.view, prep.toPhotoX(0f) * bw / aw, prep.toPhotoY(0f) * bh / ah, prep.side.toFloat() / prep.size * bw / aw)
+            val pl = HeadPatch.place(body, grid, n, head, hg, nh, thr, r, shape, p)
+            if (pl == null) {
+                o.put("esito", "scartata"); notes.add("Teste a parte: ${if (small.size > 1) "la testa ${h + 1}" else "la testa"} generata da sola non era un viso credibile, tenuta quella di prima.")
+                return@runCatching
+            }
+            val filled = BooleanArray(hg.size)
+            if (tpl != null) {
+                val was = hg.copyOf()
+                val pp = FloatArray(p.size) { i -> when (i % 3) { 0 -> (p[i] - head.ox) / head.s; 1 -> (p[i] - head.oy) / head.s; else -> p[i] / head.s } }
+                o.put("celle_riempite", HeadPatch.fill(tpl, pp, hg, nh, thr, r, fit.flat, hp.mask, inCrop))
+                for (q in hg.indices) if (hg[q] != was[q]) filled[q] = true
+            }
+            o.put("esito", "innestata").put("scala", pl.k.toDouble()).put("celle", HeadPatch.apply(grid, n, r, thr, pl, hg, nh))
+            out.add(SrHead(pl, hg, nh, filled, codes))
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException || it is Stop.Stopped) throw it
+            notes.add("Teste a parte: testa ${h + 1} saltata (${if (it is OutOfMemoryError) "memoria piena" else it.message}).")
+        }
+        report.put("teste_a_parte", js)
+        if (out.isNotEmpty()) notes.add((if (out.size == 1) "La testa era" else "${out.size} teste erano") + " troppo piccol${if (out.size == 1) "a" else "e"} per il motore: " +
+            "generat${if (out.size == 1) "a" else "e"} a parte dal ritaglio a piena risoluzione e rimess${if (out.size == 1) "a" else "e"} al suo posto (si spegne in Opzioni → «Teste a parte»).")
+        return out
+    }
+
     private suspend fun finishPhone(id: String, codes: TripoEngine.Codes, grid: FloatArray, n: Int, genSeconds: Int?) =
         finishModel(id, grid, n, engine.threshold, engine.radius,
             base = { pts -> engine.query(codes, pts, wantDensity = false, wantColor = true).second!! },
@@ -3190,7 +3289,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     ) {
         val j = jobs[id] ?: return
         val p = j.params
-        val baseOf = base ?: neutral
+        var baseOf = base ?: neutral
         // con più foto questa parte dura: ogni passaggio si vede (testo e percentuale), non resta ferma su «Superficie»
         val showP: (String, Float) -> Unit = { s, f ->
             Stop.check()
@@ -3285,6 +3384,35 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (cut.isNotEmpty()) notesExtra.add("Il bordo della foto taglia il soggetto ${cut.joinToString(" e ")}: lì il motore non vede altro e chiude la forma " +
                 "in piano. Per una figura intera serve una foto con un po' di spazio attorno.")
         }
+        // visi piccoli con TripoSR: escono piatti, si rifanno da soli
+        var grafted: List<SrHead> = emptyList()
+        if (!sgMode && sgHeadsOn && pc != null && depthEng.hasLandmarks) runCatching {
+            if (!roomFor(14f)) { notesExtra.add("Teste a parte saltate: memoria insufficiente a ${n}³ (prova una griglia più bassa)."); return@runCatching }
+            if (grid === grid0) grid = grid0.copyOf()
+            grafted = srHeads(id, store.dir(id), pc, grid, n, thr, r, notesExtra, report)
+            if (grafted.isNotEmpty()) {
+                val inner = densFn; val whole = grid; val heads = grafted
+                densFn = { pts ->
+                    var o = inner(pts)
+                    for (hd in heads) o = HeadPatch.values(pts, o, whole, n, r, hd.place) { p ->
+                        val d = engine.query(hd.codes, p, wantDensity = true, wantColor = false).first!!; val c = FloatArray(3)
+                        for (q in d.indices) { p.copyInto(c, 0, q * 3, q * 3 + 3); if (HeadPatch.filledNear(hd.filled, hd.n, r, c[0], c[1], c[2])) d[q] = HeadPatch.sample(hd.field, hd.n, r, c) }
+                        d
+                    }
+                    o
+                }
+                val col = baseOf
+                baseOf = { pts ->
+                    val o = col(pts)
+                    for (hd in heads) { val (idx, hp) = HeadPatch.into(pts, hd.place) { _, w -> w > 0.5f }
+                        if (idx.isNotEmpty()) { val v = engine.query(hd.codes, hp, wantDensity = false, wantColor = true).second!!; for ((c, q) in idx.withIndex()) v.copyInto(o, q * 3, c * 3, c * 3 + 3) } }
+                    o
+                }
+            }
+        }.onFailure {
+            if (it is kotlinx.coroutines.CancellationException || it is Stop.Stopped) throw it
+            notesExtra.add("Teste a parte non riuscite: ${it.message}"); report.put("errore_teste", it.message ?: "")
+        }
         // guida della forma: davanti dalla profondità della foto (viso e mani più fini), retro dalla libreria o
         // dalle altre foto, mani ricostruite dai punti. Tutto finisce anche nel rapporto di prova.
         report.put("foto", (pc?.allFits()?.size ?: 0))
@@ -3320,7 +3448,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val inner = densFn; densFn = { pts -> inner(src(pts)) }
                 solidFn = solidFn?.let { f -> { pts -> f(src(pts)) } }
             }
-            if (out.faces.size >= 2) notesExtra.add(0, "Nella foto ci sono ${out.faces.size} persone: il motore vede tutta la scena in ${if (sgMode) 224 else 512} px, " +
+            if (out.faces.size >= 2 && grafted.isEmpty()) notesExtra.add(0, "Nella foto ci sono ${out.faces.size} persone: il motore vede tutta la scena in ${if (sgMode) 224 else 512} px, " +
                 "quindi ogni viso ha poche decine di pixel. Per volti definiti: Immagini → «Leva lo sfondo» → scegli una persona → 3D.")
             // testa completa dai punti del viso: riempie nuca, lati e la cima che la foto non vede (solo aggiunge)
             val tpl = if (guideHead && out.faces.isNotEmpty()) headTemplate() else null
@@ -3344,6 +3472,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         .put("errore_denso", (fit?.denseErr ?: -1f).toDouble())
                     fit?.let { f -> js.put("forme", JSONObject(f.topShapes(6).associate { it.first to it.second.toDouble() })) }
                     val tag = if (out.faces.size > 1) "Testa ${h + 1}" else "Testa"
+                    // già rifatta da sola: il naso cade nella sagoma di una testa innestata
+                    val nx = mf.photo.prep.toPhotoX(pts[3]); val ny = mf.photo.prep.toPhotoY(pts[4])
+                    if (grafted.any { it.place.shape.depth(nx, ny) > 0f }) return@forEachIndexed
                     when {
                         fit == null || target == null -> notesExtra.add("$tag: non adattata (il viso non incontra il volume).")
                         fit.err > Thresholds.HEAD_FIT_MAX_ERROR -> notesExtra.add("$tag: non usata, i punti del viso non tornano con una testa (errore ${(fit.err * 100).roundToInt()}%).")
@@ -3352,7 +3483,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         else -> {
                             val eyes = ((target[33]?.get(2) ?: 0f) + (target[263]?.get(2) ?: 0f)) / 2
                             val head = HeadFit.inside(fit, mf.view, mask, seen, eyes)
-                            val g = HeadFit.guide(head, mf.view, grid, n, r, k, thr, mask, seen)
+                            val g = HeadFit.guide(head, mf.view, grid, n, r, k, thr, mask, inPhoto = seen)
                             val gone = HeadFit.missing(grid, n, r, thr, g)
                             js.put("profondita_motore", g.deep.toDouble()).put("manca", gone.toDouble())
                             if (gone < Thresholds.HEAD_MIN_MISSING) notesExtra.add("$tag: quella del motore è già intera, lasciata com'è.")
@@ -3389,10 +3520,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val hand = HandParts.place(pts, mf.view, grid, n, thr, r)
                     val agree = hand?.let { HandParts.agreement(it, mf.view, mf.photo.prep.mask) } ?: 0f
                     report.put("mano_${h + 1}", JSONObject().put("messa", hand != null).put("accordo_sagoma", agree.toDouble()))
-                    if (hand == null) notesExtra.add("Mano ${h + 1}: non ricostruita (il polso non incontra il volume).")
+                    if (hand == null) notesExtra.add("Mano ${h + 1}: non ricostruita (la mano non incontra il volume).")
                     else if (agree < Thresholds.HAND_MIN_INSIDE) notesExtra.add("Mano ${h + 1}: non ricostruita, cadrebbe fuori dalla sagoma (${(agree * 100).roundToInt()}%).")
+                    else if (HandParts.apply(grid, n, thr, r, hand, k) < 0)
+                        notesExtra.add("Mano ${h + 1}: lasciata quella del motore, è appoggiata a qualcosa e rifarla scaverebbe lì.")
                     else {
-                        HandParts.apply(grid, n, thr, r, hand, k)
                         placed.add(hand)
                         notesExtra.add("Mano ${h + 1}: ricostruita dai 21 punti (dita separate, accordo con la foto ${(agree * 100).roundToInt()}%).")
                     }

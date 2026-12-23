@@ -70,7 +70,7 @@ class HeadFitTest {
         val seen: (Float, Float) -> Boolean = { _, v -> v >= vTop }
         val mask = disc(0.45f).also { m -> for (q in m.indices) if (q / size < vTop) m[q] = 0f }
         val head = HeadFit.inside(ball(0.4f), view, mask, seen, 0f)
-        val guide = HeadFit.guide(head, view, g, n, r, k, thr, mask, seen)
+        val guide = HeadFit.guide(head, view, g, n, r, k, thr, mask, inPhoto = seen)
         HeadFit.apply(g, n, r, guide, thr)
         val c = HeadFit.crown(head, guide, view, g, n, r, k, thr, mask, seen, 0f)
         assertNotNull(c); HeadFit.apply(g, n, r, c!!, thr)

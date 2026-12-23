@@ -74,6 +74,27 @@ def landmarks(rgb, d, kind, k):
     return [np.array([[p.x * W, p.y * H, p.z * W] for p in f], np.float32) for f in r]
 
 
+def find_faces(rgb, d, most=8):
+    """HeadGraft.find + points: visi sulla foto intera e a riquadri (1/2 e 1/3 del lato), poi i punti dal ritaglio ingrandito."""
+    H, W = rgb.shape[:2]; tiles = [(0, 0, W, H)]
+    for div in (2, 3):
+        t = max(W, H) // div; st = max(1, t // 2)
+        tiles += [(x, y, min(t, W - x), min(t, H - y)) for y in range(0, max(0, H - t) + 1, st) for x in range(0, max(0, W - t) + 1, st)]
+    out = []
+    for x, y, w, h in tiles:
+        for p in landmarks(rgb[y:y + h, x:x + w], d, "face", 6):
+            lo, hi = p[:, :2].min(0), p[:, :2].max(0); c = (lo + hi) / 2 + (x, y); s = float((hi - lo).max())
+            if all(np.hypot(*(c - o[0])) > 0.5 * max(s, o[1]) for o in out): out.append((c, s))
+    res = []
+    for c, s in out[:most]:
+        side = max(16, round(2 * s)); x0, y0 = round(c[0] - side / 2), round(c[1] - 0.05 * s - side / 2)
+        crop = cv2.warpAffine(rgb, np.float32([[512 / side, 0, -x0 * 512 / side], [0, 512 / side, -y0 * 512 / side]]), (512, 512), borderValue=(255, 255, 255))
+        f = landmarks(crop, d, "face", 6)
+        if f:
+            q = min(f, key=lambda p: np.hypot(*(p[:, :2].mean(0) - 256))) * side / 512; q[:, 0] += x0; q[:, 1] += y0; res.append(q)
+    return res
+
+
 def refine(rgb, d, kind, p, grow, out):
     """GuideRunner.refinePoints: i punti rifatti su un ritaglio ingrandito."""
     lo, hi = p[:, :2].min(0), p[:, :2].max(0); c = (lo + hi) / 2; side = float((hi - lo).max() * grow)
@@ -101,7 +122,7 @@ def main():
     m.astype("<f4").tofile(out / "maschera.f32")
     # profondità: la foto intera e i ritagli di visi e mani
     to = lambda p: np.stack([(p[:, 0] - x0 + (side - cw) / 2) * SIZE / side, (p[:, 1] - y0 + (side - ch) / 2) * SIZE / side, p[:, 2] * SIZE / side], 1).astype("<f4")
-    F = [refine(rgb, aid, "face", p, 1.7, 768) for p in landmarks(rgb, aid, "face", 4)]
+    F = [refine(rgb, aid, "face", p, 1.7, 768) for p in find_faces(rgb, aid, 4)]
     M = [refine(rgb, aid, "hand", p, 1.9, 512) for p in landmarks(rgb, aid, "hand", 2)]
     for f in out.glob("*_[0-9].f32"): f.unlink()
     dep = session(aid / "depth_anything_v2_small.onnx"); inp = dep.get_inputs()[0].name

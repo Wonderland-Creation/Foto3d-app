@@ -545,7 +545,7 @@ object HeadFit {
                 /** quanto può proseguire il collo sotto il modello: fin dove entra nella schiena, o finisce il soggetto */
                 private val lowMax: Float, private val round: Float,
                 /** profondità della testa del motore rispetto a quella adattata ([depthRatio]) */
-                val deep: Float) {
+                val deep: Float, private val inset: Float) {
 
         fun along(x: Float, y: Float, z: Float) = x * axis[0] + y * axis[1] + z * axis[2]
 
@@ -556,7 +556,7 @@ object HeadFit {
             // sotto il fondo del modello il collo continua uguale, e dalla nuca in giù scivola in avanti
             val low = max(0f, aLow - a); if (low > lowMax) return far
             val fw = max(0f, aNape - a) / NECK_SLOPE
-            var s = grid.at(x + axis[0] * low - dx * fw, y + axis[1] * low - dy * fw, z + axis[2] * low)
+            var s = grid.at(x + axis[0] * low - dx * fw, y + axis[1] * low - dy * fw, z + axis[2] * low) + inset
             if (s >= far) return far
             val u = view.u(x, y); val v = view.v(z); val d = x * dx + y * dy
             val ui = u.toInt(); val vi = v.toInt()
@@ -683,7 +683,9 @@ object HeadFit {
      * [inPhoto] (u, v dell'immagine preparata) = dentro la foto vera: fuori, dove il bordo taglia la testa, decide la testa adattata.
      */
     fun guide(fit0: Fit, view: ShapeGuide.View, field: FloatArray, n: Int, r: Float, k: Float, thr: Float,
-              mask: FloatArray? = null, inPhoto: ((Float, Float) -> Boolean)? = null): Guide {
+              mask: FloatArray? = null,
+              /** di quanto stare sotto la superficie (frazione dell'altezza): riempie solo l'interno, i capelli del motore restano */
+              inset: Float = 0f, inPhoto: ((Float, Float) -> Boolean)? = null): Guide {
         val len = sqrt(view.dx * view.dx + view.dy * view.dy)
         val dx = view.dx / len; val dy = view.dy / len
         val ras = ShapeGuide.Raster(view.size, 1); val N = ras.n
@@ -720,7 +722,7 @@ object HeadFit {
         }
         front = ShapeGuide.blur(front, N, 2)
         return Guide(Grid(Sdf(fit, fit.height * 0.08f)), view, dx, dy, k, thr, mask, inPhoto, ras, front, (dMin + dMax) / 2f,
-            ax, aNape, aLow, lowMax, 3f * cell, deep)
+            ax, aNape, aLow, lowMax, 3f * cell, deep, inset * fit.height)
     }
 
     /**
@@ -785,7 +787,8 @@ object HeadFit {
         val hair = (sqrt(cnt / Math.PI.toFloat()) * cell - r0).coerceIn(0f, r0 * 0.4f)
         val prof = FloatArray(33) { i -> sqrt(area(zc + (zt - zc) * i / 32f).first.toFloat() / a0) }
         prof[32] = 0f
-        return Crown(n, r, k, thr, zc, zt + hair, (-r + sx / cnt * cell).toFloat(), (-r + sy / cnt * cell).toFloat(), prof, sec, far)
+        // il cranio spesso finisce appena sopra il taglio: con i capelli la cima è comunque una cupola, non un coperchio
+        return Crown(n, r, k, thr, zc, max(zt + hair, zc + 0.45f * sqrt(cnt / Math.PI.toFloat()) * cell), (-r + sx / cnt * cell).toFloat(), (-r + sy / cnt * cell).toFloat(), prof, sec, far)
     }
 
     /** Scrive la calotta nel volume (sul posto). Torna le celle aggiunte. */
