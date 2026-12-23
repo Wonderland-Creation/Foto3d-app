@@ -80,4 +80,30 @@ class HeadPatchTest {
         val p = face(500f, 187f, 150f); val head = HeadPatch.Frame(view(), 500f - 128f * 0.94f, 187f - 128f * 0.94f, 0.94f)
         assertNull(HeadPatch.place(HeadPatch.Frame(view(), 0f, 0f, 1000f / 256), slab, n, head, bowl, n, thr, r, HeadPatch.shape(p, 1000, 1000)!!, p))
     }
+
+    @Test
+    fun featuresGoBackWhereThePhotoHasThem() {
+        val p = face(500f, 400f, 100f); val made = p.copyOf()
+        // naso, bocca e mento 10 px più in alto, fronte ferma
+        for (q in 0 until 478) { val y = p[q * 3 + 1]; made[q * 3 + 1] = y - 10f * ((y - 380f) / 60f).coerceIn(0f, 1f) }
+        val w = HeadPatch.warp(p, made, 100f)!!; val o = FloatArray(2)
+        w.at(500f, 450f, o); assertEquals(-9.5f, o[1], 1.5f); assertEquals(0f, o[0], 0.5f)
+        w.at(500f, 350f, o); assertEquals(0f, o[1], 1f)
+        w.at(500f, 560f, o); assertEquals("lontano dal viso niente", 0f, o[1], 0f)
+        // un altro viso, lontano: non si usa
+        assertNull(HeadPatch.warp(p, FloatArray(p.size) { p[it] + 60f }, 100f))
+    }
+
+    @Test
+    fun cutSideIsClosedFrontIsKept() {
+        val p = face(500f, 187f, 150f); val f = HeadPatch.Frame(view(), 500f - 128f * 0.94f, 187f - 128f * 0.94f, 0.94f)
+        // una palla con un solco profondo sul fianco e uno sul viso, tagliata dal bordo destro della foto
+        val ball = field { x, y, z -> maxOf(sqrt(x * x + y * y + z * z) - 0.5f, 0.05f - maxOf(kotlin.math.abs(x + 0.05f), 0.4f - y), 0.03f - maxOf(kotlin.math.abs(y), 0.4f - x)) }
+        val shape = HeadPatch.shape(p, 600, 1000)!!; val g = ball.copyOf()
+        assertTrue(at(ball, -0.05f, 0.44f, 0f) <= thr); assertTrue(at(ball, 0.44f, 0f, 0f) <= thr)
+        assertTrue(HeadPatch.mend(g, n, thr, r, f, shape) > 0)
+        assertTrue("il solco di lato è chiuso", at(g, -0.05f, 0.44f, 0f) > thr); assertEquals("il viso non si tocca", at(ball, 0.44f, 0f, 0f), at(g, 0.44f, 0f, 0f), 0f)
+        // con tutti e due i lati liberi non si fa niente
+        assertEquals(0, HeadPatch.mend(g, n, thr, r, f, HeadPatch.shape(p, 1000, 1000)!!))
+    }
 }

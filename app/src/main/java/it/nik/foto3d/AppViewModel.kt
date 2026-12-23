@@ -3243,14 +3243,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 o.put("esito", "scartata"); notes.add("Teste a parte: ${if (small.size > 1) "la testa ${h + 1}" else "la testa"} generata da sola non era un viso credibile, tenuta quella di prima.")
                 return@runCatching
             }
-            val filled = BooleanArray(hg.size)
+            val was = hg.copyOf()
             if (tpl != null) {
-                val was = hg.copyOf()
-                val g = if (warp != null) made else p   // la testa di riempimento segue i lineamenti com'erano, si spostano insieme
+                val g = made?.takeIf { warp != null } ?: p   // la testa di riempimento segue i lineamenti com'erano, si spostano insieme
                 val pp = FloatArray(g.size) { i -> when (i % 3) { 0 -> (g[i] - head.ox) / head.s; 1 -> (g[i] - head.oy) / head.s; else -> g[i] / head.s } }
                 o.put("celle_riempite", HeadPatch.fill(tpl, pp, hg, nh, thr, r, fit.flat, hp.mask, inCrop))
-                for (q in hg.indices) if (hg[q] != was[q]) filled[q] = true
             }
+            o.put("celle_lato_chiuso", HeadPatch.mend(hg, nh, thr, r, head, shape))
+            val filled = BooleanArray(hg.size) { hg[it] != was[it] }
             o.put("esito", "innestata").put("scala", pl.k.toDouble()).put("celle", HeadPatch.apply(grid, n, r, thr, pl, hg, nh))
             out.add(SrHead(pl, hg, nh, filled, codes))
         }.onFailure {

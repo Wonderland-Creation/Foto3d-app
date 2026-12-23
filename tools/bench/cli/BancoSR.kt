@@ -76,6 +76,7 @@ private fun innesto(d: File, tpl: String) {
         // i punti del viso nell'immagine preparata della testa, dagli stessi punti della foto
         val pg = made ?: p; val pp = FloatArray(pg.size) { i -> when (i % 3) { 0 -> (pg[i] - fh[0] - o[0]) / fh[2]; 1 -> (pg[i] - fh[1] - o[1]) / fh[2]; else -> pg[i] / fh[2] } }
         val fill = HeadPatch.fill(HeadFit.load(File(tpl))!!, pp, hg, nh, thr, r, vh.flat, fl(File(t, "maschera.f32"))) { u, v -> val x = fh[0] + u * fh[2]; val y = fh[1] + v * fh[2]; x >= 0 && y >= 0 && x < tk[6] && y < tk[7] }
+        val t1 = System.currentTimeMillis(); if (System.getenv("SENZAM") == null) println("lato chiuso: ${HeadPatch.mend(hg, nh, thr, r, head, s)} celle, ${System.currentTimeMillis() - t1} ms")
         println("testa $h: IoU %.3f, riempite %d, scala %.3f, profondità %.3f, celle cambiate %d".format(vh.flatIou, fill, pl.k, pl.shift, HeadPatch.apply(g, n, r, thr, pl, hg, nh))); done.add(Triple(pl, hg, nh))
     }
     val cl = 2 * r / (n - 1)

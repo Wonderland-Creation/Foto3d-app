@@ -5,6 +5,7 @@ import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.pow
+import kotlin.math.roundToInt
 import kotlin.math.sqrt
 
 /**
@@ -287,6 +288,50 @@ object HeadPatch {
         val g = if (g0.deep >= HeadFit.DEEP_ENOUGH) HeadFit.guide(head, view, field, n, r, k, thr, mask, 0.045f, inPhoto) else g0
         return HeadFit.apply(field, n, r, g, thr)
     }
+
+    /**
+     * Il lato della testa dove la foto finisce (o c'è una mano): lì il motore non vede niente e lascia solchi e buchi fra viso e nuca. Si
+     * chiudono (dilatazione e poi erosione di [CLOSE] larghezze di viso) e si lisciano, ma solo dietro il viso e da quel lato: davanti e
+     * dal lato che si vede resta la forma del motore. Torna le celle aggiunte.
+     */
+    fun mend(field: FloatArray, n: Int, thr: Float, r: Float, f: Frame, shape: Shape): Int {
+        if (shape.left >= WIDE && shape.right >= WIDE) return 0
+        val both = shape.left < WIDE && shape.right < WIDE
+        val cell = 2f * r / (n - 1); val wu = shape.w * f.unit; val R = (CLOSE * wu / cell).roundToInt().coerceIn(2, 14); val nn = n * n
+        // davanti della testa: la profondità più avanzata nell'ovale
+        var front0 = -Float.MAX_VALUE; val weight = FloatArray(n * nn); val dep = FloatArray(nn); val hh = FloatArray(nn)
+        for (j in 0 until n) for (i in 0 until n) { val x = -r + i * cell; val y = -r + j * cell; dep[i + n * j] = x * f.dx + y * f.dy; hh[i + n * j] = f.ox + f.view.u(x, y) * f.s }
+        for (q in field.indices) if (field[q] > thr) front0 = max(front0, dep[q % nn])
+        for (k in 0 until n) { val py = f.oy + f.view.v(-r + k * cell) * f.s
+            for (a in 0 until nn) { val px = hh[a]; val s = (px * shape.rx[0] + py * shape.rx[1] - shape.cs) / shape.w; val t = (px * shape.ax[0] + py * shape.ax[1] - shape.chin) / shape.w
+                val half = if (s < 0) shape.left else shape.right; if (half >= WIDE) continue
+                weight[a + nn * k] = (if (both) 1f else ease((abs(s) - 0.12f) / 0.15f)) * ease((front0 - dep[a] - 0.42f * wu) / (0.15f * wu)) * ease((t + 0.1f) / 0.15f) } }
+        val solid = BooleanArray(field.size) { field[it] > thr }
+        // distanza a passi (6 vicini + diagonali 3-4-5) fino a R: basta per una chiusura
+        fun spread(src: BooleanArray, reach: Int): BooleanArray {
+            val d = IntArray(src.size) { if (src[it]) 0 else 1 shl 20 }
+            fun pass(range: IntProgression, sg: Int) { for (k in range) for (j in range) for (i in range) {
+                val q = i + n * (j + n * k); var b = d[q]
+                for (c in 0..1) for (bb in -1..1) for (a in -1..1) { if (c == 0 && (bb > 0 || bb == 0 && a >= 0)) continue
+                    val x = i - sg * (if (c == 0) -a else a); val y = j - sg * (if (c == 0) -bb else bb); val z = k - sg * c
+                    if (x !in 0 until n || y !in 0 until n || z !in 0 until n) continue
+                    b = min(b, d[x + n * (y + n * z)] + 2 + abs(a) + abs(bb) + c) }
+                d[q] = b } }
+            pass(0 until n, 1); pass(n - 1 downTo 0, -1)
+            return BooleanArray(src.size) { d[it] <= reach * 3 }
+        }
+        val fat = spread(solid, R); val out = BooleanArray(fat.size) { !fat[it] }; val back = spread(out, R)
+        var c = 0; val touched = ArrayList<Int>()
+        for (q in field.indices) { if (weight[q] <= 0.5f) continue
+            if (!solid[q] && !back[q]) { field[q] = 2 * thr; c++ }
+            val i = q % n; val j = q / n % n; val k = q / nn; if (i in 1 until n - 1 && j in 1 until n - 1 && k in 1 until n - 1) touched.add(q) }
+        val idx = touched.toIntArray(); val t = FloatArray(idx.size); val st = intArrayOf(1, -1, n, -n, nn, -nn)
+        fun at(q: Int) = field[q].coerceIn(0f, 2 * thr)
+        repeat(MEND_SOFT) { for (a in idx.indices) { var s = 2 * at(idx[a]); for (e in st) s += at(idx[a] + e); t[a] = s / 8 }; for (a in idx.indices) field[idx[a]] = t[a] }
+        return c
+    }
+    private const val CLOSE = 0.13f
+    private const val MEND_SOFT = 10
 
     /** Il davanti del volume sul raggio di un pixel della foto. */
     private fun front(f: Frame, field: FloatArray, n: Int, thr: Float, r: Float, px: Float, py: Float): Float? {
