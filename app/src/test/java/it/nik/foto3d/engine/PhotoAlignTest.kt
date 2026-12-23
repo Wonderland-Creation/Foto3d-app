@@ -101,10 +101,14 @@ class PhotoAlignTest {
         fun pick(tilt: Boolean) = PhotoAlign.candidates(size, mask, inside, p, (0 until 8).toList(), tilt = tilt).let { l -> val m = l.maxOf { it.iou }; l.filter { it.iou >= m - 0.03f }.maxBy { it.view.dx } }
         val flat = pick(false); val tilted = pick(true)
         val nm = NormalMap(0f, 0f, size.toFloat() / g, g, g, d.n)
-        val fine = PhotoAlign.refine(tilted, mask, inside, p, Sculpt.vertexNormals(Mesh(p, idx)), nm, { u, v, o -> o[0] = u; o[1] = v })
+        val fine = PhotoAlign.refine(listOf(tilted), mask, inside, p, Sculpt.vertexNormals(Mesh(p, idx)), nm, { u, v, o -> o[0] = u; o[1] = v })
         val e = listOf(flat, tilted, fine).map { error(it.view) }
         assertTrue("errore in pixel: dritta ${e[0]}, inclinata ${e[1]}, con le normali ${e[2]}", e[1] <= e[0] + 0.1f && e[2] < 1.2f)
         assertEquals(18.0, Math.toDegrees(fine.view.pitch.toDouble()), 3.0)
+        // partendo da una direzione sbagliata di 40° (soggetto tagliato dal bordo: la sagoma non dice da che lato si guarda)
+        val t = Math.toRadians(-32.0).toFloat(); val off = ShapeGuide.View(cos(t), sin(t), -sin(t), cos(t), 130f, 128f, -130f, 128f, size)
+        val back = PhotoAlign.refine(listOf(PhotoAlign.Cand(off, 0.9f)), mask, inside, p, Sculpt.vertexNormals(Mesh(p, idx)), nm, { u, v, o -> o[0] = u; o[1] = v })
+        assertTrue("da 40° di errore a ${error(back.view)} pixel", error(back.view) < 1.5f)
     }
 
     /** Le normali girate negli assi della fotocamera e indietro tornano le stesse; da dietro si proietta sugli stessi pixel. */

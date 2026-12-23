@@ -360,7 +360,8 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
   fino, inclinazione e vicinanza della fotocamera (`ShapeGuide.View`: `pitch`, `persp`, `toView`), prima con la sagoma, poi,
   sulla superficie finita, con le normali della rete (`refine`). Errore medio, contro la fotocamera vera del banco: Max Planck
   3,2 → 0,3 mm, Lee Perry-Smith 2,3 → 0,7, Igea 3,3 → 0,9, bimba 3,8 → 1,5, maggiolino 5,7 → 1,1. La guida della forma
-  (TripoSR) usa ancora la vista dritta (`Fit.flat`).
+  (TripoSR) usa ancora la vista dritta (`Fit.flat`). Con le normali si decide anche fra direzioni che la sagoma confonde
+  (davanti e dietro, o un ritratto tagliato dal bordo: Max Planck tagliato al naso, da 16 a 0,6 mm).
 - **Rilievo dalle normali** (`Sculpt.normalRelief`): con la foto al posto sbagliato peggiorava la forma, con quella giusta la
   migliora ovunque. In più: niente cicatrici (lo spostamento si spegne da solo oltre la zona vista), poco peso accanto ai
   salti di profondità e dove la normale della foto è lontanissima da quella del pezzo. Nelle parti sottili le due facce si muovono insieme, e sulle

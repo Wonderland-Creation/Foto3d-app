@@ -68,6 +68,8 @@ class PhotoColor(
     }
 
     private val fits = HashMap<Photo, Fit>()
+    /** Le altre direzioni in gara per la foto principale: con le normali ([refineMain]) una può vincere. */
+    private var mainRivals: List<PhotoAlign.Cand> = emptyList()
 
     /**
      * Allinea le foto su un insieme di punti dell'oggetto intero (serve quando poi si colorano pezzi
@@ -205,8 +207,10 @@ class PhotoColor(
         // a parità di sagoma (davanti/dietro sono speculari) vince chi ha i colori più simili
         // senza colori stimati decide la sagoma; a parità (oggetti simmetrici: davanti e dietro sono speculari)
         // vince la direzione più vicina al davanti del modello, da cui si fotografa quasi sempre
-        if (!estimatedBase) return cands.filter { it.iou >= best - 0.03f }.maxByOrNull { it.view.dx }?.let { Fit(it) }
-        return cands.filter { it.iou >= best - 0.04f }.map { Fit(it) }.minByOrNull { colorError(ph, it, world, base) }
+        val win = if (!estimatedBase) cands.filter { it.iou >= best - 0.03f }.maxByOrNull { it.view.dx }
+            else cands.filter { it.iou >= best - 0.04f }.minByOrNull { colorError(ph, Fit(it), world, base) }
+        if (win != null && ph.isMain) mainRivals = PhotoAlign.rivals(win, cands).drop(1)
+        return win?.let { Fit(it) }
     }
 
     /**
@@ -309,8 +313,9 @@ class PhotoColor(
         val f = fits[ph] ?: return
         val n = world.size / 3; val st = max(1, n / 60_000)
         fun thin(a: FloatArray) = if (st == 1) a else FloatArray(((n + st - 1) / st) * 3) { a[(it / 3) * st * 3 + it % 3] }
-        fits[ph] = Fit(PhotoAlign.refine(PhotoAlign.Cand(f.view, f.iou, f.flat, f.flatIou), ph.prep.mask, { u, v -> inPhoto(ph, u, v) },
+        fits[ph] = Fit(PhotoAlign.refine(listOf(PhotoAlign.Cand(f.view, f.iou, f.flat, f.flatIou)) + mainRivals, ph.prep.mask, { u, v -> inPhoto(ph, u, v) },
             thin(world), thin(nor), nm, photoMap(ph)))
+        mainRivals = emptyList()
     }
 
     /** La vista della foto principale (dopo [prime] e [refineMain]) per il rapporto di prova: giro e inclinazione in gradi, vicinanza, sagoma. */

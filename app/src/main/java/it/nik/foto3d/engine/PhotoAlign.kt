@@ -187,13 +187,17 @@ object PhotoAlign {
             return b
         }
 
-        fun withNormals(c: Cand, mask: FloatArray, nor: FloatArray, nm: NormalMap, toPhoto: (Float, Float, FloatArray) -> Unit, weight: Float): Cand {
+        /**
+         * Rifinisce le viste [l] con le normali della rete e torna la migliore: la prima è quella scelta dalla sagoma, un'altra la
+         * scalza solo se vince di [SWITCH]. La sagoma da sola non distingue un davanti da un dietro, o una testa girata di 45°
+         * quando la foto la taglia a metà; le superfici viste sì.
+         */
+        fun withNormals(l: List<Cand>, mask: FloatArray, nor: FloatArray, nm: NormalMap, toPhoto: (Float, Float, FloatArray) -> Unit, weight: Float): Cand {
             val gd = 128; val kd = gd.toFloat() / size
             val zb = FloatArray(gd * gd); val cell = IntArray(n); val dep = FloatArray(n)
             var nn = nor; val s = FloatArray(3); val xy = FloatArray(2)
-            // assi della rete: la combinazione che va più d'accordo con la vista di partenza
             var perm = intArrayOf(0, 1, 2); var sgn = floatArrayOf(1f, 1f, 1f)
-            /** Intesa media fra normali del pezzo e della foto nei punti visti; [acc] riempito con le somme incrociate (solo per gli assi). */
+            /** Intesa media fra normali del pezzo e della foto nei punti visti; [cross] riempito con le somme incrociate (serve per gli assi). */
             fun agree(v: ShapeGuide.View, cross: DoubleArray?): Float {
                 v.toView(world, pt); nn = v.turn(nor)
                 zb.fill(-Float.MAX_VALUE)
@@ -219,22 +223,38 @@ object PhotoAlign {
                 }
                 return if (wt < 200) 0f else (sum / wt).toFloat()
             }
-            val cr = DoubleArray(9); agree(c.view, cr)
-            var bs = -1.0
-            for (p in listOf(intArrayOf(0, 1, 2), intArrayOf(0, 2, 1), intArrayOf(1, 0, 2), intArrayOf(1, 2, 0), intArrayOf(2, 0, 1), intArrayOf(2, 1, 0))) {
-                val t = kotlin.math.abs(cr[p[0]]) + kotlin.math.abs(cr[3 + p[1]]) + kotlin.math.abs(cr[6 + p[2]])
-                if (t > bs) { bs = t; perm = p; sgn = FloatArray(3) { if (cr[it * 3 + p[it]] < 0) -1f else 1f } }
+            // assi della rete: non sono noti a priori, ma sono gli stessi per tutte le viste. Li dà quella che va più d'accordo
+            var top = -1f; var tp = perm; var ts = sgn
+            for (c in l) {
+                val cr = DoubleArray(9); agree(c.view, cr)
+                var bs = -1.0
+                for (p in listOf(intArrayOf(0, 1, 2), intArrayOf(0, 2, 1), intArrayOf(1, 0, 2), intArrayOf(1, 2, 0), intArrayOf(2, 0, 1), intArrayOf(2, 1, 0))) {
+                    val t = kotlin.math.abs(cr[p[0]]) + kotlin.math.abs(cr[3 + p[1]]) + kotlin.math.abs(cr[6 + p[2]])
+                    if (t > bs) { bs = t; perm = p; sgn = FloatArray(3) { if (cr[it * 3 + p[it]] < 0) -1f else 1f } }
+                }
+                val a = agree(c.view, null)
+                if (a > top) { top = a; tp = perm; ts = sgn }
             }
-            val start = agree(c.view, null)
-            if (start < 0.5f) return c
+            perm = tp; sgn = ts
+            if (top < 0.5f) return l[0]
             extra = { v -> weight * agree(v, null) }
-            val base = c.view
-            val p = floatArrayOf(1f, 0f, 0f, 0f, base.pitch, base.persp)
-            val before = value(base, p)
-            val after = search(base, p, 6, 6, floatArrayOf(0.01f, 3f, 3f, 0.08f, 0.08f, 0.06f))
+            var best = l[0]; var bv = 0f
+            for ((k, c) in l.withIndex()) {
+                var from = c.view; var p = floatArrayOf(1f, 0f, 0f, 0f, from.pitch, from.persp)
+                val before = value(from, p)
+                var after = search(from, p, 6, 6, floatArrayOf(0.01f, 3f, 3f, 0.08f, 0.08f, 0.06f))
+                // arrivata in fondo alla corsa del giro: si riparte da lì (soggetto tagliato, sagoma che non dice da che lato si guarda)
+                var more = 3
+                while (more-- > 0 && kotlin.math.abs(p[3]) > 0.7f * MAX_TURN) {
+                    from = make(from, p); p = floatArrayOf(1f, 0f, 0f, 0f, from.pitch, from.persp)
+                    after = search(from, p, 6, 6, floatArrayOf(0.01f, 3f, 3f, 0.08f, 0.08f, 0.06f))
+                }
+                if (k > 0 && after < bv + SWITCH) continue
+                val v = make(from, p); bv = after
+                best = if (after > before) Cand(v, iou(v), c.flat, c.flatIou) else c
+            }
             extra = null
-            val v = make(base, p)
-            return if (after > before) Cand(v, iou(v), c.flat, c.flatIou) else c
+            return best
         }
 
         private var extra: ((ShapeGuide.View) -> Float)? = null
@@ -267,15 +287,19 @@ object PhotoAlign {
 
     /**
      * Ultima rifinitura con le normali della rete: la sagoma da sola dice poco su quanto il pezzo è inclinato, le superfici
-     * viste sì. [world], [nor] = punti e normali della superficie; [weight] = quanto contano le normali rispetto alla sagoma.
-     * Se le normali non vanno d'accordo col pezzo, o non migliora, torna [c].
+     * viste sì. [list] = la vista scelta dalla sagoma e, dopo, le altre in gara (vedi [rivals]); [world], [nor] = punti e normali
+     * della superficie; [weight] = quanto contano le normali rispetto alla sagoma. Se le normali non vanno d'accordo col pezzo,
+     * o non migliora, torna la prima.
      */
-    fun refine(c: Cand, mask: FloatArray, inPhoto: (Float, Float) -> Boolean, world: FloatArray, nor: FloatArray, nm: NormalMap,
-               toPhoto: (Float, Float, FloatArray) -> Unit, weight: Float = 3f): Cand {
-        val f = Fine(c.view.size, mask, inPhoto, world)
-        return f.withNormals(c, mask, nor, nm, toPhoto, weight)
-    }
+    fun refine(list: List<Cand>, mask: FloatArray, inPhoto: (Float, Float) -> Boolean, world: FloatArray, nor: FloatArray, nm: NormalMap,
+               toPhoto: (Float, Float, FloatArray) -> Unit, weight: Float = 3f): Cand =
+        Fine(list[0].view.size, mask, inPhoto, world).withNormals(list, mask, nor, nm, toPhoto, weight)
 
+    /** La scelta [first] seguita dalle altre direzioni che la sagoma non esclude (al massimo tre). */
+    fun rivals(first: Cand, all: List<Cand>): List<Cand> =
+        listOf(first) + all.filter { it !== first && it.iou >= first.iou - 0.12f }.sortedByDescending { it.iou }.take(3)
+
+    private const val SWITCH = 0.05f      // di quanto un'altra direzione deve vincere per scalzare quella della sagoma
     private const val MAX_TURN = 0.45f    // radianti: di più è un'altra delle 8 direzioni
     private const val MAX_UP = 0.8f       // fotocamera dall'alto
     private const val MAX_DOWN = 0.45f    // dal basso (o pezzo inclinato in avanti dal motore)

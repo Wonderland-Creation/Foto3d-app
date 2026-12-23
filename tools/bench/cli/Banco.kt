@@ -56,7 +56,7 @@ private fun align(world: FloatArray, idx: IntArray, ph: Foto, nm: NormalMap?): P
     val c = PhotoAlign.candidates(ph.size, ph.mask, ph.inPhoto, sp, (0 until 8).toList(), tilt = true)
     val best = c.maxOfOrNull { it.iou } ?: return null
     val f = c.filter { it.iou >= best - 0.03f }.maxByOrNull { it.view.dx } ?: return null
-    return if (nm == null) f else PhotoAlign.refine(f, ph.mask, ph.inPhoto, sp, thin(Sculpt.vertexNormals(Mesh(world, idx))), nm, ph.toPhoto)
+    return if (nm == null) f else PhotoAlign.refine(PhotoAlign.rivals(f, c), ph.mask, ph.inPhoto, sp, thin(Sculpt.vertexNormals(Mesh(world, idx))), nm, ph.toPhoto)
 }
 
 private fun trilinear(g: FloatArray, n: Int, r: Float): (FloatArray) -> FloatArray = { p ->
