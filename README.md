@@ -17,8 +17,8 @@ partono mai. La traduzione italiano→inglese scarica il suo modello una volta, 
 - **Guida della forma**: profondità della foto, viso (478 punti) e mani rifatti con precisione, testa completa
   da un modello parametrico, retro preso da una libreria di migliaia di modelli.
 - **Scanner 3D** con ARCore: giri attorno all'oggetto e vedi in tempo reale cosa è già stato acquisito.
-- **Generatore di immagini** offline, con traduzione dall'italiano, e **Banco 2D** per il disegno tecnico in mm
-  da trasformare in pezzi 3D.
+- **Generatore di immagini** offline, con traduzione dall'italiano, e **Banco 2D/3D**: CAD parametrico in mm (vincoli, quote che comandano, raccordi, filetti, tavola quotata in PDF, STEP/DXF/STL),
+  comandabile anche da ALIAJ Kreshnik AI.
 - **Visore 3D** che apre STL, 3MF, OBJ, PLY, GLB/GLTF, FBX, DAE, 3DS, AMF, WRL, USDZ, OFF, e registra un
   **video 360°** del modello (Aspetto → «Video 360°», salvato in Film/Foto3D).
 - **Modifica 3D** anche dei file importati: misure, rotazioni, specchio, appoggia una faccia sul piatto, taglio con

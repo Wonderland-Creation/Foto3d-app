@@ -610,6 +610,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         screen = Screen.Viewer
     }
 
+    /** Disegno del Banco da mostrare appena la pagina è pronta (id), oppure file da importarci: {nome, testo}. */
+    var bancoDoc by mutableStateOf<String?>(null)
+    var bancoFile by mutableStateOf<String?>(null)
+
+    fun openBanco(id: String?) { bancoDoc = id; screen = Screen.Drawing }
+
+    /** DXF o STEP aperto da un'altra app: finisce nel Banco come disegno nuovo. */
+    fun openBancoFile(uri: Uri, name: String) {
+        viewModelScope.launch {
+            try {
+                val t = withContext(Dispatchers.IO) { ctx.contentResolver.openInputStream(uri)!!.use { String(it.readBytes(), Charsets.UTF_8) } }
+                bancoFile = JSONObject().put("nome", name).put("testo", t).put("nuovo", true).toString()
+                screen = Screen.Drawing
+            } catch (e: Exception) {
+                android.widget.Toast.makeText(ctx, "Non riesco a leggere «$name»: ${e.message}", android.widget.Toast.LENGTH_LONG).show()
+            }
+        }
+    }
+
     /** Un file dell'app (per esempio il pezzo estruso dal Banco 2D) nel visore. */
     fun openViewerFile(f: File, name: String) {
         viewerSource = ViewerSource(file = f, name = name)
@@ -693,7 +712,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         checkMac()
         checkPc()
-        viewModelScope.launch { delay(4000); fetchHeadV2() }  // dopo l'avvio, senza rallentarlo
+        installHeadV2()
         // lavori sul Mac rimasti a metà: se le foto non erano arrivate si rimandano da sole, altrimenti si riprende a seguirli
         jobs.values.filter { it.isRunning && !it.isPhone }.forEach { reviveMac(it.id) }
         // «Ferma» dalla notifica: ferma il calcolo del telefono in corso
@@ -1099,25 +1118,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var guideHead by mutableStateOf(prefs.getBoolean("guideHead", true)); private set
     fun updateGuideHead(on: Boolean) { guideHead = on; prefs.edit().putBoolean("guideHead", on).apply() }
     private var headTpl: Pair<Long, HeadFit.Template>? = null
-    /**
-     * Testa deformabile v2 (release «testa-v2», 1-2 MB): si scarica da sola in sottofondo la prima volta che c'è
-     * internet. Senza rete non succede niente e si usa quella della libreria pronta.
-     */
-    private fun fetchHeadV2() {
-        if (!catOnline) return
+    /** Testa deformabile v2 (dalla release «testa-v2», 1,1 MB): è dentro l'app, si copia al primo avvio. Niente internet. */
+    private fun installHeadV2() {
         val dir = File(ctx.filesDir, "testa_v2")
         if (File(dir, "testa.bin").exists()) return
-        viewModelScope.launch(Dispatchers.IO) {
-            runCatching {
-                val tmp = File(ctx.filesDir, "testa_v2.nuova").apply { deleteRecursively(); mkdirs() }
-                val c = MacClient(BuildConfig.MODEL_URL.replace("/modello-v1", "/testa-v2"))
-                c.download("/testa.bin", File(tmp, "testa.bin"))
-                // si tiene solo se si legge davvero (file intero e formato giusto)
-                if (HeadFit.load(File(tmp, "testa.bin")) == null) { tmp.deleteRecursively(); return@runCatching }
-                dir.deleteRecursively()
-                if (!tmp.renameTo(dir)) tmp.deleteRecursively()
-                headTpl = null
-            }
+        runCatching {
+            val tmp = File(ctx.filesDir, "testa_v2.nuova").apply { deleteRecursively(); mkdirs() }
+            ctx.assets.open("testa/testa.bin").use { i -> File(tmp, "testa.bin").outputStream().use { i.copyTo(it) } }
+            dir.deleteRecursively()
+            if (!tmp.renameTo(dir)) tmp.deleteRecursively()
         }
     }
 
@@ -1284,7 +1293,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         list.add(EngineOption("phone", "Telefono · TripoSR (offline)",
             if (phoneReady) "Funziona ovunque, qualità da bozza" else "Prima scarica il modello in Impostazioni", phoneReady))
         val likeOk = likeReady
-        val likeWhy = "Servono gli aiuti per la forma (Opzioni) e la testa deformabile (si scarica da sola con internet)"
+        val likeWhy = "Servono gli aiuti per la forma: Opzioni → «Scarica gli aiuti»"
         list.add(EngineOption("phone-like", "Telefono · Somiglianza: busto",
             if (likeOk) "Testa dai 478 punti del viso, capelli e busto dalla foto. Circa un minuto, poca memoria: somiglia, non è una copia al millimetro."
             else likeWhy, likeOk))
@@ -2411,8 +2420,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val dir = store.dir(id)
                 val j = jobs[id] ?: return@work
                 if (!depthEng.hasLandmarks) throw IllegalStateException("Mancano i punti del viso: in Opzioni scarica gli «aiuti per la forma».")
-                val tpl = headTemplate() ?: throw IllegalStateException("Manca la testa deformabile: apri l'app una volta con internet " +
-                    "(si scarica da sola, 1 MB) oppure scarica la libreria pronta.")
+                val tpl = headTemplate() ?: throw IllegalStateException("Manca la testa deformabile: chiudi e riapri l'app (si installa da sola, senza internet).")
                 withContext(Dispatchers.Main) { step(id, "Scontorno del soggetto…") }
                 val photo0 = Segmenter.decode(File(dir, "input_0.jpg"), 1536)
                 val prep = Segmenter.prepare(photo0, 512, 0.85f)

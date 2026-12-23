@@ -18,6 +18,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.webkit.WebViewAssetLoader
+import it.nik.foto3d.engine.Rete
 import it.nik.foto3d.AppViewModel
 import java.io.File
 import java.io.FileInputStream
@@ -64,7 +65,7 @@ fun ComposeScreen(vm: AppViewModel, baseId: String) {
                     .build()
                 webViewClient = object : WebViewClient() {
                     override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? =
-                        loader.shouldInterceptRequest(r.url)
+                        Rete.soloLocale(loader, r)
                 }
                 webChromeClient = object : WebChromeClient() {
                     override fun onShowFileChooser(v: WebView, cb: ValueCallback<Array<Uri>>, p: FileChooserParams): Boolean {

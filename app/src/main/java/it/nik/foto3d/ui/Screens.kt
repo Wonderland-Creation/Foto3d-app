@@ -202,7 +202,7 @@ private fun subtitle(s: Screen) = when (s) {
     Screen.Images -> "Dal testo a un'immagine, offline"
     is Screen.Compose -> "Aggiungi oggetti al modello"
     Screen.Library -> "Modelli veri da cui attingere"
-    Screen.Drawing -> "Banco 2D · disegno in millimetri"
+    Screen.Drawing -> "Banco 2D e 3D · misure in millimetri"
     Screen.MeshFix -> "Clean Studio · diagnosi, pulizia, confronto"
     Screen.Statue -> "Statua · forma pulita e definita"
 }
@@ -424,7 +424,7 @@ private fun HomeScreen(vm: AppViewModel) {
         Section("Pezzo tecnico, senza foto", Ico.Cube) {
             Hint("Piastre, staffe, flange, distanziali: disegni il profilo in millimetri (fori, asole, esagoni, serie di fori) " +
                 "e diventa un pezzo 3D da stampare, oppure G-code per la fresa CNC.")
-            OutlinedButton({ vm.screen = Screen.Drawing }, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Apri il Banco 2D") }
+            OutlinedButton({ vm.screen = Screen.Drawing }, Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Apri il Banco 2D e 3D") }
             val sctx = androidx.compose.ui.platform.LocalContext.current
             OutlinedButton({ sctx.startActivity(android.content.Intent(sctx, it.nik.foto3d.scan.ScanActivity::class.java)) },
                 Modifier.fillMaxWidth().padding(top = 8.dp)) { Text("Scanner 3D · gira attorno all'oggetto") }
