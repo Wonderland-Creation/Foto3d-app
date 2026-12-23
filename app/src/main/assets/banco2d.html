@@ -1894,9 +1894,35 @@ select.cbtn{appearance:none;-webkit-appearance:none;padding:0 8px;text-align:cen
       return { shape: s, errs, n };
     }
     /** Maglia per la vista: triangoli con il numero di faccia, spigoli con il numero di spigolo. */
+    /** Maglia faccia per faccia quando il motore non sa calcolare le normali (per esempio il polo di una sfera che tocca un piano). */
+    function meshRaw(s) {
+      const oc = R.getOC(), out = { triangles: [], vertices: [], normals: [], faceGroups: [] };
+      for (const F of s.faces) {
+        const off = out.vertices.length / 3, i0 = out.triangles.length; let t = null;
+        try { t = F.triangulation(off); } catch (_) {
+          const loc = new oc.TopLoc_Location_1(), h = oc.BRep_Tool.Triangulation(F.wrapped, loc, 0); if (h.IsNull()) continue;
+          const T = loc.Transformation(), P = h.get(), rev = F.orientation === 'backward', vs = [], ix = [];
+          for (let i = 1; i <= P.NbNodes(); i++) { const n = P.Node(i), q = n.Transformed(T); vs.push(q.X(), q.Y(), q.Z()); n.delete(); q.delete(); }
+          const ns = new Array(vs.length).fill(0), at = k => vs.slice(k * 3, k * 3 + 3);
+          for (let i = 1; i <= P.NbTriangles(); i++) {
+            const g = P.Triangle(i); let a = g.Value(1) - 1, b = g.Value(2) - 1; const c = g.Value(3) - 1; g.delete(); if (rev) [a, b] = [b, a];
+            const A = at(a), B = at(b), C = at(c), u = B.map((v, k) => v - A[k]), w = C.map((v, k) => v - A[k]), n = [u[1] * w[2] - u[2] * w[1], u[2] * w[0] - u[0] * w[2], u[0] * w[1] - u[1] * w[0]];
+            for (const q of [a, b, c]) for (let k = 0; k < 3; k++) ns[q * 3 + k] += n[k]; ix.push(a + off, b + off, c + off);
+          }
+          for (let i = 0; i < ns.length; i += 3) { const l = Math.hypot(ns[i], ns[i + 1], ns[i + 2]) || 1; for (let k = 0; k < 3; k++) ns[i + k] /= l; }
+          t = { vertices: vs, trianglesIndexes: ix, verticesNormals: ns }; try { loc.delete(); } catch (_) {}
+        }
+        if (!t) continue;
+        for (const v of t.vertices) out.vertices.push(v); for (const v of t.trianglesIndexes) out.triangles.push(v); for (const v of t.verticesNormals) out.normals.push(v);
+        out.faceGroups.push({ start: i0, count: t.trianglesIndexes.length, faceId: F.hashCode });
+      }
+      if (!out.triangles.length) throw new Error('nessuna faccia');
+      return out;
+    }
     function mesh(s, tol, ang) {
-      const m = s.mesh({ tolerance: tol || 0.05, angularTolerance: ang || 12 });
-      let e = { lines: [], edgeGroups: [] }; try { e = s.meshEdges({ tolerance: tol || 0.05, angularTolerance: ang || 12 }); } catch (_) {}
+      const o = { tolerance: tol || 0.05, angularTolerance: (ang || 12) * Math.PI / 180 };   // la libreria vuole radianti
+      let m; try { m = s.mesh(o); } catch (_) { m = meshRaw(s); }
+      let e = { lines: [], edgeGroups: [] }; try { e = s.meshEdges(o); } catch (_) {}
       // la maglia porta il codice (hash) di facce e spigoli: qui diventa la loro posizione in s.faces / s.edges, che è quella che si usa per leggerli
       const at = L => { const M = new Map(); L.forEach((q, i) => { const h = q.hashCode; if (!M.has(h)) M.set(h, i); }); return M; }, fa = at(s.faces), ed = at(s.edges);
       m.faceGroups = m.faceGroups.map(g => ({ ...g, faceId: fa.has(g.faceId) ? fa.get(g.faceId) : -1 }));
@@ -4891,7 +4917,7 @@ select.cbtn{appearance:none;-webkit-appearance:none;padding:0 8px;text-align:cen
     const s=shapeOf();if(!s){$('pvInfo').textContent='Niente da esportare.';return;}
     try{
       if(kind==='step'){const t=await s.blobSTEP().text();await saveFile(fname('.step'),t,expSay);}
-      else{const t=await s.blobSTL({tolerance:0.02,angularTolerance:8,binary:false}).text();await saveFile(fname('.stl'),t,expSay);}
+      else{const t=await s.blobSTL({tolerance:0.02,angularTolerance:.3,binary:false}).text();await saveFile(fname('.stl'),t,expSay);}
     }catch(e){$('pvInfo').textContent='Esportazione non riuscita: '+((e&&e.message)||e);}
   }
   $('pvStep').onclick=()=>cadExport('step');
@@ -5496,8 +5522,8 @@ select.cbtn{appearance:none;-webkit-appearance:none;padding:0 8px;text-align:cen
     const help=n=>{const k=C[n]?n:ALIAS[n];if(k)return C[k][1];return Object.keys(C).map(q=>'· '+C[q][1]).join('\n');};
     /** Stato del pezzo dopo i comandi, in parole e in numeri. */
     function report(){
-      const R=V.res,out={};if(R&&R.shape){const st=meshStats(),m=R.mass;out.pezzo={ingombro:[0,1,2].map(k=>r3(st.hi[k]-st.lo[k])),volume_cm3:r3((m?m.v:st.vol)/1000),peso:peso(m?m.v:st.vol),materiale:matOf()[0],passi:(features||[]).length};}
-      const e=R&&R.errs||{},bad=(features||[]).filter(f=>e[f.id]).map(f=>`${f.name}: ${e[f.id]}`);if(bad.length)out.errori=bad;
+      const R=V.res,out={};if(R&&R.shape){const st=meshStats(),m=R.mass,B=st?[st.lo,st.hi]:R.bb||[[0,0,0],[0,0,0]];if(R.fatal)out.errori=[R.fatal];out.pezzo={ingombro:[0,1,2].map(k=>r3(B[1][k]-B[0][k])),volume_cm3:r3((m?m.v:st?st.vol:0)/1000),peso:peso(m?m.v:st?st.vol:0),materiale:matOf()[0],passi:(features||[]).length};}
+      const e=R&&R.errs||{},bad=(features||[]).filter(f=>e[f.id]).map(f=>`${f.name}: ${e[f.id]}`);if(bad.length)out.errori=[...(out.errori||[]),...bad];
       const L=shapes.filter(s=>s.t!=='dim'&&!s.cons&&isVis(s)),b=bbox(L);if(b)out.disegno2d={oggetti:L.length,ingombro:[r3(b.x1-b.x0),r3(b.y1-b.y0)]};return out;
     }
     /** Esegue le righe. Se una riga è sbagliata le altre vanno avanti: chi comanda legge che cosa correggere. */
@@ -5564,9 +5590,9 @@ select.cbtn{appearance:none;-webkit-appearance:none;padding:0 8px;text-align:cen
     const f=String(fmtName).toLowerCase().replace(/^\./,''),nm=safeName(docName),S=()=>{const s=shapeOf();if(!s)throw new Error('non c\'è un pezzo 3D');return s;},T3=src=>{const o=TAV.cfg.src;TAV.cfg.src=src||(shapeOf()?'3d':'2d');try{return TAV.build();}finally{TAV.cfg.src=o;}};
     switch(f){
       case 'step':case 'stp':return {nome:nm+'.step',mime:'model/step',testo:await S().blobSTEP().text()};
-      case 'stl':return {nome:nm+'.stl',mime:'model/stl',testo:await S().blobSTL({tolerance:.02,angularTolerance:8,binary:false}).text()};
+      case 'stl':return {nome:nm+'.stl',mime:'model/stl',testo:await S().blobSTL({tolerance:.02,angularTolerance:.3,binary:false}).text()};
       case 'obj':S();return {nome:nm+'.obj',mime:'model/obj',testo:objText()};
-      case 'dxf':{const t=toDXF();if(!t)throw new Error('il disegno 2D è vuoto: per il pezzo 3D usa «tavola-dxf»');return {nome:nm+'.dxf',mime:'image/vnd.dxf',testo:t};}
+      case 'dxf':{const t=toDXF();if(!t&&shapeOf())return fileOut('tavola-dxf');if(!t)throw new Error('il disegno è vuoto');return {nome:nm+'.dxf',mime:'image/vnd.dxf',testo:t};}
       case 'svg':{const t=toSVG();if(!t)throw new Error('il disegno 2D è vuoto');return {nome:nm+'.svg',mime:'image/svg+xml',testo:t};}
       case 'pdf':case 'tavola':return {nome:nm+' - tavola.pdf',mime:'application/pdf',testo:TAV.pdf(T3())};
       case 'tavola-dxf':return {nome:nm+' - tavola.dxf',mime:'image/vnd.dxf',testo:TAV.dxf(T3())};
