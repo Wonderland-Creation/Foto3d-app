@@ -2,8 +2,10 @@ package it.nik.foto3d.engine
 
 import com.google.android.gms.tasks.Tasks
 import com.google.mlkit.common.model.DownloadConditions
+import com.google.mlkit.common.model.RemoteModelManager
 import com.google.mlkit.nl.languageid.LanguageIdentification
 import com.google.mlkit.nl.translate.TranslateLanguage
+import com.google.mlkit.nl.translate.TranslateRemoteModel
 import com.google.mlkit.nl.translate.Translation
 import com.google.mlkit.nl.translate.Translator
 import com.google.mlkit.nl.translate.TranslatorOptions
@@ -33,6 +35,12 @@ object PromptTranslator {
     /** Scarica (se manca) il modello di traduzione. true = pronto. Lento solo la prima volta. */
     fun prepare(timeoutSec: Long = 120): Boolean {
         if (modelReady) return true
+        // senza rete e senza modello il download resterebbe in attesa fino allo scadere del tempo: si passa subito al dizionario
+        val installed = runCatching {
+            Tasks.await(RemoteModelManager.getInstance().isModelDownloaded(
+                TranslateRemoteModel.Builder(TranslateLanguage.ITALIAN).build()), 10, TimeUnit.SECONDS)
+        }.getOrDefault(false)
+        if (!installed && !Rete.online) return false
         modelReady = runCatching {
             Tasks.await(translator.downloadModelIfNeeded(DownloadConditions.Builder().build()), timeoutSec, TimeUnit.SECONDS)
             true

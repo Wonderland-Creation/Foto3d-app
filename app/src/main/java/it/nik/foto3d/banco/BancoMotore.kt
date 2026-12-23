@@ -11,6 +11,7 @@ import android.webkit.WebResourceResponse
 import android.webkit.WebView
 import android.webkit.WebViewClient
 import androidx.webkit.WebViewAssetLoader
+import it.nik.foto3d.engine.Rete
 import org.json.JSONObject
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -87,7 +88,7 @@ object BancoMotore {
             layout(0, 0, 1080, 1920)
             addJavascriptInterface(Ponte, "Ponte")
             webViewClient = object : WebViewClient() {
-                override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? = loader.shouldInterceptRequest(r.url)
+                override fun shouldInterceptRequest(v: WebView, r: WebResourceRequest): WebResourceResponse? = Rete.soloLocale(loader, r)
                 override fun shouldOverrideUrlLoading(v: WebView, r: WebResourceRequest) = true  // da qui non si va da nessuna parte
                 override fun onPageFinished(v: WebView, url: String) {
                     if (v !== web || url != PAGINA) return

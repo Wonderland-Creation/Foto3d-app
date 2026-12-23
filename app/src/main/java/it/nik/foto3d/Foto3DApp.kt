@@ -1,6 +1,7 @@
 package it.nik.foto3d
 
 import android.app.Application
+import android.content.Context
 import androidx.lifecycle.ViewModelStore
 import androidx.lifecycle.ViewModelStoreOwner
 
@@ -12,8 +13,14 @@ import androidx.lifecycle.ViewModelStoreOwner
 class Foto3DApp : Application(), ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
 
+    override fun attachBaseContext(base: Context) {
+        it.nik.foto3d.engine.Rete.spegniStatistiche()  // prima di tutto: ONNX Runtime legge l'interruttore quando si carica
+        super.attachBaseContext(base)
+    }
+
     override fun onCreate() {
         super.onCreate()
+        it.nik.foto3d.engine.Rete.init(this)
         // scontorno offline (aiuti/isnet_general_use.onnx): riserva quando ML Kit non c'è
         it.nik.foto3d.engine.OfflineSegmenter.init(this)
     }

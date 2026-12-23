@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  L'app è offline: niente statistiche d'uso verso nessuno.
+  I servizi qui sotto sono i raccoglitori di statistiche dentro le librerie di Microsoft (ONNX Runtime) e di Google
+  (ML Kit). L'impronta del certificato è volutamente impossibile: qualunque collegamento verso di loro fallisce prima
+  che parta un dato. È la seconda sicura: la prima è spegnerli (AndroidManifest.xml e Foto3DApp).
+  Il traffico non cifrato resta permesso per il collegamento al proprio Mac o PC in casa (http://192.168…).
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true" />
+    <domain-config>
+        <domain includeSubdomains="true">events.data.microsoft.com</domain>
+        <domain includeSubdomains="false">firebaselogging.googleapis.com</domain>
+        <domain includeSubdomains="false">firebaselogging-pa.googleapis.com</domain>
+        <domain includeSubdomains="false">firebaseinstallations.googleapis.com</domain>
+        <domain includeSubdomains="false">firebaseremoteconfig.googleapis.com</domain>
+        <domain includeSubdomains="false">mobilemlaccelerationcompatibility.googleapis.com</domain>
+        <pin-set>
+            <pin digest="SHA-256">AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=</pin>
+        </pin-set>
+    </domain-config>
+</network-security-config>

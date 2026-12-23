@@ -20,6 +20,13 @@ Copyright © 2026 Wonderland-Creation. Tutti i diritti riservati (vedi `LICENSE`
    se ML Kit non c'è, se manca la rete al primo uso o se ML Kit non trova il soggetto. Lo si vede nella diagnosi
    dello scontorno. Chi ha già gli aiuti lo aggiunge con «Riscarica / aggiorna gli aiuti», che scarica solo lui.
 
+## Cosa passa dalla rete
+L'app si collega a internet solo quando lo chiedi tu: «Scarica…» in Opzioni e in Libreria, «Cerca in rete», il traduttore
+dell'italiano la prima volta (~30 MB). Con «retro dalla libreria» acceso (spento di serie) scarica anche il modello scelto; senza rete lo salta. Le foto partono solo verso il *tuo* Mac o PC, e solo se scegli quel motore.
+Le statistiche d'uso delle librerie (ONNX Runtime di Microsoft, ML Kit di Google, WebView) sono spente: vedi
+`AndroidManifest.xml`, `res/xml/rete.xml` ed `engine/Rete.kt`. Quando si aggiorna una libreria, ricontrollare: ONNX Runtime
+le ha accese di serie dalla 1.29. Le pagine interne (visore, Banco, Componi) non possono uscire dall'app.
+
 ## Uso
 - **Nuovo**: scegli le foto (o dalla galleria *Condividi → Foto3D*), il motore, la quota reale → **Genera**.
   Il calcolo continua in secondo piano; se la memoria è agli sgoccioli l'app aspetta invece di chiudersi.
@@ -187,7 +194,7 @@ Dopo il motore (TripoSG o TripoSR), la forma si corregge con la foto principale.
   - **Griglia più fitta da sola**: di serie il volume di TripoSR è a 160, dove un viso piccolo è largo una ventina di celle e gli occhi spariscono. Quando c'è una testa da rifare la griglia sale a 257, 321 o 385, secondo quanto è piccola la testa e quanta memoria c'è (`finerGrid`). La superficie in più la decide la rifinitura, che chiede al motore. Sulla foto vera l'accordo del dettaglio del viso con le normali della foto va da 0,54 (160) a 0,58 (257) e 0,69 (385); sulle teste note, che sono lisce, l'errore non cambia. Se la memoria non basta si torna alla griglia di partenza.
   - **Teste di profilo** (`engine/HeadMold.kt`): di profilo TripoSR fa la testa a rovescio, una scodella, e MediaPipe non vede il viso nella foto intera. Dove ci sono capelli senza un viso l'app guarda più da vicino, con riquadri di tre misure e cinque inclinazioni, e accetta il profilo solo se almeno 5 prove concordano (`HeadMold.agree`). La testa la dà quella deformabile, con la rotazione vera e il cranio allargato fino ai capelli visti nella foto. Limiti: capelli lisci, niente ciuccio o berretto, orecchio del modello. Serve `hair_segmenter.tflite` (negli aiuti).
 - **Mani ricostruite dai 21 punti**, **spente di serie**: falangi come cilindri arrotondati con proporzioni anatomiche, palmo pieno, avambraccio. Escono ossute e, con la mano appoggiata a testa o corpo, prima cancellavano la mano e scavavano un buco. Ora in quei casi (e se la mano resterebbe staccata) si lascia quella del motore. Solo se la mano, vista dalla foto, cade dentro la sagoma almeno per `Thresholds.HAND_MIN_INSIDE`.
-- **Testa completa dai punti del viso** (la testa deformabile si scarica da sola, 1 MB): il motore a volte fa solo una maschera, vuota dietro, o la foto taglia la testa in alto. La testa deformabile si adatta ai punti 3D del viso (posizione, rotazione, scala e 37 forme) e poi:
+- **Testa completa dai punti del viso** (la testa deformabile è dentro l'app): il motore a volte fa solo una maschera, vuota dietro, o la foto taglia la testa in alto. La testa deformabile si adatta ai punti 3D del viso (posizione, rotazione, scala e 37 forme) e poi:
   - si stringe dentro la sagoma della foto, senza mai essere tagliata in piano;
   - se la testa del motore è già tonda (profonda almeno `HeadFit.DEEP_ENOUGH` di quella adattata) si schiaccia su di lei e chiude solo i buchi; se manca meno di `Thresholds.HEAD_MIN_MISSING` non si tocca niente, così capelli e cappelli restano;
   - riempie tutto quello che sta fra il viso del motore e la nuca, senza passare davanti a quello che la foto vede;
@@ -316,7 +323,7 @@ Due motori nuovi nella pagina «Nuovo», senza IA pesante (circa un minuto, poca
   spessore dalla sagoma, capelli lunghi dietro e sulle spalle), busto dalla larghezza della sagoma riga per riga.
 - **Somiglianza: mini figura** — stessa testa con lineamenti ammorbiditi, corpo piccolo in proporzione (≈ 2,3 teste).
 Tutto finisce in un volume unico: superficie chiusa e stampabile, colori dalla foto davanti e colori medi dietro.
-Servono gli «aiuti per la forma» (punti del viso) e la testa deformabile (release testa-v2, si scarica da sola).
+Servono gli «aiuti per la forma» (punti del viso) e la testa deformabile (dentro l'app).
 La «Quota reale» con asse «altezza» decide l'altezza in mm (predefinita 120 per il busto, 90 per la mini figura).
 - **Dettaglio del viso oltre le forme**: le 37 forme danno le proporzioni ma un viso «medio». Dopo l'adattamento, i ~468
   punti del viso tirano il davanti della testa con una deformazione liscia (bilaplaciana, soprattutto lungo la normale):
