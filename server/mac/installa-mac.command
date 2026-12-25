@@ -86,6 +86,8 @@ cd "$DEST" && "$DEST/venv/bin/python" -c "
 import server
 for e in server.available():
     print('  ', server.ENGINES[e]['label'], '->', server.env_problem(e) or 'pronto')
+print()
+print('Codice da scrivere nell\\'app (Opzioni > Mac > Codice):', server.CODICE)
 "
 echo
 echo "Fatto. Per avviare: doppio clic su «Foto3D server» sulla Scrivania."

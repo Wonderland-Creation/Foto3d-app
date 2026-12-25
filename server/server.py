@@ -15,6 +15,9 @@ Cose fatte per non perdere lavori:
   - tempo massimo per motore (timeout_s): il processo viene chiuso con tutti i figli invece di restare appeso;
   - la foto si controlla prima di partire (screenshot = lastra dopo ore di calcolo).
 
+Codice: ogni richiesta dell'app porta il codice mostrato all'avvio (salvato in codice.txt). Senza, chi è sulla stessa rete
+potrebbe scaricare le foto e i modelli dei lavori. Va scritto una volta sola nell'app (Opzioni → PC o Mac).
+
 Teste a parte (teste.py): se nella foto il viso è piccolo, lo stesso motore genera la testa da sola e la si rimette sul corpo,
 ma non se torna peggio con la foto. Si spegne dall'app o con "teste_a_parte": false in config.json (anche per un solo motore).
 """
@@ -23,6 +26,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
 import signal
 import subprocess
@@ -33,13 +37,13 @@ import uuid
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile
-from fastapi.responses import FileResponse
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
+from fastapi.responses import FileResponse, JSONResponse
 
 import post
 import teste
 
-VERSIONE = "2026.12.23"
+VERSIONE = "2026.12.25"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -151,8 +155,54 @@ def fmt_dur(s):
     return f"{s // 3600} h {s % 3600 // 60} min" if s >= 3600 else f"{max(1, s // 60)} min"
 
 
+# ------------------------------------------------------------------ codice di accesso
+LETTERE = "ABCDEFGHJKMNPQRSTUVWXYZ23456789"  # senza I, L, O, 0, 1: si copiano a mano sul telefono
+
+
+def liscio(c):
+    return re.sub(r"[^A-Z0-9]", "", str(c).upper())
+
+
+def leggi_codice():
+    """Il codice di config.json ("codice"), altrimenti quello di codice.txt accanto; la prima volta se ne crea uno."""
+    if liscio(CFG.get("codice") or ""):
+        return str(CFG["codice"]).strip()
+    f = CFG_PATH.with_name("codice.txt")
+    try:
+        if liscio(c := f.read_text(encoding="utf-8")):
+            return c.strip()
+    except OSError:
+        pass
+    c = "".join(secrets.choice(LETTERE) for _ in range(8))
+    c = c[:4] + "-" + c[4:]
+    try:
+        f.write_text(c + "\n", encoding="utf-8")
+    except OSError as e:
+        print(f"codice.txt non si può scrivere ({e}): al prossimo avvio il codice sarà diverso", flush=True)
+    return c
+
+
+CODICE = leggi_codice()
+
+
+def autorizzato(request: Request) -> bool:
+    dato = request.headers.get("authorization", "")
+    return dato[:7].lower() == "bearer " and secrets.compare_digest(liscio(dato[7:]), liscio(CODICE))
+
+
 # ------------------------------------------------------------------ lavori
 app = FastAPI(title="Foto3D server")
+
+
+@app.middleware("http")
+async def solo_con_il_codice(request: Request, call_next):
+    if request.url.path != "/api/salute" and not autorizzato(request):
+        # le foto in arrivo si leggono e si buttano: se si chiude a metà invio l'app vede «rete caduta» e non questo messaggio
+        async for _ in request.stream():
+            pass
+        return JSONResponse({"detail": f"Codice mancante o errato: è scritto nella finestra del server Foto3D sul {NOME}"}, 401)
+    return await call_next(request)
+
 lock = threading.Lock()
 queue: list[str] = []
 jobs: dict[str, dict] = {}
@@ -203,12 +253,12 @@ def config():
 
 
 @app.get("/api/salute")
-def salute():
-    """Stato del server per controlli a mano dal browser: coda, lavoro in corso, spazio libero."""
+def salute(request: Request):
+    """Stato del server per controlli a mano dal browser: coda, spazio libero, motori. I lavori solo con il codice."""
     free = shutil.disk_usage(JOBS).free / 2**30
     run = [j for j in jobs.values() if j.get("status") == "running"]
     return {"name": NOME, "version": VERSIONE, "platform": sys.platform, "coda": len(queue),
-            "in_corso": [{"id": j["id"], "motore": j["engine"], "fase": j.get("step")} for j in run],
+            "in_corso": [{"id": j["id"], "motore": j["engine"], "fase": j.get("step")} for j in run] if autorizzato(request) else len(run),
             "spazio_libero_gb": round(free, 1),
             "motori": {e: (env_problem(e) or "pronto") for e in available()}}
 
@@ -651,5 +701,6 @@ if __name__ == "__main__":
     if mob:
         print(f"  File per il telefono: {mob}", flush=True)
     start()
+    print(f"\n  CODICE PER L'APP: {CODICE}   (Opzioni > {'Mac' if MAC else 'PC'} > Codice, una volta sola)\n", flush=True)
     port = int(sys.argv[1]) if len(sys.argv) > 1 else int(CFG.get("porta") or (8000 if MAC else 8010))
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")

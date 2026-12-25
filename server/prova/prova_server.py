@@ -37,7 +37,8 @@ from fastapi.testclient import TestClient  # noqa: E402
 import server  # noqa: E402
 
 server.start()
-c = TestClient(server.app)
+chiuso = TestClient(server.app)   # chi è sulla stessa rete e non ha il codice
+c = TestClient(server.app, headers={"Authorization": f"Bearer {server.CODICE}"})
 errori = []
 
 
@@ -63,6 +64,7 @@ def lavoro(engine, foto="foto.jpg", **kw):
     return jid, s, visti
 
 
+ok((tmp / "codice.txt").read_text(encoding="utf-8").strip() == server.CODICE == server.leggi_codice(), "codice creato una volta e riletto")
 conf = c.get("/api/config").json()
 ok(conf["name"] == "Prova" and len(conf["engines"]) == 4, "config: nome e motori")
 ok(conf["engines"][3]["note"].startswith("NON PRONTO"), "motore senza Python segnalato")
@@ -91,6 +93,21 @@ ok(s["status"] == "error" and "tempo massimo" in s["error"] and time.time() - t0
 code, body, _ = lavoro("rotto")
 ok(code == 503, "motore non pronto rifiutato subito")
 ok(c.get("/api/jobs/nessuno").status_code == 404, "lavoro sconosciuto = 404 (l'app rimanda)")
+
+# senza codice non si vede e non si manda niente
+prima = len(server.jobs)
+with open(tmp / "foto.jpg", "rb") as fh:
+    r = chiuso.post("/api/jobs", files=[("files", fh)], data=dict(engine="trellis_stampa"))
+ok(r.status_code == 401 and "Codice" in r.json()["detail"] and len(server.jobs) == prima, "foto senza codice rifiutata")
+for url in ("/api/config", f"/api/jobs/{jid}", f"/api/jobs/{jid}/files/input_0.jpg", "/mobile/meta.json", "/openapi.json", "/docs"):
+    ok(chiuso.get(url).status_code == 401, f"401 senza codice: {url.replace(jid, '…')}")
+ok(chiuso.post(f"/api/jobs/{jid}/reprocess", data={}).status_code == 401, "401 senza codice: rifinitura")
+for h in ("Bearer ", "Bearer AAAA-AAAA", server.CODICE, "Basic " + server.CODICE):
+    ok(chiuso.get("/api/config", headers={"Authorization": h}).status_code == 401, "codice sbagliato rifiutato")
+ok(chiuso.get("/api/config", headers={"Authorization": f"bearer {server.CODICE.lower().replace('-', ' ')}"}).status_code == 200,
+   "codice scritto in minuscolo e senza trattino accettato")
+s = chiuso.get("/api/salute").json()
+ok(isinstance(s["in_corso"], int) and "motori" in s, "stato del server senza codice: niente nomi dei lavori")
 
 # riavvio: un lavoro lasciato «running» riparte da solo
 j = dict(server.jobs[jid])

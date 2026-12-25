@@ -86,6 +86,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
@@ -937,6 +938,16 @@ private fun GuideOpt(on: Boolean, set: (Boolean) -> Unit, label: String) =
     }
 
 @Composable
+private fun ServerCode(code: String, where: String, onChange: (String) -> Unit) {
+    OutlinedTextField(
+        code, onChange, Modifier.fillMaxWidth().padding(top = 8.dp),
+        label = { Text("Codice") }, placeholder = { Text("K7QM-4RTX") }, singleLine = true,
+        supportingText = { Text("Lo mostra il server del $where quando parte. Si scrive una volta sola; con un server vecchio lascialo vuoto.") },
+        keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Characters, autoCorrectEnabled = false, keyboardType = KeyboardType.Ascii),
+    )
+}
+
+@Composable
 private fun SettingsScreen(vm: AppViewModel) {
     Column(Modifier.verticalScroll(rememberScrollState()).padding(16.dp)) {
         vm.lastCrash?.let { crash ->
@@ -962,6 +973,7 @@ private fun SettingsScreen(vm: AppViewModel) {
                 label = { Text("Indirizzo del Mac") }, placeholder = { Text("192.168.1.23:8000") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
+            ServerCode(vm.macCode, "Mac") { vm.updateMacCode(it) }
             Hint("È l'indirizzo che mostra l'icona «Foto3D server» sul Mac (o il vecchio start.sh). Fuori casa: indirizzo Tailscale del Mac. " +
                 "Mentre calcola il Mac non va in stop da solo; un lavoro interrotto da un riavvio riparte da solo sul Mac.")
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
@@ -977,6 +989,7 @@ private fun SettingsScreen(vm: AppViewModel) {
                 label = { Text("Indirizzo del PC") }, placeholder = { Text("192.168.1.30:8010") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
+            ServerCode(vm.pcCode, "PC") { vm.updatePcCode(it) }
             Hint("È l'indirizzo che mostra l'icona «Foto3D PC» sul PC (cartella Foto3D-PC). I motori del PC restano sul PC: " +
                 "l'app manda solo le foto e riceve il modello.")
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {

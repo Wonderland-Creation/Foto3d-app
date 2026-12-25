@@ -295,7 +295,7 @@ Il Mac non serve. Se vuoi usarlo come motore in più (TRELLIS.2, qualità alta) 
    degli originali.
 2. Crea l'APK con **Android Studio** sul Mac (Open → cartella del repository → Build → Build APK(s)) e installalo.
 3. Avvia il server (icona **Foto3D server**, vedi `server/LEGGIMI.md`; il vecchio `start.sh` funziona ancora).
-   Nell'app: Opzioni → indirizzo del Mac → Verifica, poi **«Scarica modello dal Mac»** e
+   Nell'app: Opzioni → indirizzo del Mac e codice che mostra il server → Verifica, poi **«Scarica modello dal Mac»** e
    **«Scarica il generatore dal Mac»**.
 Da quel momento il telefono genera 3D e immagini da solo: senza internet, senza Mac, senza GitHub.
 

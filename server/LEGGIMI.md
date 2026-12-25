@@ -2,6 +2,11 @@
 
 Lo stesso server per il Mac e per il PC Windows. L'app ci parla come sempre: Opzioni → Mac oppure PC → indirizzo → Verifica.
 
+**Codice.** Quando parte, il server mostra un codice (per esempio `K7QM-4RTX`): si scrive una volta sola nell'app, in Opzioni →
+Mac o PC → Codice. Senza codice non si vedono motori, lavori, foto e modelli. È salvato in `codice.txt` nella cartella del server:
+cancellando il file se ne crea uno nuovo. Per sceglierlo tu, o per averne uno solo su Mac e PC: `"codice": "…"` in `config.json`.
+Serve l'app aggiornata; l'app nuova con un server vecchio funziona lasciando il campo vuoto.
+
 ## Mac
 1. Scarica la cartella `server` (dal repository oppure lo zip dalla chat).
 2. Doppio clic su `mac/installa-mac.command`. Se macOS dice «sviluppatore non identificato»: tasto destro → Apri → Apri.
@@ -65,7 +70,7 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   Prima il lavoro finiva con «Base piana non riuscita» e il modello intero.
 - **Altezza esatta con la base piana**: con quota «altezza» il millimetro del taglio non si perde più.
 - **Briciole tolte**: i pezzetti staccati sotto lo 0,2% delle facce (e sotto 200 facce) spariscono.
-- `http://indirizzo:porta/api/salute` nel browser: coda, lavoro in corso, spazio libero, motori pronti.
+- `http://indirizzo:porta/api/salute` nel browser: quanti lavori, spazio libero, motori pronti (senza codice).
 - Spazio su disco sotto 2 GB: il lavoro viene rifiutato subito.
 
 ## config.json

@@ -246,7 +246,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 // dal Mac (prepara_telefono.sh) oppure da internet (pagina Releases di GitHub): stessi file
-                val c = if (fromMac) MacClient(macUrl) else MacClient(BuildConfig.IMAGE_MODEL_URL)
+                val c = if (fromMac) mac() else MacClient(BuildConfig.IMAGE_MODEL_URL)
                 val pre = if (fromMac) "/mobile/immagini" else ""
                 images.dir.mkdirs()
                 val mf = File(images.dir, "meta.download.json")
@@ -667,17 +667,24 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // Mac
     var macUrl by mutableStateOf(prefs.getString("macUrl", "") ?: "")
         private set
+    var macCode by mutableStateOf(prefs.getString("macCode", "") ?: "")
+        private set
     var macEngines by mutableStateOf<List<MacClient.Engine>?>(null)
     var macMessage by mutableStateOf("Non verificato")
 
     // PC: server privato a parte (motori che restano solo sul PC di casa), stesso protocollo del Mac
     var pcUrl by mutableStateOf(prefs.getString("pcUrl", "") ?: "")
         private set
+    var pcCode by mutableStateOf(prefs.getString("pcCode", "") ?: "")
+        private set
     var pcEngines by mutableStateOf<List<MacClient.Engine>?>(null)
     var pcMessage by mutableStateOf("Non verificato")
 
     /** Server che fa girare un motore remoto: «pc:…» il PC, altrimenti il Mac. */
     private fun remoteUrl(engine: String) = if (engine.startsWith("pc:")) pcUrl else macUrl
+    private fun remote(engine: String) = if (engine.startsWith("pc:")) pc() else mac()
+    private fun mac() = MacClient(macUrl, macCode)
+    private fun pc() = MacClient(pcUrl, pcCode)
     /** «PC» o «Mac»: chi calcola il lavoro. Tutti i testi dei lavori remoti passano da qui, mai «Mac» scritto fisso. */
     fun remoteName(engine: String) = if (engine.startsWith("pc:")) "PC" else "Mac"
     /** A che punto sono i lavori sul Mac (fase, avanzamento, quanto manca). Dichiarato prima di init: lo usa il polling. */
@@ -1314,6 +1321,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     fun updateMacUrl(u: String) { macUrl = u; prefs.edit().putString("macUrl", u.trim()).apply() }
     fun updatePcUrl(u: String) { pcUrl = u; prefs.edit().putString("pcUrl", u.trim()).apply() }
+    fun updateMacCode(c: String) { macCode = c; prefs.edit().putString("macCode", c.trim()).apply() }
+    fun updatePcCode(c: String) { pcCode = c; prefs.edit().putString("pcCode", c.trim()).apply() }
+    private fun whyNot(e: Throwable?) = if (e is MacClient.Locked) e.message.orEmpty() else "Non raggiungibile (${e?.message ?: "errore"})"
     /** Opzione: il PC usa la sua scheda video «a pezzi» (blocchi del modello caricati uno alla volta), se ce la fa. */
     var pcGpu by mutableStateOf(prefs.getBoolean("pcGpu", true))
         private set
@@ -1323,11 +1333,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (pcUrl.isBlank()) { pcEngines = null; pcMessage = "Indirizzo del PC non impostato"; return }
         pcMessage = "Verifica…"
         viewModelScope.launch(Dispatchers.IO) {
-            val r = runCatching { MacClient(pcUrl).engines() }
+            val r = runCatching { pc().engines() }
             withContext(Dispatchers.Main) {
                 pcEngines = r.getOrNull()
                 pcMessage = if (r.isSuccess) "Collegato ✓ · " + r.getOrNull().orEmpty().joinToString { it.label }
-                    else "Non raggiungibile (${r.exceptionOrNull()?.message ?: "errore"})"
+                    else whyNot(r.exceptionOrNull())
             }
         }
     }
@@ -1395,10 +1405,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (macUrl.isBlank()) { macEngines = null; macMessage = "Indirizzo del Mac non impostato"; return }
         macMessage = "Verifica…"
         viewModelScope.launch(Dispatchers.IO) {
-            val r = runCatching { MacClient(macUrl).engines() }
+            val r = runCatching { mac().engines() }
             withContext(Dispatchers.Main) {
                 macEngines = r.getOrNull()
-                macMessage = if (r.isSuccess) "Collegato ✓" else "Non raggiungibile (${r.exceptionOrNull()?.message ?: "errore"})"
+                macMessage = if (r.isSuccess) "Collegato ✓" else whyNot(r.exceptionOrNull())
             }
         }
     }
@@ -1412,7 +1422,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         viewModelScope.launch(Dispatchers.IO) {
             try {
                 // da internet: i file sono nella pagina «Releases» del repository GitHub (stessi nomi del Mac)
-                val c = if (fromInternet) MacClient(BuildConfig.MODEL_URL) else MacClient(macUrl)
+                val c = if (fromInternet) MacClient(BuildConfig.MODEL_URL) else mac()
                 val meta = if (fromInternet) {
                     engine.dir.mkdirs()
                     val mf = File(engine.dir, "meta.download.json")
@@ -3844,12 +3854,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val extra = (if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()) +
                     ("teste_a_parte" to if (sgHeadsOn) "auto" else "no")
-                rid = MacClient(remoteUrl(j.engine)).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask) { p ->
+                rid = remote(j.engine).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask) { p ->
                     Stop.check()
                     viewModelScope.launch(Dispatchers.Main) { progress[id] = p; macRun[id]?.let { macRun[id] = it.copy(stagePct = p) } }
                 }
                 break
-            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+            } catch (e: CancellationException) { throw e } catch (e: MacClient.Locked) {
+                throw Exception("${e.message}. Scrivilo in Opzioni → $rn → Codice, poi «Rifai».")
+            } catch (e: Exception) {
                 last = e
                 if (attempt == 5) break
                 val w = waits[attempt - 1]
@@ -3918,7 +3930,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val j = jobs[id] ?: return
             val rid = j.remoteId ?: return resendMac(id, "riferimento mancante")
             val s = try {
-                MacClient(remoteUrl(j.engine)).status(rid)
+                remote(j.engine).status(rid)
             } catch (e: MacClient.Gone) {
                 return resendMac(id, "non lo conosce più, forse è stato riavviato")
             } catch (e: CancellationException) { throw e } catch (e: Exception) {
@@ -3928,7 +3940,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val down = ((System.currentTimeMillis() - since) / 1000).toInt()
                 if (down > 2 * 3600) throw Exception("Il ${remoteName(j.engine)} non risponde da 2 ore (${e.message}). Quando è di nuovo acceso, «Rifai».")
                 withContext(Dispatchers.Main) {
-                    jobs[id]?.let { update(it.copy(step = "${remoteName(j.engine)} non raggiungibile da ${fmtTime(down)}: riprovo da solo (acceso, stessa Wi-Fi?)"), false) }
+                    val rn = remoteName(j.engine)
+                    val why = if (e is MacClient.Locked) "Il $rn chiede il codice: scrivilo in Opzioni → $rn → Codice, poi riprendo da solo"
+                        else "$rn non raggiungibile da ${fmtTime(down)}: riprovo da solo (acceso, stessa Wi-Fi?)"
+                    jobs[id]?.let { update(it.copy(step = why), false) }
                 }
                 delay(if (down < 60) 2000 else 10_000); continue
             }
@@ -3985,7 +4000,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val j = jobs[id] ?: return
         val rid = j.remoteId ?: return
         val dir = store.dir(id)
-        val c = MacClient(remoteUrl(j.engine))
+        val c = remote(j.engine)
         withContext(Dispatchers.Main) { step(id, "Scarico il modello…") }
         val r = s.getJSONObject("result")
         val files = r.optJSONArray("files")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
@@ -4374,7 +4389,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         } else {
             work(id, Dispatchers.IO) {
                 try {
-                    MacClient(remoteUrl(j.engine)).reprocess(j.remoteId ?: throw Exception("Lavoro ${remoteName(j.engine)} senza riferimento"), params)
+                    remote(j.engine).reprocess(j.remoteId ?: throw Exception("Lavoro ${remoteName(j.engine)} senza riferimento"), params)
                     pollMac(id)
                 } catch (e: Throwable) { withContext(Dispatchers.Main) { fail(id, Exception("${remoteName(j.engine)}: ${e.message}")) } }
             }

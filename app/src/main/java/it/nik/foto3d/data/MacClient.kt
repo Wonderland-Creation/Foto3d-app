@@ -5,6 +5,7 @@ import okhttp3.MultipartBody
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody
+import okhttp3.Response
 import okhttp3.RequestBody.Companion.asRequestBody
 import okio.Buffer
 import okio.BufferedSink
@@ -16,8 +17,8 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** Parla col server Foto3D sul Mac (stessa Wi-Fi o Tailscale). */
-class MacClient(private val baseUrl: String) {
+/** Parla col server Foto3D sul Mac o sul PC (stessa Wi-Fi o Tailscale). [code]: il codice mostrato dal server all'avvio. */
+class MacClient(private val baseUrl: String, private val code: String = "") {
     private val base = baseUrl.trim().trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
 
     private val quick = OkHttpClient.Builder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
@@ -29,11 +30,21 @@ class MacClient(private val baseUrl: String) {
     /** Il Mac risponde ma non conosce più il lavoro (server riavviato e lavoro perso): va rimandato. */
     class Gone(msg: String) : IOException(msg)
 
+    /** Il server vuole il codice (o quello scritto è sbagliato): riprovare da soli non serve. */
+    class Locked(msg: String) : IOException(msg)
+
+    private fun request(url: String) = Request.Builder().url(url).apply { if (code.isNotBlank()) header("Authorization", "Bearer ${code.trim()}") }
+
+    private fun failure(r: Response, body: String): IOException {
+        val why = detail(body) ?: "Errore ${r.code}"
+        return if (r.code == 401) Locked(why) else IOException(why)
+    }
+
     private fun get(url: String, client: OkHttpClient = quick): String {
-        client.newCall(Request.Builder().url(url).build()).execute().use { r ->
+        client.newCall(request(url).build()).execute().use { r ->
             val body = r.body?.string().orEmpty()
             if (r.code == 404 && "/api/jobs/" in url) throw Gone(detail(body) ?: "Lavoro sconosciuto al Mac")
-            if (!r.isSuccessful) throw IOException(detail(body) ?: "Errore ${r.code}")
+            if (!r.isSuccessful) throw failure(r, body)
             return body
         }
     }
@@ -80,9 +91,9 @@ class MacClient(private val baseUrl: String) {
         extra.forEach { (k, v) -> b.addFormDataPart(k, v) }
         // i server vecchi la ignorano
         mask?.let { b.addFormDataPart("maschera", it.name, it.asRequestBody("image/png".toMediaType())) }
-        slow.newCall(Request.Builder().url("$base/api/jobs").post(Counting(b.build(), progress)).build()).execute().use { r ->
+        slow.newCall(request("$base/api/jobs").post(Counting(b.build(), progress)).build()).execute().use { r ->
             val body = r.body?.string().orEmpty()
-            if (!r.isSuccessful) throw IOException(detail(body) ?: "Errore ${r.code}")
+            if (!r.isSuccessful) throw failure(r, body)
             return JSONObject(body).getString("id")
         }
     }
@@ -90,16 +101,16 @@ class MacClient(private val baseUrl: String) {
     fun reprocess(remoteId: String, p: Params) {
         val b = MultipartBody.Builder().setType(MultipartBody.FORM)
         form(p).forEach { (k, v) -> b.addFormDataPart(k, v) }
-        quick.newCall(Request.Builder().url("$base/api/jobs/$remoteId/reprocess").post(b.build()).build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException(detail(r.body?.string().orEmpty()) ?: "Errore ${r.code}")
+        quick.newCall(request("$base/api/jobs/$remoteId/reprocess").post(b.build()).build()).execute().use { r ->
+            if (!r.isSuccessful) throw failure(r, r.body?.string().orEmpty())
         }
     }
 
     fun status(remoteId: String): JSONObject = JSONObject(get("$base/api/jobs/$remoteId"))
 
     fun download(path: String, dest: File, progress: (Float) -> Unit = {}) {
-        slow.newCall(Request.Builder().url("$base$path").build()).execute().use { r ->
-            if (!r.isSuccessful) throw IOException(detail(r.body?.string().orEmpty()) ?: "Errore ${r.code}")
+        slow.newCall(request("$base$path").build()).execute().use { r ->
+            if (!r.isSuccessful) throw failure(r, r.body?.string().orEmpty())
             val body = r.body ?: throw IOException("Risposta vuota")
             val total = body.contentLength()
             val tmp = File(dest.path + ".part")

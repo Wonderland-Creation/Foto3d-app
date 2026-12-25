@@ -15,3 +15,7 @@ app/src/main/assets/lib/
 
 # librerie del Banco 2D scaricate in fase di build (tools/prepara_lib_banco.sh)
 app/src/main/assets/lib/
+
+# codice di accesso del server
+codice.txt
+.teste_provate
