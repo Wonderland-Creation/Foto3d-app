@@ -28,6 +28,7 @@ cfg = {"nome": "Prova", "lavori": str(tmp / "lavori"), "engines": {
                        "up_axis": "y", "fasi": 2, "timeout_s": 120},
     "oom": {"label": "Pesante", "python": PY, "args": [F, "{image}", "{outdir}", "oom"]},
     "lento": {"label": "Lento", "python": PY, "args": [F, "{image}", "{outdir}", "lento"], "timeout_s": 3},
+    "lastra": {"label": "Foto intera", "python": PY, "args": [F, "{image}", "{outdir}", "lastra"], "up_axis": "y"},
     "rotto": {"label": "Rotto", "python": str(tmp / "non-esiste" / "python")},
 }}
 (tmp / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
@@ -48,9 +49,10 @@ def ok(cond, msg):
         errori.append(msg)
 
 
-def lavoro(engine, foto="foto.jpg", **kw):
+def lavoro(engine, foto="foto.jpg", maschera=None, **kw):
     with open(tmp / foto, "rb") as fh:
-        r = c.post("/api/jobs", files=[("files", fh)], data=dict(engine=engine, **kw))
+        altri = [("maschera", ("m.png", (tmp / maschera).read_bytes()))] if maschera else []
+        r = c.post("/api/jobs", files=[("files", fh)] + altri, data=dict(engine=engine, **kw))
     if r.status_code != 200:
         return r.status_code, r.json(), []
     jid = r.json()["id"]
@@ -66,8 +68,8 @@ def lavoro(engine, foto="foto.jpg", **kw):
 
 ok((tmp / "codice.txt").read_text(encoding="utf-8").strip() == server.CODICE == server.leggi_codice(), "codice creato una volta e riletto")
 conf = c.get("/api/config").json()
-ok(conf["name"] == "Prova" and len(conf["engines"]) == 4, "config: nome e motori")
-ok(conf["engines"][3]["note"].startswith("NON PRONTO"), "motore senza Python segnalato")
+ok(conf["name"] == "Prova" and len(conf["engines"]) == 5, "config: nome e motori")
+ok(next(e for e in conf["engines"] if e["id"] == "rotto")["note"].startswith("NON PRONTO"), "motore senza Python segnalato")
 jid, s, visti = lavoro("trellis_stampa", dim_mm="120")
 ok(s["status"] == "done", f"lavoro finito ({s.get('error')})")
 r = s.get("result") or {}
@@ -90,6 +92,25 @@ if os.name != "nt":
 t0 = time.time()
 _, s, _ = lavoro("lento")
 ok(s["status"] == "error" and "tempo massimo" in s["error"] and time.time() - t0 < 25, f"tempo massimo ({s.get('error')})")
+# il motore prende tutta la foto per l'oggetto: con la sagoma dell'app il server se ne accorge e rifà senza sfondo
+from PIL import ImageDraw  # noqa: E402
+_m = Image.new("L", (300, 400))
+ImageDraw.Draw(_m).ellipse((60, 40, 240, 390), fill=255)
+_m.save(tmp / "sagoma.png")
+_s = Image.new("L", (300, 400))
+_s.paste(255, (30, 40, 270, 360))
+_s.save(tmp / "scatola.png")
+rifatto = "rifatto con lo sfondo tolto"
+jid2, s, _ = lavoro("lastra", maschera="sagoma.png", teste_a_parte="no")
+av, dim = (s.get("result") or {}).get("avvisi", []), sorted((s.get("result") or {}).get("dimensioni_mm", [0]))
+ok(s["status"] == "done" and any(rifatto in a for a in av) and dim[0] > 40, f"lastra riconosciuta e rifatta: {dim} {av}")
+ok((tmp / "lavori" / jid2 / "lastra.glb").exists(), "la lastra resta nella cartella del lavoro")
+_, s, _ = lavoro("lastra", teste_a_parte="no")
+ok(s["status"] == "done" and not any(rifatto in a for a in s["result"]["avvisi"]), "senza sagoma non si rifà niente")
+_, s, _ = lavoro("lastra", maschera="scatola.png", teste_a_parte="no")
+ok(s["status"] == "done" and not any(rifatto in a for a in s["result"]["avvisi"]), "un oggetto squadrato non è una lastra")
+_, s, _ = lavoro("trellis_stampa", maschera="sagoma.png", teste_a_parte="no")
+ok(s["status"] == "done" and not any(rifatto in a for a in s["result"]["avvisi"]), "una figura non è una lastra")
 code, body, _ = lavoro("rotto")
 ok(code == 503, "motore non pronto rifiutato subito")
 ok(c.get("/api/jobs/nessuno").status_code == 404, "lavoro sconosciuto = 404 (l'app rimanda)")

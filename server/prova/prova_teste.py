@@ -79,6 +79,26 @@ ok(abs(V[:, 1].max() - 1.21) < .01, f"c'è la testa nuova (cima {V[:, 1].max():.
 giu = lambda x: x[x[:, 1] < .5]
 ok(np.allclose(giu(V).min(0), giu(v).min(0), atol=1e-4) and np.allclose(giu(V).max(0)[[0, 2]], giu(v).max(0)[[0, 2]], atol=1e-4), "il corpo non si tocca")
 
+# un colletto alto e largo non è una testa vuota: niente guscio dietro. Una maschera sì
+su = np.array([0., 1.])
+colletto = trimesh.creation.box([1.2, .3, .3])
+colletto.apply_translation([0, .78, 0])
+piena = T.solido(nuova.vertices, nuova.faces) + T.solido(colletto.vertices, colletto.faces)
+t2, quanto = T.dietro(piena, su, .78, .3, 0.)
+ok(quanto > T.PIENA and abs(t2.volume() - piena.volume()) < 1e-6, f"testa con il colletto alto lasciata com'è (piena {quanto:.2f})")
+dentro = trimesh.creation.icosphere(4, radius=.22)
+dentro.apply_translation([0, .97, -.06])
+t2, quanto = T.dietro(T.solido(nuova.vertices, nuova.faces) - T.solido(dentro.vertices, dentro.faces) -
+                      T.solido(*(lambda b: (b.vertices + [0, .97, -.35], b.faces))(trimesh.creation.box([1, 1, .6]))), su, .78, .3, 0.)
+ok(quanto < T.PIENA, f"testa vuota dietro riempita (piena {quanto:.2f})")
+
+# la testa rimessa non deve uscire dalla sagoma
+niente = lambda x, y: np.zeros(np.shape(x), bool)
+sacco = fig + T.solido(*(lambda b: (b.vertices + [-.35, .95, -.2], b.faces))(trimesh.creation.icosphere(4, radius=.2)))
+me = sacco.to_mesh()
+g = (np.asarray(me.vert_properties, float)[:, :3], np.asarray(me.tri_verts, np.int64))
+ok(T.fuori((v, f), (v, f), niente, .3) < .02 and T.fuori((v, f), g, niente, .3) > .3, "un sacco accanto alla testa si vede dalla sagoma")
+
 # si tiene la testa nuova?
 ok(T.accetta(.049, .038) and T.accetta(.036, np.inf) and T.accetta(.075, .09), "teste buone tenute")
 ok(not T.accetta(.058, .03) and not T.accetta(.08, .085) and not T.accetta(.12, np.inf), "teste peggiori scartate")

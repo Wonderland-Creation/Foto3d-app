@@ -36,6 +36,7 @@ BUONO = 0.06                      # sotto, è un viso con la forma di quello del
 MARGINE = 0.015                   # quanto può stare sopra quello vecchio
 MAX_ERRORE = 0.09                 # oltre, quello generato non è il viso della foto
 PIENA = 0.72                      # volume della testa / involucro convesso: sotto è una maschera vuota e si riempie
+MAX_FUORI = 0.10                  # quanto la testa rimessa può uscire dalla sagoma, in larghezze di viso al quadrato
 MIGLIORA = 0.92                   # fra BUONO e MAX_ERRORE deve essere più vicino di quello vecchio, in questa misura
 OVALE = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150,
          136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
@@ -493,9 +494,10 @@ def solido(v, f):
     return s if s.status() == M.Error.NoError and not s.is_empty() else None
 
 
-def dietro(testa, a, mento, w):
+def dietro(testa, a, mento, w, u0):
     """Alcuni motori fanno la testa come una maschera, vuota dietro. Se manca molto rispetto all'involucro convesso si riempie: un
-    guscio appena più piccolo dell'involucro, arretrato perché non copra il viso e bombato sulla nuca. Torna (testa, quanto era piena)."""
+    guscio appena più piccolo dell'involucro, arretrato perché non copra il viso e bombato sulla nuca. Torna (testa, quanto era piena).
+    Si guarda solo dentro l'ovale della testa: un colletto alto o le spalle allargherebbero l'involucro e verrebbe un sacco."""
     import manifold3d as M
     g = float(np.degrees(np.arctan2(a[1], a[0]))) - 90
     m = testa.to_mesh()
@@ -503,6 +505,15 @@ def dietro(testa, a, mento, w):
     q = 6 * float(np.abs(V).max() + w)
     o = a * (mento + .1 * w)
     capo = testa ^ M.CrossSection([[(-q, 0.), (q, 0.), (q, q), (-q, q)]]).rotate(g).translate((float(o[0]), float(o[1]))).extrude(2 * q).translate((0., 0., -q))
+    if capo.is_empty():
+        return testa, 1.
+    r = np.array([a[1], -a[0]])
+    cima = float((np.asarray(capo.to_mesh().vert_properties, np.float64)[:, :2] @ a).max())
+    k, h = np.linspace(0, 2 * np.pi, 64, endpoint=False), (cima - mento) / 2 + .06 * w
+    giro = (u0 + .8 * w * np.cos(k))[:, None] * r + (mento - .06 * w + h + h * np.sin(k))[:, None] * a
+    (x1, y1), (x2, y2) = giro[1] - giro[0], giro[2] - giro[1]
+    giro = giro if x1 * y2 - y1 * x2 > 0 else giro[::-1]      # antiorario
+    capo = capo ^ M.CrossSection([giro]).extrude(2 * q).translate((0., 0., -q))
     if capo.is_empty():
         return testa, 1.
     guscio = capo.hull()
@@ -581,7 +592,7 @@ def innesta(v, f, tv, tf, p3, w, zona=None):
     corpo, testa = solido(v, f), solido(tv, tf)
     if corpo is None or testa is None:
         return None
-    testa, pieno = dietro(testa, a, mento, w)
+    testa, pieno = dietro(testa, a, mento, w, u0)
     if pieno <= PIENA:
         me = testa.to_mesh()
         tv, tf = np.asarray(me.vert_properties, np.float64)[:, :3], np.asarray(me.tri_verts, np.int64)
@@ -652,6 +663,22 @@ def leviga(V, F, a, taglio, w, X, giri=40):
     return V, F
 
 
+def fuori(prima, dopo, dentro, w):
+    """Quanto il modello con la testa nuova esce, visto dalla foto, da quello di [prima] e dal ritaglio: area in larghezze di viso al
+    quadrato. [dentro](x, y) = il ritaglio, nel piano del modello. Una testa rimessa bene non sporge da nessuna parte."""
+    import cv2
+    A, B = sagoma(*prima), sagoma(*dopo)
+    lo, hi = np.minimum(A.min(0), B.min(0))[:2], np.maximum(A.max(0), B.max(0))[:2]
+    S = 700
+    k = S / (float((hi - lo).max()) * 1.02)
+    o = np.array([lo[0], hi[1]])
+    j, i = np.mgrid[0:S, 0:S]
+    si = (riempi(A, o, k, S) > 0) | dentro(o[0] + (i + .5) / k, o[1] - (j + .5) / k)
+    b = 2 * max(1, int(round(.06 * w * k))) + 1
+    si = cv2.dilate(si.astype(np.uint8), np.ones((b, b), np.uint8)) > 0
+    return float(((riempi(B, o, k, S) > 0) & ~si).sum() / (w * k) ** 2)
+
+
 # ------------------------------------------------------------------ tutto insieme
 def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t, p: None, maschera: Path | None = None, fronte=None):
     """[genera](png, nome) → percorso della mesh fatta dal motore, o None. [maschera] = soggetto bianco su nero, grande come la foto o in
@@ -691,6 +718,7 @@ def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t
             ag = aggancia(nella_foto, v, f, det, W, H)
             if ag is None:
                 rap.append({"visi": len(nella_foto), "esito": "visi non ritrovati sul modello"})
+                avvisi.append("Il viso della foto non si ritrova sul modello: la testa a parte non si può rifare")
                 return None, avvisi, rap
             _, gradi, _, coppie, (s, R, t) = ag
             visti = [n for n, _ in coppie]
@@ -744,6 +772,15 @@ def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t
             nuovo = innesta(v, f, tv, tf, q3, s * sg.w, lambda x, y: sg.via(*indietro(x, y)))
             if nuovo is None:
                 r["esito"] = "superfici non chiuse: non si possono unire"
+                continue
+
+            def nel_ritaglio(x, y):
+                X, Y = indietro(x, y)
+                i, j = np.clip(X, 0, W - 1).astype(int), np.clip(Y, 0, H - 1).astype(int)
+                return (sg.taglia(X, Y) > 0) & (rgba[j, i, 3] > 127) & (X >= 0) & (Y >= 0) & (X < W) & (Y < H)
+            r["fuori"] = round(fuori((v, f), nuovo, nel_ritaglio, s * sg.w), 3)
+            if r["fuori"] > MAX_FUORI:
+                r["esito"] = "tenuta quella di prima: la testa rimessa esce dalla sagoma"
                 continue
             v, f = nuovo
             r["esito"] = "rifatta"

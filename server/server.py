@@ -43,7 +43,7 @@ from fastapi.responses import FileResponse, JSONResponse
 import post
 import teste
 
-VERSIONE = "2026.12.25"
+VERSIONE = "2026.12.25.2"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -478,6 +478,9 @@ def find_mesh(d, c):
     return dst
 
 
+MAX_RIFAI_S = 40 * 60    # una lastra si rifà da sola solo se il motore è abbastanza veloce: tre ore in più si chiedono, non si prendono
+
+
 def run_one(jid):
     j = jobs[jid]
     eid = j["engine"]
@@ -496,13 +499,56 @@ def run_one(jid):
         except ImportError:
             pass
     mesh = lancia(jid, c, d)
-    j["raw"] = mesh.name
     j["avvisi_teste"] = []
+    mesh = senza_lastra(jid, c, d, mesh)
+    j["raw"] = mesh.name
     if (nuova := teste_a_parte_su(jid, c, d, mesh)):
         j["raw"] = nuova.name
     j["step"] = "Rifinitura e misure"
     j["progress"] = max(j.get("progress", 0), 0.96)
     j["result"] = rifinisci(j)
+
+
+def senza_lastra(jid, c, d, mesh):
+    """Se il motore ha preso tutta la foto per l'oggetto (una lastra con lo sfondo in rilievo) lo si rifà una volta con lo sfondo tolto,
+    con la sagoma mandata dall'app. Qualunque intoppo: resta il modello di prima. Si spegne con "rifai_lastra": false in config.json."""
+    j = jobs[jid]
+    if not ((d / "maschera.png").exists() and CFG.get("rifai_lastra", True) and c.get("rifai_lastra", True)):
+        return mesh
+    try:
+        import numpy as np
+        from PIL import Image
+        foto = Image.open(prepare_photo(d / j["inputs"][j["main"]]))
+        al = Image.open(d / "maschera.png").convert("L")
+        if foto.mode != "RGB" or abs(al.width / al.height - foto.width / foto.height) > .02 * foto.width / foto.height:
+            return mesh
+        al = al.resize(foto.size, Image.BILINEAR)
+        si = np.asarray(al) > 127
+        if not post.lastra(mesh, up_of(j["engine"]), foto.size, si):
+            return mesh
+        durata = time.time() - j["started"]
+        if durata > MAX_RIFAI_S:
+            j["avvisi_teste"].append("Il motore ha preso tutta la foto per l'oggetto e ha fatto una lastra: rifai con un motore che toglie lo sfondo")
+            return mesh
+        ys, xs = np.nonzero(si)
+        foto.putalpha(al)
+        png = d / "senza_sfondo.png"
+        foto.crop((int(xs.min()), int(ys.min()), int(xs.max()) + 1, int(ys.max()) + 1)).save(png)
+        prima = mesh.with_name("lastra" + mesh.suffix)
+        shutil.copyfile(mesh, prima)
+        j.update(progress=0.0, eta_until=None)
+        try:
+            nuova = lancia(jid, c, d, png, "Rifaccio senza sfondo")
+        except Exception as e:
+            print(f"{jid} senza sfondo: {e}", flush=True)
+            shutil.copyfile(prima, mesh)
+            return mesh
+        j["avvisi_teste"].append("Con lo sfondo era venuta una lastra: rifatto con lo sfondo tolto")
+        return nuova
+    except Exception:
+        import traceback
+        traceback.print_exc()
+        return mesh
 
 
 def rifinisci(j):

@@ -39,6 +39,32 @@ def load(path: Path) -> trimesh.Trimesh:
     return m
 
 
+def lastra(mesh: Path, up: str, foto: tuple, maschera) -> bool:
+    """Il motore ha preso tutta la foto per l'oggetto? Vero se da un lato il modello è un rettangolo pieno con le proporzioni della
+    [foto] (larghezza, altezza) mentre il soggetto, nella [maschera] (vero = soggetto), non lo è. Lo spessore non basta a dirlo: il
+    25/12/2026 una lastra con sotto uno zoccolo sporgente passava per una figura."""
+    ys, xs = np.nonzero(maschera)
+    if len(xs) < 100:
+        return False
+    pieno = len(xs) / float((xs.max() - xs.min() + 1) * (ys.max() - ys.min() + 1))
+    if pieno > 0.88 or maschera.mean() > 0.88:
+        return False            # il soggetto stesso è un rettangolo (una scatola, un quadro)
+    m = trimesh.load(mesh, force="mesh", process=False)
+    p = trimesh.sample.sample_surface(m, 200_000, seed=0)[0]
+    if str(up).lower() == "z":
+        p = np.stack([p[:, 0], p[:, 2], -p[:, 1]], 1)
+    for g in np.radians(np.arange(0, 180, 7.5)):
+        x, y = p[:, 0] * np.cos(g) + p[:, 2] * np.sin(g), p[:, 1]
+        w, h = float(np.ptp(x)), float(np.ptp(y))
+        if min(w, h) <= 0 or abs(np.log((w / h) / (foto[0] / foto[1]))) > 0.12:
+            continue
+        q = np.zeros((64, 64), bool)
+        q[np.minimum(63, ((y - y.min()) / h * 64).astype(int)), np.minimum(63, ((x - x.min()) / w * 64).astype(int))] = True
+        if q.mean() > 0.95:
+            return True
+    return False
+
+
 def drop_crumbs(m: trimesh.Trimesh, warn: list) -> trimesh.Trimesh:
     """Toglie le briciole staccate (pezzetti volanti che i motori lasciano intorno alla figura).
     Tiene ogni pezzo con almeno lo 0,2% delle facce o 200 facce: gli accessori veri restano."""

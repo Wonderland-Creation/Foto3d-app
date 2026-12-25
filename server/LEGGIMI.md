@@ -43,7 +43,9 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
 - **Quando**: viso fra il 4% e il 33% del modello, al massimo 4 per foto. Costa circa una generazione in più per testa.
 - **Il viso nuovo si scarta** se la sua forma 3D torna chiaramente peggio di quella vecchia con i punti del viso nella foto. Il
   controllo vede la forma larga, non il dettaglio. Il corpo non cambia: si taglia e si unisce solo la testa, il collo si raccorda.
-- **Teste vuote dietro** (maschere): si riempiono.
+- **Teste vuote dietro** (maschere): si riempiono, guardando solo dentro l'ovale della testa (un colletto alto non conta).
+- **La testa rimessa si scarta** anche se, vista dalla foto, esce dalla sagoma del modello di prima e del ritaglio.
+- **Se il viso della foto non si ritrova sul modello** la testa resta com'era e il lavoro lo dice negli avvisi.
 - **Provato con** TripoSR (tre teste note su un corpo e una foto vera) e TripoSG (una testa nota: errore dalla forma vera da 1,60%
   a 1,39% dell'altezza della testa). Hunyuan3D, TRELLIS.2 e Direct3D-S2 non sono stati provati: girano solo sui computer di casa.
 - I visi di profilo che MediaPipe non vede restano com'erano.
@@ -55,6 +57,13 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
 - **Si spegne** nell'app (Opzioni → Teste a parte) o con `"teste_a_parte": false` in `config.json`, in alto per tutti i motori o
   dentro un motore. `"fronte": gradi` dice da che parte guarda un motore se non è il solito (+Z con Y in alto, +X con Z in alto).
 - Nella cartella del lavoro restano `grezzo.glb` (com'era), `grezzo_teste.glb` e `teste.json` con i voti dei visi.
+
+## Lastre rifatte da sole
+I motori «foto intera» non tolgono lo sfondo: con una persona davanti a un capannone può uscire una lastra con tutta la foto in
+rilievo. Se il modello è un rettangolo pieno con le proporzioni della foto e il soggetto (la sagoma mandata dall'app) non lo è, il
+server lo rifà una volta con lo sfondo tolto e lo scrive negli avvisi. La lastra resta in `lastra.glb`.
+- Solo se il motore ci ha messo meno di 40 minuti; altrimenti c'è l'avviso e basta.
+- Per tenersi le lastre: `"rifai_lastra": false` in `config.json`, in alto o dentro un motore.
 
 ## Cosa fa in più del vecchio server
 - **Niente stop durante il calcolo**: sul Mac `caffeinate` finché il motore lavora, su Windows lo stesso con il
