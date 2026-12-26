@@ -679,14 +679,9 @@ def fuori(prima, dopo, dentro, w):
     return float(((riempi(B, o, k, S) > 0) & ~si).sum() / (w * k) ** 2)
 
 
-# ------------------------------------------------------------------ tutto insieme
-def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t, p: None, maschera: Path | None = None, fronte=None):
-    """[genera](png, nome) → percorso della mesh fatta dal motore, o None. [maschera] = soggetto bianco su nero, grande come la foto o in
-    proporzione. [fronte] = gradi per girare il modello verso chi guarda (di serie: +Z per Y in alto, +X per Z in alto, come TripoSR).
-    Torna (nuova mesh o None, avvisi, rapporto)."""
+def foto_scontornata(foto, maschera=None):
+    """La foto RGBA; se non ha la trasparenza la prende dalla [maschera] (soggetto bianco su nero, stesse proporzioni)."""
     import cv2
-    import trimesh
-    avvisi, rap = [], []
     im = cv2.imread(str(foto), cv2.IMREAD_UNCHANGED)
     im = im if im.ndim == 3 else cv2.cvtColor(im, cv2.COLOR_GRAY2BGR)
     rgba = np.dstack([cv2.cvtColor(im[..., :3], cv2.COLOR_BGR2RGB), im[..., 3] if im.shape[2] == 4 else np.full(im.shape[:2], 255, np.uint8)])
@@ -695,9 +690,26 @@ def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t
         al = cv2.imread(str(maschera), cv2.IMREAD_GRAYSCALE)
         if al is not None and abs(al.shape[1] / al.shape[0] - W / H) < .02 * W / H:
             rgba[..., 3] = cv2.resize(al, (W, H), interpolation=cv2.INTER_LINEAR)
+    return rgba
+
+
+def su_bianco(rgba):
+    return (rgba[..., :3] * (rgba[..., 3:] / 255.) + 255 * (1 - rgba[..., 3:] / 255.)).astype(np.uint8)
+
+
+# ------------------------------------------------------------------ tutto insieme
+def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t, p: None, maschera: Path | None = None, fronte=None):
+    """[genera](png, nome) → percorso della mesh fatta dal motore, o None. [maschera] = soggetto bianco su nero, grande come la foto o in
+    proporzione. [fronte] = gradi per girare il modello verso chi guarda (di serie: +Z per Y in alto, +X per Z in alto, come TripoSR).
+    Torna (nuova mesh o None, avvisi, rapporto)."""
+    import cv2
+    import trimesh
+    avvisi, rap = [], []
+    rgba = foto_scontornata(foto, maschera)
+    H, W = rgba.shape[:2]
     if fronte is None:
         fronte = -90 if str(su).lower() == "z" else 0
-    bianco = (rgba[..., :3] * (rgba[..., 3:] / 255.) + 255 * (1 - rgba[..., 3:] / 255.)).astype(np.uint8)
+    bianco = su_bianco(rgba)
     with Visi() as det:
         fase("Teste a parte: cerco i visi nella foto", 0.0)
         nella_foto = det.cerca(bianco)

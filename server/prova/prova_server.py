@@ -47,6 +47,7 @@ cfg = {"nome": "Prova", "vram_gb": 12, "java": str(tmp / "java"), "normali": str
     "sg": {"label": "TripoSG", "python": PY, "args": [str(tmp / "motore_triposg.py"), "{image}", "{outdir}"], "resta_acceso": False},
     "sg_intera": {"label": "TripoSG intera", "python": PY, "args": [str(tmp / "motore_triposg.py"), "{image}", "{outdir}"], "resta_acceso": False,
                   "env": {"FOTO3D_SCONTORNO": "no"}},
+    "senza_teste": {"label": "Teste spente", "python": PY, "args": [F, "{image}", "{outdir}", "ok"], "up_axis": "y", "teste_a_parte": False},
     "rotto": {"label": "Rotto", "python": str(tmp / "non-esiste" / "python")},
 }}
 (tmp / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
@@ -86,7 +87,7 @@ def lavoro(engine, foto="foto.jpg", maschera=None, **kw):
 
 ok((tmp / "codice.txt").read_text(encoding="utf-8").strip() == server.CODICE == server.leggi_codice(), "codice creato una volta e riletto")
 conf = c.get("/api/config").json()
-ok(conf["name"] == "Prova" and len(conf["engines"]) == 8, "config: nome e motori")
+ok(conf["name"] == "Prova" and len(conf["engines"]) == 9, "config: nome e motori")
 ok(next(e for e in conf["engines"] if e["id"] == "rotto")["note"].startswith("NON PRONTO"), "motore senza Python segnalato")
 jid, s, visti = lavoro("trellis_stampa", dim_mm="120")
 ok(s["status"] == "done", f"lavoro finito ({s.get('error')})")
@@ -110,6 +111,13 @@ if os.name != "nt":
 t0 = time.time()
 _, s, _ = lavoro("lento")
 ok(s["status"] == "error" and "tempo massimo" in s["error"] and time.time() - t0 < 25, f"tempo massimo ({s.get('error')})")
+# teste a parte: spente di serie su un motore, si fanno se chieste apposta
+vera, server.teste.manca = server.teste.manca, lambda: "prova"
+fatte = lambda m, v: any("Teste a parte saltate: prova" in a for a in lavoro(m, teste_a_parte=v)[1]["result"]["avvisi"])
+ok([fatte("senza_teste", v) for v in ("auto", "si", "no")] == [False, True, False] and [fatte("trellis_stampa", v) for v in ("auto", "si", "no")] == [True, True, False],
+   "teste a parte: di serie, chieste, rifiutate")
+server.teste.manca = vera
+ok({e["id"]: e["teste"] for e in conf["engines"]}["senza_teste"] is False and conf["engines"][0]["teste"] is True, "la pagina sa cosa fa ogni motore")
 # due cubi che si toccano in uno spigolo, un triangolo doppio e uno spigolo in comune a tutti e due i capi: nessun buco, deve risultare chiuso
 import numpy as np  # noqa: E402
 import trimesh  # noqa: E402

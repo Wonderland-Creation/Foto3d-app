@@ -256,8 +256,13 @@ def load_jobs():
 def config():
     return {
         "name": NOME, "version": VERSIONE, "platform": sys.platform,
-        "engines": [{"id": e, "label": ENGINES[e]["label"], "note": engine_note(e)} for e in available()],
+        "engines": [{"id": e, "label": ENGINES[e]["label"], "note": engine_note(e), "teste": teste_di_serie(ENGINES[e])} for e in available()],
     }
+
+
+def teste_di_serie(c):
+    """Le teste a parte si fanno se nessuno dice niente? Lo decide config.json, in alto o motore per motore (TRELLIS.2: no)."""
+    return bool(CFG.get("teste_a_parte", True) and c.get("teste_a_parte", True))
 
 
 @app.get("/api/salute")
@@ -373,7 +378,8 @@ async def create(
         "scontornata": maschera is not None and scontornata == "si",   # lo sfondo l'ha tolto chi manda la foto: vale la sua sagoma
         "step": "In coda", "progress": 0.0,
         "gpu": "no" if gpu.strip().lower() in ("no", "off", "false", "0") else "auto",
-        "teste": teste_a_parte.strip().lower() not in ("no", "off", "false", "0"),
+        # «si» = chieste apposta, valgono anche dove di serie sono spente; «auto» = come dice config.json
+        "teste": "si" if (t := teste_a_parte.strip().lower()) in ("si", "sì", "on", "true", "1") else t not in ("no", "off", "false", "0"),
     }
     with lock:
         jobs[jid] = j
@@ -731,7 +737,7 @@ def rifinisci(j):
 def teste_a_parte_su(jid, c, d, mesh):
     """Le teste piccole rifatte da sole con lo stesso motore. Qualunque intoppo: resta il modello di prima, con un avviso."""
     j = jobs[jid]
-    if not (j.get("teste", True) and CFG.get("teste_a_parte", True) and c.get("teste_a_parte", True)):
+    if not (j.get("teste", True) == "si" or (j.get("teste", True) and teste_di_serie(c))):
         return None
     j.update(step="Teste a parte", progress=0.0, eta_until=None)
     try:
