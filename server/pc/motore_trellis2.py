@@ -111,29 +111,37 @@ ALTRO_S = 200    # dopo le due reti lunghe: superficie, pelle, colori, rilievo e
 
 
 def rattoppa():
-    """Il programma di Microsoft, se la figura ha troppi punti, abbassa la risoluzione di 128 alla volta finché ci sta; ComfyUI no, e il
-    tempo cresce col quadrato: due persone con un mazzo di fiori prendevano 12 volte il tempo di un pupazzetto."""
+    """Il programma di Microsoft, se la figura ha troppi punti, abbassa la risoluzione di 128 alla volta finché ci sta; ComfyUI no: il
+    26/12/2026 due persone con un mazzo di fiori hanno preso 12 volte il tempo di un pupazzetto e poi finito i 12 GB della scheda
+    costruendo la superficie. Quanti punti avrà la superficie si sa già a 512: crescono col quadrato della risoluzione."""
     f = COMFY / "comfy_extras" / "nodes_trellis2.py"
     s = f.read_text(encoding="utf-8")
     segno = "        # Rewrite batch column to match per-sample offset and concat.\n"
-    if "FOTO3D_PUNTI" in s or s.count(segno) != 1 or "quant_unique_list" not in s:
+    if "FOTO3D_LIMITE" in s or s.count(segno) != 1 or "quant_unique_list" not in s:
         return
-    f.write_text(s.replace(segno, """        # Foto3D: limite di punti come nel programma originale (max_num_tokens)
-        import os as _os
-        _max = int(_os.environ.get("FOTO3D_PUNTI", "49152"))
-        while max(int(q.shape[0]) for q in quant_unique_list) >= _max and hr_resolution > 1024:
+    f.write_text(s.replace(segno, """        # Foto3D: limite di punti (come max_num_tokens nel programma originale) e di memoria della scheda video
+        import json as _json, os as _os
+        try:
+            _lim = _json.loads(open(_os.environ["FOTO3D_LIMITE"], encoding="utf-8").read())
+        except Exception:
+            _lim = {}
+        _fini = max(int(h.shape[0]) for h in sample_hr_coords)
+        _gb = lambda r: 2.2 + _fini * (r / lr_resolution) ** 2 * 600 / 1024 ** 3
+        while hr_resolution > 768 and (max(int(q.shape[0]) for q in quant_unique_list) >= _lim.get("punti", 49152) or _gb(hr_resolution) > _lim.get("gb", 10)):
             hr_resolution -= 128
             quant_unique_list = [cls._quantize_unique(h, lr_resolution, hr_resolution, pixal3d_mode) for h in sample_hr_coords]
-        print(f"@PUNTI {max(int(q.shape[0]) for q in quant_unique_list)} {hr_resolution}", flush=True)
+        print(f"@PUNTI {max(int(q.shape[0]) for q in quant_unique_list)} {hr_resolution} {_gb(hr_resolution):.1f} {_gb(target_resolution):.1f} {_fini}", flush=True)
 
 """ + segno), encoding="utf-8")
 
 
-async def segui(porta, richiesta, processo, scadenza, registro=None):
+async def segui(porta, richiesta, processo, scadenza, registro=None, limite=None):
+    """[limite]: (file, valori) letto da ComfyUI a ogni lavoro. Se la memoria finisce lo stesso, si riprova più bassi: quello che è già
+    calcolato fino alla forma piccola resta buono."""
     import aiohttp
     base = f"http://127.0.0.1:{porta}"
     async with aiohttp.ClientSession() as s:
-        t0 = time.time()
+        t0, chiesta = time.time(), richiesta["s2"]["inputs"]["target_resolution"]
         while True:
             if processo.poll() is not None:
                 errore("ComfyUI si è chiuso da solo: guarda comfy.log nella cartella del lavoro")
@@ -149,11 +157,14 @@ async def segui(porta, richiesta, processo, scadenza, registro=None):
                 errore("ComfyUI non si è acceso in 5 minuti")
             await asyncio.sleep(1)
         async with s.ws_connect(f"{base}/ws?clientId=foto3d", max_msg_size=0, heartbeat=None) as ws:
-            async with s.post(base + "/api/prompt", json={"prompt": richiesta, "client_id": "foto3d"}) as r:
-                o = await r.json()
-                if r.status != 200 or o.get("node_errors"):
-                    errore("Il grafo non è valido: " + json.dumps(o, ensure_ascii=False)[:600])
-            mio, nodo, inizio, tempi, prima = o["prompt_id"], None, time.time(), {}, None
+            async def invia():
+                async with s.post(base + "/api/prompt", json={"prompt": richiesta, "client_id": "foto3d"}) as r:
+                    o = await r.json()
+                    if r.status != 200 or o.get("node_errors"):
+                        errore("Il grafo non è valido: " + json.dumps(o, ensure_ascii=False)[:600])
+                    return o["prompt_id"]
+
+            mio, nodo, inizio, tempi, prima, riprove, usata = await invia(), None, time.time(), {}, None, 0, chiesta
 
             def chiudi():
                 if nodo:
@@ -187,7 +198,9 @@ async def segui(porta, richiesta, processo, scadenza, registro=None):
                     if nodo == "forma2" and registro:
                         punti = [r.split() for r in Path(registro).read_text(encoding="utf-8", errors="replace").splitlines() if r.startswith("@PUNTI ")]
                         if punti:
-                            print(f"Figura: {punti[-1][1]} punti a {punti[-1][2]}", flush=True)
+                            n, r, gb, voleva = int(punti[-1][1]), int(punti[-1][2]), punti[-1][3], punti[-1][4]
+                            print(f"Figura: {n} punti a {r}, superficie prevista in {gb} GB (a {richiesta['s2']['inputs']['target_resolution']}: {voleva} GB)", flush=True)
+                            usata = r
                 elif e["type"] == "progress" and d.get("node") in FASI and d.get("max"):
                     a, b, cosa = FASI[d["node"]]
                     prog(a + (b - a) * d["value"] / d["max"], f"{cosa}: {d['value']} di {d['max']}" if d["max"] < 100 else f"{cosa}: {100 * d['value'] // d['max']}%")
@@ -202,8 +215,18 @@ async def segui(porta, richiesta, processo, scadenza, registro=None):
                             prima = (ora, fatti)
                 elif e["type"] == "execution_error":
                     t = f"{d.get('exception_type', '')}: {d.get('exception_message', '')}".strip()
+                    if "outofmemory" in t.lower().replace(" ", "") and limite and riprove < 2:
+                        riprove += 1
+                        limite[1]["gb"] *= .62
+                        limite[0].write_text(json.dumps(limite[1]), encoding="utf-8")
+                        r = richiesta["s2"]["inputs"]["target_resolution"]
+                        richiesta["s2"]["inputs"]["target_resolution"] = r - 128 if r > 1024 else r + 128    # basta che cambi: decide il limite
+                        print(f"Memoria della scheda finita in «{d.get('node_id')}»: riprovo entro {limite[1]['gb']:.1f} GB", flush=True)
+                        nodo, prima = None, None
+                        mio = await invia()
+                        continue
                     if "outofmemory" in t.lower().replace(" ", ""):
-                        errore(f"Memoria della scheda video finita in «{FASI.get(d.get('node_id'), (0, 0, d.get('node_id')))[2]}»: prova TRELLIS.2 a 1024 e chiudi gli altri programmi")
+                        errore(f"Memoria della scheda video finita in «{FASI.get(d.get('node_id'), (0, 0, d.get('node_id')))[2]}»: ho provato anche con meno dettaglio. Chiudi gli altri programmi e riprova")
                     errore(f"{d.get('node_type')}: {t}"[:500])
                 elif e["type"] in ("execution_success", "execution_interrupted"):
                     chiudi()
@@ -211,6 +234,8 @@ async def segui(porta, richiesta, processo, scadenza, registro=None):
                     if e["type"] == "execution_interrupted":
                         errore("Lavoro interrotto")
                     break
+        if usata < chiesta:
+            print(f"@AVVISO Soggetto molto ricco: dettaglio {usata} invece di {chiesta}, per non riempire la scheda video", flush=True)
         print("Tempi: " + " · ".join(f"{k} {v} s" for k, v in sorted(tempi.items(), key=lambda x: -x[1]) if v >= 1), flush=True)
 
 
@@ -235,6 +260,7 @@ def main():
     ap.add_argument("--facce", type=int, default=500000)
     ap.add_argument("--texture", type=int, default=2048)
     ap.add_argument("--seme", type=int, default=42)
+    ap.add_argument("--gb", type=float, default=10, help="memoria della scheda video da non superare")
     ap.add_argument("--processore", action="store_true", help="solo per le prove senza scheda video")
     ap.add_argument("--solo-grafo", action="store_true", help="controlla il grafo e basta")
     a = ap.parse_args()
@@ -274,12 +300,14 @@ def main():
            "--database-url", "sqlite:///:memory:"]
     if a.processore:
         cmd.append("--cpu")
-    amb = dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1", HF_HUB_OFFLINE="1", DO_NOT_TRACK="1")
+    limite = (base / "limite.json", {"gb": a.gb, "punti": 49152})
+    limite[0].write_text(json.dumps(limite[1]), encoding="utf-8")
+    amb = dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1", HF_HUB_OFFLINE="1", DO_NOT_TRACK="1", FOTO3D_LIMITE=str(limite[0]))
     amb.pop("PYTHONPATH", None)
     log = open(uscita / "comfy.log", "w", encoding="utf-8", errors="replace")
     p = subprocess.Popen(cmd, cwd=COMFY, env=amb, stdout=log, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
-        asyncio.run(segui(porta, g, p, time.time() + 3 * 3600, uscita / "comfy.log"))
+        asyncio.run(segui(porta, g, p, time.time() + 3 * 3600, uscita / "comfy.log", limite))
     finally:
         p.terminate()
         try:
