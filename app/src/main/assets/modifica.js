@@ -21,15 +21,17 @@ export function weld(g, tol = 1e-6) {
   const n = g.attributes.position.count, src = g.index ? g.index.array : null;
   const box = new THREE.Box3().setFromBufferAttribute(g.attributes.position);
   const q = 1 / ((box.getSize(new THREE.Vector3()).length() || 1) * tol);
-  const map = new Map(), remap = new Int32Array(n);
+  // tabella a indirizzamento aperto sulle coordinate arrotondate: stesso risultato di una Map con chiavi di testo, molto più veloce
+  let size = 1024; while (size < n * 2) size *= 2;
+  const tab = new Int32Array(size).fill(-1), K = new Float64Array(n * 3), remap = new Int32Array(n);
   const P = new Float32Array(n * 3), C = c ? new Float32Array(n * 3) : null;
   let nv = 0;
   for (let i = 0; i < n; i++) {
-    const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2];
-    const k = Math.round(x * q) + ',' + Math.round(y * q) + ',' + Math.round(z * q);
-    let v = map.get(k);
-    if (v === undefined) {
-      v = nv++; map.set(k, v); P[v * 3] = x; P[v * 3 + 1] = y; P[v * 3 + 2] = z;
+    const x = p[i * 3], y = p[i * 3 + 1], z = p[i * 3 + 2], a = Math.round(x * q), b = Math.round(y * q), d = Math.round(z * q);
+    let h = Math.imul(a, 73856093) ^ Math.imul(b, 19349663) ^ Math.imul(d, 83492791); h = Math.imul(h ^ h >>> 15, 0x2c1b3c6d); h = (h ^ h >>> 13) & size - 1;
+    let v; while ((v = tab[h]) >= 0 && !(K[v * 3] === a && K[v * 3 + 1] === b && K[v * 3 + 2] === d)) h = h + 1 & size - 1;
+    if (v < 0) {
+      v = nv++; tab[h] = v; K[v * 3] = a; K[v * 3 + 1] = b; K[v * 3 + 2] = d; P[v * 3] = x; P[v * 3 + 1] = y; P[v * 3 + 2] = z;
       if (c) { C[v * 3] = c[i * cs]; C[v * 3 + 1] = c[i * cs + 1]; C[v * 3 + 2] = c[i * cs + 2] }
     }
     remap[i] = v;

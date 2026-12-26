@@ -23,6 +23,8 @@ partono mai. La traduzione italiano→inglese scarica il suo modello una volta, 
   **video 360°** del modello (Aspetto → «Video 360°», salvato in Film/Foto3D).
 - **Modifica 3D** anche dei file importati: misure, rotazioni, specchio, appoggia una faccia sul piatto, taglio con
   chiusura, unisci/fora con forme o con un altro file, riduci triangoli, chiudi buchi, togli frammenti; tutto annullabile.
+- **Scalpello** a mano sul modello, con dettaglio dinamico (crea i triangoli che servono sotto il dito), livelli da dosare,
+  zone protette, simmetria e annulla.
 - **Convertitore**: salva in STL, 3MF, OBJ, PLY, GLB, GLTF, USDZ, OFF, AMF, WRL (più formati insieme, unità a scelta).
 - Finitura a colori (dalle foto) o **bianca per la stampa**.
 

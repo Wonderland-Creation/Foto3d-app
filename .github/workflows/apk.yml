@@ -704,6 +704,8 @@ jobs:
           echo "FOTO3D_KEYSTORE=$RUNNER_TEMP/foto3d-release.jks" >> "$GITHUB_ENV"
       - uses: actions/setup-node@v5
         with: { node-version: "22" }
+      - name: Prove dello scalpello
+        run: node tools/prova_scalpello.mjs
       - name: Librerie del Banco 2D (3D, CAD OpenCascade) dentro l'app
         shell: bash -eo pipefail {0}
         run: |
