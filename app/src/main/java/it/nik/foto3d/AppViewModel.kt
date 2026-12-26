@@ -1292,23 +1292,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // ------------------------------------------------------------------ opzioni
     fun engineOptions(): List<EngineOption> {
         val list = ArrayList<EngineOption>()
-        pcEngines?.forEach { list.add(EngineOption("pc:${it.id}", "PC · ${it.label}", it.note, true)) }
-        macEngines?.forEach { list.add(EngineOption("mac:${it.id}", "Mac · ${it.label}", it.note, true)) }
-        list.add(EngineOption("phone-sg", "Telefono · TripoSG (alta fedeltà)",
-            if (sgReady) "Forma molto più precisa · ${sgTokens} gettoni · ${sgSteps} passi · ${if (sgFull && sgHasFull) "piena precisione" else if (sgPrec == "q16" && sgHasQ16) "16 bit" else if (sgPrec == "q8" && sgHasQ8) "8 bit" else "veloce"}"
-            else "Prima scarica TripoSG in Opzioni", sgReady))
-        list.add(EngineOption("phone", "Telefono · TripoSR (offline)",
-            if (phoneReady) "Funziona ovunque, qualità da bozza" else "Prima scarica il modello in Impostazioni", phoneReady))
+        pcEngines?.forEach { list.add(EngineOption("pc:${it.id}", "PC · ${it.label}", engineNote(it.label, it.note), true)) }
+        macEngines?.forEach { list.add(EngineOption("mac:${it.id}", "Mac · ${it.label}", engineNote(it.label, it.note), true)) }
+        val sgBits = if (sgFull && sgHasFull) "piena precisione" else if (sgPrec == "q16" && sgHasQ16) "16 bit" else if (sgPrec == "q8" && sgHasQ8) "8 bit" else "precisione ridotta"
+        list.add(EngineOption("phone-sg", "Telefono · TripoSG – alta fedeltà",
+            if (sgReady) "Dettagliato · $sgBits" else "Da scaricare in Opzioni", sgReady))
+        list.add(EngineOption("phone", "Telefono · TripoSR – veloce",
+            if (phoneReady) "Bozza · offline" else "Da scaricare in Opzioni", phoneReady))
         val likeOk = likeReady
-        val likeWhy = "Servono gli aiuti per la forma: Opzioni → «Scarica gli aiuti»"
+        val likeWhy = "Da scaricare in Opzioni → «Scarica gli aiuti»"
         list.add(EngineOption("phone-like", "Telefono · Somiglianza: busto",
-            if (likeOk) "Testa dai 478 punti del viso, capelli e busto dalla foto. Circa un minuto, poca memoria: somiglia, non è una copia al millimetro."
-            else likeWhy, likeOk))
+            if (likeOk) "Somigliante, non una copia · circa 1 min" else likeWhy, likeOk))
         list.add(EngineOption("phone-like-mini", "Telefono · Somiglianza: mini figura",
-            if (likeOk) "Testa grande e corpo piccolo, stile statuina da collezione, con i colori della foto."
-            else likeWhy, likeOk))
+            if (likeOk) "Statuina a testa grande · a colori" else likeWhy, likeOk))
         list.add(EngineOption("phone-mech", "Telefono · Pezzo meccanico (misure)",
-            "Viti, perni, alberi, distanziali: cilindri e filetti ISO esatti dalla sagoma. Metti la quota reale.", true))
+            "Viti e perni in mm · serve una quota reale", true))
         if (macEngines == null && macUrl.isNotBlank()) list.add(EngineOption("mac:trellis", "Mac · TRELLIS.2", "Mac non raggiungibile", false))
         if (pcEngines == null && pcUrl.isNotBlank()) list.add(EngineOption("pc:?", "PC · motori privati", "PC non raggiungibile", false))
         return list
