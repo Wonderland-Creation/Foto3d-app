@@ -115,17 +115,28 @@ FBX e STEP non si scrivono: FBX è chiuso (Autodesk), STEP non si ricava da una 
 
 ### Scheda «Scolpisci» (scalpello a mano)
 Un dito scolpisce, due dita girano e ingrandiscono la vista (anche a scalpello acceso: il tratto appena
-iniziato dal primo dito si toglie da solo quando appoggi il secondo). Sul PC: tasto sinistro scolpisce,
-destro gira, rotella ingrandisce.
-- **Leviga, Spiana, Definisci, Pizzica, Gonfia, Scava** come prima.
+iniziato dal primo dito si toglie da solo quando appoggi il secondo). Annulla e Ripeti stanno sopra il modello.
+Sul PC: tasto sinistro scolpisce, destro gira, rotella ingrandisce, **Maiuscole** = Leviga al volo, **Ctrl+Z / Ctrl+Y**,
+**+ e −** per il raggio. Con una penna a pressione la forza segue la mano.
+- **Dettaglio dinamico** (acceso di serie): sotto il pennello i triangoli grandi si dividono, così il segno resta anche su
+  una mesh rozza. La **Finezza** dice quanto; segue il raggio: pennello piccolo = triangoli piccoli. I punti nuovi seguono
+  la curvatura (niente sfaccettature), facce piane e spigoli vivi restano intatti, la mesh non si apre mai. Tetto: 1,5 milioni di triangoli sul telefono, 4 sul PC.
+- **Livelli** (fino a 8): quello che scolpisci su un livello si dosa da 0 a 150%, si unisce alla base o si elimina.
+  **Gomma** cancella solo dal livello scelto. Si salva quello che si vede.
+- **Incidi**: solco netto (palpebre, bocca, rughe, ciocche). **Leviga, Spiana, Definisci, Pizzica, Gonfia, Scava** come prima;
+  sulle mesh fitte Leviga ripassa più volte, sennò non si vedrebbe. Sui lembi sottili i pennelli non muovono più il retro.
 - **Argilla**: riporta materiale a strati piatti (piano un po' sopra la superficie che spinge su solo ciò che
   sta sotto): volumi puliti senza le bolle di «Gonfia».
 - **Sposta**: afferra la zona sotto il dito e la trascina parallela allo schermo; ogni movimento riparte dalle
-  posizioni iniziali, quindi niente deriva. La Forza non conta.
+  posizioni iniziali, quindi niente deriva. La Forza non conta. Dove la superficie si stira, si infittisce.
 - **Proteggi / Libera**: dipingi un velo arancione sulle zone da non toccare; tutti i pennelli le saltano.
   «Inverti protezione» per lavorare solo lì, «Togli protezione» per azzerare.
 - **Simmetria** destra/sinistra vale per tutti, anche Sposta e la protezione.
-- **Annulla / Ripeti** (40 passi), anche per la protezione.
+- **Annulla / Ripeti** (60 passi) anche per livelli, intensità e protezione.
+
+Il motore è `app/src/main/assets/scalpello.js`, senza schermo né librerie; `node tools/prova_scalpello.mjs` lo prova (mesh
+sempre chiusa, annulla esatto, ricerca uguale a quella a tappeto) e gira prima di ogni APK. **`visore.html`, `modifica.js` e
+`scalpello.js` stanno anche in Wonderland Studio (cartella `apps/`): si cambiano qui e si ricopiano là.**
 
 ## Banco 2D e 3D
 
