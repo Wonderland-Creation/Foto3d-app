@@ -38,12 +38,12 @@ from pathlib import Path
 from typing import Optional
 
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
-from fastapi.responses import FileResponse, JSONResponse
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 import post
 import teste
 
-VERSIONE = "2026.12.25.2"
+VERSIONE = "2026.12.26.1"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -194,9 +194,16 @@ def autorizzato(request: Request) -> bool:
 app = FastAPI(title="Foto3D server")
 
 
+def da_qui(request: Request) -> bool:
+    """Richiesta del browser di questo computer (l'Host si controlla contro i siti che puntano a 127.0.0.1)."""
+    return bool(request.client) and request.client.host in ("127.0.0.1", "::1") \
+        and request.url.hostname in ("localhost", "127.0.0.1", "::1")
+
+
 @app.middleware("http")
 async def solo_con_il_codice(request: Request, call_next):
-    if request.url.path != "/api/salute" and not autorizzato(request):
+    locale = request.url.path in ("/stato", "/stato.json") and da_qui(request)
+    if request.url.path != "/api/salute" and not locale and not autorizzato(request):
         # le foto in arrivo si leggono e si buttano: se si chiude a metà invio l'app vede «rete caduta» e non questo messaggio
         async for _ in request.stream():
             pass
@@ -261,6 +268,66 @@ def salute(request: Request):
             "in_corso": [{"id": j["id"], "motore": j["engine"], "fase": j.get("step")} for j in run] if autorizzato(request) else len(run),
             "spazio_libero_gb": round(free, 1),
             "motori": {e: (env_problem(e) or "pronto") for e in available()}}
+
+
+PAGINA = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<title>Foto3D - lavori</title>
+<style>
+body{font:16px system-ui;background:#161412;color:#eee;margin:0 auto;max-width:860px;padding:16px}
+h1 b{color:#d96c35}.c{background:#23201d;border-radius:14px;padding:16px;margin:12px 0}
+.b{height:12px;background:#3a3531;border-radius:6px;overflow:hidden;margin:10px 0}
+.b i{display:block;height:100%;background:#d96c35}
+.v i{width:30%;animation:v 1.4s ease-in-out infinite alternate}@keyframes v{to{margin-left:70%}}
+pre{background:#000;padding:10px;border-radius:8px;white-space:pre-wrap;word-break:break-all;font-size:12px}
+small{color:#aaa}
+</style>
+<h1>Foto<b>3D</b> - lavori del computer</h1><div id="l">Carico...</div>
+<script>
+const T=s=>s<60?s+" s":Math.floor(s/60)+" min "+String(s%60).padStart(2,"0")+" s";
+const E=s=>String(s??"").replace(/[&<>]/g,c=>({"&":"&amp;","<":"&lt;",">":"&gt;"}[c]));
+const N={queued:"In coda",running:"In corso",done:"Finito",error:"Errore",interrupted:"Interrotto"};
+async function giro(){
+ try{
+  const d=await (await fetch("/stato.json")).json();
+  l.innerHTML=d.length?d.map(j=>{
+   const run=j.status=="running", p=j.status=="done"?1:j.progress;
+   return `<div class="c"><b>${E(j.name)}</b> <small>${E(j.motore)}</small><br>${N[j.status]||E(j.status)}: ${E(j.error||j.step)}`+
+    (run?`<div class="b ${p==null?"v":""}"><i ${p==null?"":`style="width:${p*100}%"`}></i></div>`+
+     `da ${T(j.elapsed_s)}${p==null?"":" - "+Math.round(p*100)+"%"}${j.eta_s==null?"":" - mancano circa "+T(j.eta_s)}`+
+     `<br><small>ultimo segnale dal motore ${T(j.heartbeat_age_s)} fa</small><pre>${E(j.righe)}</pre>`:"")+`</div>`}).join(""):"Nessun lavoro.";
+ }catch(e){l.textContent="Il server non risponde."}
+ setTimeout(giro,1000);
+}
+giro();
+</script>"""
+
+
+def ultime_righe(jid, quante=8):
+    try:
+        with (jdir(jid) / "motore.log").open("rb") as f:
+            f.seek(max(0, f.seek(0, 2) - 4000))
+            testo = f.read().decode("utf-8", "replace")
+    except OSError:
+        return ""
+    return "\n".join([r for r in testo.replace("\r", "\n").split("\n") if r.strip()][-quante:])
+
+
+@app.get("/stato", response_class=HTMLResponse)
+def stato_pagina():
+    return PAGINA
+
+
+@app.get("/stato.json")
+def stato_dati():
+    fuori = []
+    for j in sorted(list(jobs.values()), key=lambda x: x.get("created", x.get("started", 0)), reverse=True)[:8]:
+        d = status(j["id"])
+        d["name"] = j.get("name") or j["id"]
+        d["motore"] = ENGINES.get(j.get("engine"), {}).get("label", j.get("engine"))
+        if j.get("status") == "running":
+            d["righe"] = ultime_righe(j["id"])
+        fuori.append(d)
+    return fuori
 
 
 @app.post("/api/jobs")
@@ -331,15 +398,61 @@ def status(jid: str):
             eta = max(0, int(j["eta_until"] - time.time()))
         elif typ:                          # durata dell'ultimo lavoro finito con lo stesso motore
             eta = max(0, int(typ - el)) if el < typ else None
-        elif pr > 0.05:
+        elif j.get("barra") and pr > 0.05:
             eta = int(el * (1 - pr) / pr)
         else:
             eta = None
         if eta is not None:
             out["eta_s"] = eta
             pr = max(pr, min(0.97, el / (el + eta + 1)))
-        out["progress"] = round(min(pr, 0.99), 3)
+        if eta is not None or j.get("barra"):   # senza, l'app del telefono farebbe la stessa stima falsa
+            out["progress"] = round(min(pr, 0.99), 3)
     return out
+
+
+def riga(j, giro):
+    """Barra del lavoro in corso per la finestra del server (solo caratteri semplici: vale in ogni console)."""
+    d = status(j["id"])
+    pr = d.get("progress")
+    if pr is None:   # percentuale vera non disponibile: un blocchetto che va avanti e indietro
+        k = giro % 34
+        k = k if k <= 17 else 34 - k
+        barra, quanto = "." * k + "###" + "." * (17 - k), "   "
+    else:
+        barra, quanto = ("#" * round(pr * 20)).ljust(20, "."), f"{round(pr * 100):2d}%"
+    el = d.get("elapsed_s", 0)
+    resta = f" - restano ~{d['eta_s'] // 60}:{d['eta_s'] % 60:02d}" if d.get("eta_s") is not None else ""
+    return f"  [{barra}] {quanto} {el // 60}:{el % 60:02d}{resta}  {j.get('step') or ''}"
+
+
+def mostra_lavori():
+    """Nella finestra del server: lavoro ricevuto, barra che si aggiorna sulla stessa riga, esito."""
+    visti = {k: j.get("status") for k, j in list(jobs.items())}
+    larga, giro = 0, 0
+    while True:
+        time.sleep(0.5)
+        giro += 1
+        try:
+            for k, j in list(jobs.items()):
+                st, prima, nome = j.get("status"), visti.get(k), j.get("name") or k
+                if st != prima:
+                    visti[k] = st
+                    testo = []
+                    if prima is None:
+                        testo.append(f"Lavoro ricevuto: {nome} - {ENGINES.get(j.get('engine'), {}).get('label', j.get('engine'))}")
+                    if st == "done":
+                        testo.append(f"Finito: {nome} - in attesa che il telefono lo scarichi")
+                    elif st in ("error", "interrupted"):
+                        testo.append(f"NON riuscito: {nome} - {j.get('error')}")
+                    for t in testo:
+                        print("\r" + " " * larga + "\r" + time.strftime("%H:%M:%S  ") + t, flush=True)
+                        larga = 0
+                if st == "running":
+                    r = riga(j, giro)[:max(40, shutil.get_terminal_size().columns - 1)]
+                    print("\r" + r.ljust(larga), end="", flush=True)
+                    larga = len(r)
+        except Exception:   # la finestra è solo un di più: non deve mai fermarsi né dare fastidio al server
+            pass
 
 
 @app.get("/api/jobs/{jid}/files/{name}")
@@ -349,6 +462,8 @@ def file(jid: str, name: str):
     p = jdir(jid) / name
     if jid not in jobs or not p.exists():
         raise HTTPException(404, "File non trovato")
+    if name in ((jobs[jid].get("result") or {}).get("files") or []):
+        print(f"\n{time.strftime('%H:%M:%S')}  Consegno al telefono: {name}", flush=True)
     return FileResponse(p)
 
 
@@ -596,12 +711,50 @@ def teste_a_parte_su(jid, c, d, mesh):
         return None
 
 
+# TripoSR e TripoSG restano accesi fra un lavoro e l'altro (pc/resta.py). Uno solo alla volta, per la memoria.
+acceso: dict = {}     # {"chiave": ..., "p": processo, "ultimo": istante}
+acceso_lock = threading.Lock()
+RESTA = ("motore_triposr.py", "motore_triposg.py")
+
+
+def resta_acceso(c, cmd):
+    return (not MAC and c["kind"] == "comando" and len(cmd) > 2 and c.get("resta_acceso", CFG.get("resta_acceso", True))
+            and Path(cmd[1]).name in RESTA and (ROOT / "pc" / "resta.py").exists())
+
+
+def spegni():
+    """Chiude il motore rimasto acceso e libera la sua memoria."""
+    p = acceso.pop("p", None)
+    acceso.clear()
+    if p and p.poll() is None:
+        kill_tree(p)
+        try:
+            p.wait(30)
+        except subprocess.TimeoutExpired:
+            pass
+
+
+def motore_acceso(cmd, cwd, env, kw):
+    chiave = (cmd[0], cmd[1], cwd, env.get("HF_HOME"))
+    p = acceso.get("p")
+    if not (p and p.poll() is None and acceso.get("chiave") == chiave):
+        spegni()
+        p = subprocess.Popen([cmd[0], str(ROOT / "pc" / "resta.py"), cmd[1]], stdin=subprocess.PIPE,
+                             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                             errors="replace", env=env, cwd=cwd, **kw)
+        acceso.update(chiave=chiave, p=p)
+    p.stdin.write(json.dumps({"argv": cmd[2:], "env": env}) + "\n")
+    p.stdin.flush()
+    return p
+
+
 def lancia(jid, c, d, img=None, titolo=""):
     """Fa girare il motore su una foto e torna la mesh; l'avanzamento va nel lavoro [jid]. Errore se il motore si ferma."""
     j = jobs[jid]
     cmd, cwd = command(j, c, d, img)
     primo = f"{titolo}: " if titolo else ""
     j["step"] = primo + "Avvio del motore"
+    j.update(barra=False, eta_until=None)
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
     if MAC:
         env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")  # operazioni che MPS non ha: sul processore, non errore
@@ -609,8 +762,13 @@ def lancia(jid, c, d, img=None, titolo=""):
     log = (d / "motore.log").open("w", encoding="utf-8")
     log.write("$ " + " ".join(cmd) + "\n")
     kw = {"creationflags": subprocess.CREATE_NEW_PROCESS_GROUP} if WIN else {"start_new_session": True}
-    p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
-                         errors="replace", env=env, cwd=cwd, **kw)
+    resta = resta_acceso(c, cmd)
+    if resta:
+        p = motore_acceso(cmd, cwd, env, kw)
+    else:
+        spegni()    # gli altri motori vogliono la memoria tutta per loro
+        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
+                             errors="replace", env=env, cwd=cwd, **kw)
     procs[jid] = p
     sveglio = Sveglio(p.pid)
     limite = float(c.get("timeout_s") or 0)
@@ -626,8 +784,12 @@ def lancia(jid, c, d, img=None, titolo=""):
     fasi = max(1, int(c.get("fasi", 1)))
     bar, last_pct = 0, 0.0
     last_err, err_msg = "", ""
+    fine = None
     try:
         for raw in p.stdout:
+            if resta and raw.startswith("@FINE "):
+                fine = int(raw.split()[1])
+                break
             log.write(raw)
             log.flush()
             j["beat"] = time.time()
@@ -659,13 +821,20 @@ def lancia(jid, c, d, img=None, titolo=""):
                     if pct + 0.3 < last_pct and bar + 1 < fasi:
                         bar += 1
                     last_pct = pct
+                    j["barra"] = True
                     j["progress"] = min(0.95, (bar + pct) / fasi)
                     n = TQDM_N.search(line)
                     passo = f" · passo {n.group(1)} di {n.group(2)}" if n else ""
                     j["step"] = primo + (f"Calcolo, fase {bar + 1} di {fasi}" if fasi > 1 else "Calcolo") + f" {int(pct * 100)}%{passo}"
                 else:
                     last_err = line
-        rc = p.wait()
+        if fine is None:
+            rc = p.wait()
+        else:
+            rc = fine
+            acceso["ultimo"] = time.time()
+            if rc != 0:   # il processo sta uscendo: il prossimo lavoro ne parte uno nuovo
+                spegni()
     finally:
         if timer:
             timer.cancel()
@@ -691,6 +860,8 @@ def loop():
     while True:
         wake.wait(5)
         wake.clear()
+        if not queue and acceso and time.time() - acceso.get("ultimo", 0) > float(CFG.get("spegni_dopo_s") or 900):
+            spegni()
         while True:
             with lock:
                 if not queue:
@@ -749,4 +920,12 @@ if __name__ == "__main__":
     start()
     print(f"\n  CODICE PER L'APP: {CODICE}   (Opzioni > {'Mac' if MAC else 'PC'} > Codice, una volta sola)\n", flush=True)
     port = int(sys.argv[1]) if len(sys.argv) > 1 else int(CFG.get("porta") or (8000 if MAC else 8010))
+    threading.Thread(target=mostra_lavori, daemon=True).start()
+    pagina = f"http://localhost:{port}/stato"
+    print(f"  LAVORI IN DIRETTA (su questo computer): {pagina}\n", flush=True)
+    if WIN:   # si apre da sola nel browser, appena il server ascolta
+        import webbrowser
+        t = threading.Timer(2, webbrowser.open, (pagina,))
+        t.daemon = True
+        t.start()
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")
