@@ -191,6 +191,17 @@ class Creta:
         a, b = ((P[:, 0] - self.o[0]) * self.k).astype(int), ((self.o[1] - P[:, 1]) * self.k).astype(int)
         q = (a >= 0) & (b >= 0) & (a < S) & (b < S)
         a, b, P, N = a[q], b[q], P[q], N[q]
+        # Fra un punto e l'altro si vedeva il retro, e in TRELLIS.2 anche le pareti interne: il viso usciva a macchie e non si riconosceva.
+        # Resta solo la superficie davanti: prima a quadretti larghi, poi i punti vicini a quella, girati verso chi guarda.
+        if len(P):
+            T = S // 4 + 1
+            alto = np.full(T * T, -np.inf)
+            casella = (b // 4) * T + a // 4
+            np.maximum.at(alto, casella, P[:, 2])
+            davanti = P[:, 2] > alto[casella] - .04 * lato
+            verso = np.sign(np.median(N[davanti, 2])) or 1.  # una mesh con le facce rovesciate vale lo stesso
+            q = davanti & (N[:, 2] * verso > 0)
+            a, b, P, N = a[q], b[q], P[q], N[q] * verso
         s = np.argsort(P[:, 2])
         z = np.full((S, S), -np.inf)
         z[b[s], a[s]] = P[s, 2]
@@ -201,7 +212,8 @@ class Creta:
         pieno = cv2.morphologyEx(np.isfinite(z).astype(np.uint8), cv2.MORPH_CLOSE, np.ones((5, 5), np.uint8)) > 0
         zz = cv2.dilate(np.where(np.isfinite(z), z, -1e9).astype(np.float32), np.ones((3, 3), np.uint8))
         self.z = np.where(pieno & (zz > -1e8), zz, np.nan)
-        im = cv2.medianBlur(im, 5)
+        buco = pieno & ~np.isfinite(z)
+        im = cv2.medianBlur(np.where(buco, cv2.dilate(im, np.ones((3, 3), np.uint8)), im).astype(np.uint8), 5)
         self.rgb = (im[..., None] * np.array([1., .85, .77])).astype(np.uint8)
 
     def nel_modello(self, p):
