@@ -442,7 +442,7 @@ def mostra_lavori():
                     if prima is None:
                         testo.append(f"Lavoro ricevuto: {nome} - {ENGINES.get(j.get('engine'), {}).get('label', j.get('engine'))}")
                     if st == "done":
-                        testo.append(f"Finito: {nome} - in attesa che il telefono lo scarichi")
+                        testo.append(f"Finito: {nome}")
                     elif st in ("error", "interrupted"):
                         testo.append(f"NON riuscito: {nome} - {j.get('error')}")
                     for t in testo:
@@ -457,14 +457,15 @@ def mostra_lavori():
 
 
 @app.get("/api/jobs/{jid}/files/{name}")
-def file(jid: str, name: str):
+def file(jid: str, name: str, request: Request):
     if "/" in name or "\\" in name or name.startswith("."):
         raise HTTPException(400, "Nome file non valido")
     p = jdir(jid) / name
     if jid not in jobs or not p.exists():
         raise HTTPException(404, "File non trovato")
     if name in ((jobs[jid].get("result") or {}).get("files") or []):
-        print(f"\n{time.strftime('%H:%M:%S')}  Consegno al telefono: {name}", flush=True)
+        chi = "a questo PC" if request.client and request.client.host in ("127.0.0.1", "::1") else f"a {request.client.host if request.client else 'un dispositivo'}"
+        print(f"\n{time.strftime('%H:%M:%S')}  Consegno {chi}: {name}", flush=True)
     return FileResponse(p)
 
 

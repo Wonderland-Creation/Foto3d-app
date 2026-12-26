@@ -23,7 +23,7 @@ import numpy as np
 import torch
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from comune import avviso, errore, memoria_finita, prog, quadrato, soggetto  # noqa: E402
+from comune import avviso, errore, memoria_finita, prog, quadrato, scalda, soggetto  # noqa: E402
 import rifinisci  # noqa: E402
 
 sys.modules["diso"] = types.SimpleNamespace(DiffDMC=None)  # importato da TripoSG ma qui non usato
@@ -39,6 +39,7 @@ def libera():
 def leggi_foto(pesi: Path, img, dev):
     from transformers import BitImageProcessor, Dinov2Model
     proc = BitImageProcessor.from_pretrained(pesi, subfolder="feature_extractor_dinov2")
+    scalda(pesi / "image_encoder_dinov2")
     enc = Dinov2Model.from_pretrained(pesi, subfolder="image_encoder_dinov2").to(dev).eval()
     with torch.no_grad():
         return enc(proc(img, return_tensors="pt").pixel_values.to(dev)).last_hidden_state.cpu()
@@ -48,6 +49,7 @@ def genera(pesi: Path, cond, a, dev, tipo, a_blocchi, semi, pronta):
     """Il campionamento, una forma per seme: [pronta](k, latenti su RAM). False se sono usciti numeri non validi."""
     from triposg.models.transformers import TripoSGDiTModel
     from triposg.schedulers import RectifiedFlowScheduler
+    scalda(pesi / "transformer")
     dit = TripoSGDiTModel.from_pretrained(pesi, subfolder="transformer", torch_dtype=tipo).eval()
     if a_blocchi:
         from accelerate import cpu_offload

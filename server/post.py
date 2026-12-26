@@ -194,6 +194,10 @@ def finish(d: Path, p: dict, raw: str = "grezzo.glb", up: str = "y", cfg: dict |
         files.append("anteprima.png")
     except Exception as e:
         print(f"anteprima: {e}", flush=True)
+    # i motori che danno anche i colori (TRELLIS.2) lasciano qui il modello con le texture: si consegna com'è, Y in alto
+    if (d / "motore" / "colorato.glb.pronto").exists():
+        shutil.copyfile(d / "motore" / "colorato.glb.pronto", d / "modello_colori.glb")
+        files.append("modello_colori.glb")
     if (d / "motore" / "forme.png").exists():
         shutil.copyfile(d / "motore" / "forme.png", d / "forme.png")
         files.append("forme.png")
