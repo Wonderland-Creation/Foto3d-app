@@ -6,6 +6,7 @@ import os
 import shutil
 import sys
 import threading
+import urllib.error
 import urllib.request
 import zipfile
 from pathlib import Path
@@ -24,17 +25,21 @@ def scarica(url, sha, dove: Path, nome, dillo):
     dove.parent.mkdir(parents=True, exist_ok=True)
     parte = dove.with_name(dove.name + ".parte")
     fatto = parte.stat().st_size if parte.exists() else 0
-    r = urllib.request.urlopen(urllib.request.Request(url, headers={"Range": f"bytes={fatto}-"} if fatto else {}), timeout=60)
+    try:
+        r = urllib.request.urlopen(urllib.request.Request(url, headers={"Range": f"bytes={fatto}-"} if fatto else {}), timeout=60)
+    except urllib.error.HTTPError as e:
+        if e.code != 416:
+            raise
+        parte.unlink()       # era già tutto qui ma non è mai stato controllato: si rifà
+        return scarica(url, sha, dove, nome, dillo)
     if fatto and r.status != 206:
         fatto = 0
     tot = fatto + int(r.headers.get("Content-Length") or 0)
     with parte.open("ab" if fatto else "wb") as f:
-        detto = -1
-        while (b := r.read(1 << 20)):
+        while (b := r.read(1 << 20)):      # a ogni MB: è anche il battito che tiene vivo il lavoro nell'app
             f.write(b)
             fatto += len(b)
-            if tot and fatto * 20 // tot != detto:
-                detto = fatto * 20 // tot
+            if tot:
                 dillo(f"Scarico {nome} (solo la prima volta): {fatto * 100 // tot}% di {tot // 10**6} MB")
     h = hashlib.sha256()
     with parte.open("rb") as f:
