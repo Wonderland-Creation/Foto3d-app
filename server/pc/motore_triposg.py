@@ -88,6 +88,7 @@ def superficie(pesi: Path, latenti, a, dev):
     from scipy import ndimage
     from skimage import measure
     from triposg.models.autoencoders import TripoSGVAEModel
+    scalda(pesi / "vae")
     vae = TripoSGVAEModel.from_pretrained(pesi, subfolder="vae", torch_dtype=torch.float32).to(dev).eval()
     z = latenti.to(dev)
 
@@ -134,6 +135,7 @@ class Campo:
 
     def __init__(self, pesi: Path, dev, blocco):
         from triposg.models.autoencoders import TripoSGVAEModel
+        scalda(pesi / "vae")
         self.vae = TripoSGVAEModel.from_pretrained(pesi, subfolder="vae", torch_dtype=torch.float32).to(dev).eval()
         self.dev, self.blocco = dev, blocco
 

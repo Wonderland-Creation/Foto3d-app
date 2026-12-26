@@ -426,16 +426,26 @@ def riga(j, giro):
     return f"  [{barra}] {quanto} {el // 60}:{el % 60:02d}{resta}  {j.get('step') or ''}"
 
 
+def nome_fase(t):
+    """«Forma 2 di 4: passo 7 di 30» → «Forma»: le fasi senza i numeri, per sommarne il tempo."""
+    return re.sub(r"\s*(\d+ di \d+)?\s*(:\s*(passo )?\d.*|\(.*|\d.*)$", "", t).strip(" :") or "Avvio"
+
+
 def mostra_lavori():
     """Nella finestra del server: lavoro ricevuto, barra che si aggiorna sulla stessa riga, esito."""
     visti = {k: j.get("status") for k, j in list(jobs.items())}
     larga, giro = 0, 0
+    tempi, ultimo = {}, time.time()      # per ogni lavoro, secondi passati in ciascuna fase
     while True:
         time.sleep(0.5)
         giro += 1
+        passati, ultimo = time.time() - ultimo, time.time()
         try:
             for k, j in list(jobs.items()):
                 st, prima, nome = j.get("status"), visti.get(k), j.get("name") or k
+                if st == "running":
+                    fase = nome_fase(j.get("step") or "")
+                    tempi.setdefault(k, {})[fase] = tempi.get(k, {}).get(fase, 0) + passati
                 if st != prima:
                     visti[k] = st
                     testo = []
@@ -443,6 +453,9 @@ def mostra_lavori():
                         testo.append(f"Lavoro ricevuto: {nome} - {ENGINES.get(j.get('engine'), {}).get('label', j.get('engine'))}")
                     if st == "done":
                         testo.append(f"Finito: {nome}")
+                        if (t := tempi.pop(k, None)):
+                            testo.append("Tempo: " + " · ".join(f"{f} {fmt_dur(s)}" for f, s in sorted(t.items(), key=lambda x: -x[1]) if s >= 2))
+                            (jdir(k) / "tempi.json").write_text(json.dumps({f: round(s, 1) for f, s in t.items()}, ensure_ascii=False, indent=1), encoding="utf-8")
                     elif st in ("error", "interrupted"):
                         testo.append(f"NON riuscito: {nome} - {j.get('error')}")
                     for t in testo:
@@ -657,6 +670,9 @@ def run_one(jid):
     j["step"] = "Rifinitura e misure"
     j["progress"] = max(j.get("progress", 0), 0.96)
     j["result"] = rifinisci(j)
+    for f in ("campo.f32", "normali.f32", "maschera.f32", "mesh.bin"):   # servivano solo alla rifinitura: 240 MB a lavoro
+        for p in d.rglob(f):
+            p.unlink(missing_ok=True)
 
 
 def senza_lastra(jid, c, d, mesh):
@@ -791,6 +807,10 @@ def lancia(jid, c, d, img=None, titolo="", testa=False):
     j["step"] = primo + "Avvio del motore"
     j.update(barra=False, eta_until=None)
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
+    if WIN:   # i file provvisori dei motori stanno col server, non nella cartella temporanea di C:
+        provv = ROOT / "cache" / "tmp"
+        provv.mkdir(parents=True, exist_ok=True)
+        env.update(TEMP=str(provv), TMP=str(provv))
     if MAC:
         env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")  # operazioni che MPS non ha: sul processore, non errore
     if completo(c):

@@ -84,6 +84,65 @@ def drop_crumbs(m: trimesh.Trimesh, warn: list) -> trimesh.Trimesh:
     return trimesh.util.concatenate(keep)
 
 
+def sciogli(m: trimesh.Trimesh) -> trimesh.Trimesh:
+    """L'alleggerimento lascia qualche triangolo doppio e qualche spigolo con quattro facce: nessun buco, ma il modello risultava «non
+    chiuso» e il volume non si misurava. I doppi si annullano a coppie, e dove due pareti si toccano in uno spigolo i vertici si separano."""
+    for _ in range(6):
+        if m.is_watertight:
+            return m
+        f = m.faces[(m.faces[:, 0] != m.faces[:, 1]) & (m.faces[:, 1] != m.faces[:, 2]) & (m.faces[:, 2] != m.faces[:, 0])]
+        _, inv, quante = np.unique(np.sort(f, axis=1), axis=0, return_inverse=True, return_counts=True)
+        inv = inv.reshape(-1)
+        # due facce sugli stessi tre vertici chiudono un foglio senza spessore: via tutte e due; se sono dispari ne resta una
+        ordine = np.argsort(inv, kind="stable")
+        primo = np.ones(len(f), bool)
+        primo[1:] = inv[ordine][1:] != inv[ordine][:-1]
+        tieni = np.zeros(len(f), bool)
+        tieni[ordine[primo]] = quante[inv[ordine[primo]]] % 2 == 1
+        f = f[tieni]
+        v, prima = m.vertices, len(m.faces)
+        # spigoli con più di due facce: a ogni vertice toccato, un vertice nuovo per ogni ventaglio di facce unite da spigoli buoni
+        e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
+        di = np.tile(np.arange(len(f)), 3)
+        _, ie, ne = np.unique(e, axis=0, return_inverse=True, return_counts=True)
+        ie = ie.reshape(-1)
+        brutti = np.unique(e[ne[ie] > 2])
+        if len(brutti):
+            f, n, poco = f.copy(), len(v), 2e-5 * float(np.ptp(v, axis=0).max())
+            v = np.concatenate([v, np.zeros((8 * len(brutti), 3))])
+            for b in brutti:
+                qui = np.nonzero((f == b).any(1))[0]
+                vic = {}
+                for t in qui:
+                    for w in f[t]:
+                        if w != b:
+                            vic.setdefault(int(w), []).append(int(t))
+                resta, gruppi = set(map(int, qui)), []
+                while resta:
+                    pila, g = [resta.pop()], []
+                    while pila:
+                        t = pila.pop()
+                        g.append(t)
+                        for w in f[t]:
+                            if w != b and len(vic[int(w)]) == 2:
+                                for o in vic[int(w)]:
+                                    if o in resta:
+                                        resta.discard(o)
+                                        pila.append(o)
+                    gruppi.append(g)
+                for g in gruppi[1:8]:
+                    # spostato di un soffio (2 millesimi di mm su 10 cm) verso le sue facce: riletto dallo STL non si risalda all'altro
+                    verso = v[f[g]].mean((0, 1)) - v[b]
+                    f[g] = np.where(f[g] == b, n, f[g])
+                    v[n] = v[b] + poco * verso / max(float(np.linalg.norm(verso)), 1e-12)
+                    n += 1
+            v = v[:n]
+        elif len(f) == prima:
+            break
+        m = trimesh.Trimesh(v, f, process=False)
+    return m
+
+
 def fragments(m: trimesh.Trimesh):
     """Modello a pezzi: il motore non ha capito la figura e ha ricostruito brandelli staccati (16/12/2026: neonato
     fotografato dall'alto sulla coperta, TRELLIS.2 ha dato braccia-tubo e lastre di coperta separate).
@@ -131,7 +190,7 @@ def finish(d: Path, p: dict, raw: str = "grezzo.glb", up: str = "y", cfg: dict |
         m.apply_transform(trimesh.transformations.rotation_matrix(np.radians(deg), ax))
 
     if cfg.get("togli_briciole", True):
-        m = drop_crumbs(m, warn)
+        m = drop_crumbs(sciogli(m), warn)
     frag = fragments(m)
     if frag:
         warn.append(frag)
@@ -160,7 +219,7 @@ def finish(d: Path, p: dict, raw: str = "grezzo.glb", up: str = "y", cfg: dict |
     m.apply_translation([-(b[0][0] + b[1][0]) / 2, -(b[0][1] + b[1][1]) / 2, -b[0][2]])
 
     if p["flat_base"] and p["cut_mm"] > 0:
-        m = flat_cut(m, p["cut_mm"], warn)
+        m = sciogli(flat_cut(m, p["cut_mm"], warn))
 
     mf = int(cfg.get("max_faces") or 0)
     if mf and len(m.faces) > mf:

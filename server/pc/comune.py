@@ -22,9 +22,16 @@ def avviso(msg):
     print(f"@AVVISO {msg}", flush=True)
 
 
+_letti = set()
+
+
 def scalda(cartella):
     """Legge in fila i pesi di una cartella prima che li chieda la libreria, che li prenderebbe a pezzetti di pochi KB: su un disco
-    meccanico Hunyuan andava a 11 MB/s invece di 140. I dati restano nella memoria del disco di Windows, che si libera da sola."""
+    meccanico Hunyuan andava a 11 MB/s invece di 140. I dati restano nella memoria del disco di Windows, che si libera da sola.
+    Una volta per processo: il motore che resta acceso (resta.py) i modelli li ha già."""
+    if str(cartella) in _letti:
+        return
+    _letti.add(str(cartella))
     t0, letti, buf = time.time(), 0, bytearray(16 << 20)
     try:
         for f in sorted(p for p in Path(cartella).iterdir() if p.suffix in (".safetensors", ".bin")):
