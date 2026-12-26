@@ -135,6 +135,23 @@ def rattoppa():
 """ + segno), encoding="utf-8")
 
 
+def altri_gb():
+    """Memoria della scheda già presa da Windows e dagli altri programmi. Il lavoro prima può averla appena lasciata: se è tanta si riguarda."""
+    minimo = None
+    for _ in range(4):
+        try:
+            t = subprocess.run(["nvidia-smi", "--query-gpu=memory.used", "--format=csv,noheader,nounits"], capture_output=True, text=True, timeout=15,
+                               creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0)).stdout
+            ora = int(t.split()[0]) / 1024
+        except Exception:
+            return .7 if minimo is None else minimo
+        minimo = ora if minimo is None else min(minimo, ora)
+        if minimo < 1.5:
+            break
+        time.sleep(2)
+    return minimo
+
+
 async def segui(porta, richiesta, processo, scadenza, registro=None, limite=None):
     """[limite]: (file, valori) letto da ComfyUI a ogni lavoro. Se la memoria finisce lo stesso, si riprova più bassi: quello che è già
     calcolato fino alla forma piccola resta buono."""
@@ -164,7 +181,7 @@ async def segui(porta, richiesta, processo, scadenza, registro=None, limite=None
                         errore("Il grafo non è valido: " + json.dumps(o, ensure_ascii=False)[:600])
                     return o["prompt_id"]
 
-            mio, nodo, inizio, tempi, prima, riprove, usata = await invia(), None, time.time(), {}, None, 0, chiesta
+            mio, nodo, inizio, tempi, prima, riprove, usata, previsti = await invia(), None, time.time(), {}, None, 0, chiesta, 99
 
             def chiudi():
                 if nodo:
@@ -200,7 +217,7 @@ async def segui(porta, richiesta, processo, scadenza, registro=None, limite=None
                         if punti:
                             n, r, gb, voleva = int(punti[-1][1]), int(punti[-1][2]), punti[-1][3], punti[-1][4]
                             print(f"Figura: {n} punti a {r}, superficie prevista in {gb} GB (a {richiesta['s2']['inputs']['target_resolution']}: {voleva} GB)", flush=True)
-                            usata = r
+                            usata, previsti = r, float(gb)
                 elif e["type"] == "progress" and d.get("node") in FASI and d.get("max"):
                     a, b, cosa = FASI[d["node"]]
                     prog(a + (b - a) * d["value"] / d["max"], f"{cosa}: {d['value']} di {d['max']}" if d["max"] < 100 else f"{cosa}: {100 * d['value'] // d['max']}%")
@@ -217,7 +234,8 @@ async def segui(porta, richiesta, processo, scadenza, registro=None, limite=None
                     t = f"{d.get('exception_type', '')}: {d.get('exception_message', '')}".strip()
                     if "outofmemory" in t.lower().replace(" ", "") and limite and riprove < 2:
                         riprove += 1
-                        limite[1]["gb"] *= .62
+                        # la prima volta un gradino sotto (e sotto quello che è appena fallito), la seconda molto sotto
+                        limite[1]["gb"] = min(limite[1]["gb"] * .85, previsti * .95) if riprove == 1 else limite[1]["gb"] * .6
                         limite[0].write_text(json.dumps(limite[1]), encoding="utf-8")
                         r = richiesta["s2"]["inputs"]["target_resolution"]
                         richiesta["s2"]["inputs"]["target_resolution"] = r - 128 if r > 1024 else r + 128    # basta che cambi: decide il limite
@@ -260,7 +278,7 @@ def main():
     ap.add_argument("--facce", type=int, default=500000)
     ap.add_argument("--texture", type=int, default=2048)
     ap.add_argument("--seme", type=int, default=42)
-    ap.add_argument("--gb", type=float, default=10, help="memoria della scheda video da non superare")
+    ap.add_argument("--gb", type=float, default=11.5, help="memoria della scheda video da non superare, compresa quella di Windows")
     ap.add_argument("--processore", action="store_true", help="solo per le prove senza scheda video")
     ap.add_argument("--solo-grafo", action="store_true", help="controlla il grafo e basta")
     a = ap.parse_args()
@@ -300,7 +318,9 @@ def main():
            "--database-url", "sqlite:///:memory:"]
     if a.processore:
         cmd.append("--cpu")
-    limite = (base / "limite.json", {"gb": a.gb, "punti": 49152})
+    altri = altri_gb()
+    limite = (base / "limite.json", {"gb": max(a.gb - altri, 5), "punti": 49152})
+    print(f"Memoria della scheda: {altri:.1f} GB presi da Windows e altri programmi, al motore fino a {limite[1]['gb']:.1f} GB", flush=True)
     limite[0].write_text(json.dumps(limite[1]), encoding="utf-8")
     amb = dict(os.environ, PYTHONUTF8="1", PYTHONUNBUFFERED="1", HF_HUB_OFFLINE="1", DO_NOT_TRACK="1", FOTO3D_LIMITE=str(limite[0]))
     amb.pop("PYTHONPATH", None)
