@@ -22,13 +22,30 @@ _t = Image.new("RGB", (688, 1504), "white")
 _t.paste((150, 180, 210), (150, 400, 550, 1200))
 _t.save(tmp / "ritaglio_alto.jpg")
 F = str(QUI / "motore_finto.py")
+# TripoSG finto: dice con che cosa è stato chiamato e fa una mesh
+(tmp / "motore_triposg.py").write_text("""
+import json, os, sys, trimesh
+from PIL import Image
+foto, out = sys.argv[1:3]
+os.makedirs(out, exist_ok=True)
+json.dump({"args": sys.argv[3:], "modo": Image.open(foto).mode, "py": os.environ.get("FOTO3D_PY_SERVER")}, open(out + "/chiamata.json", "w"))
+print("@AVVISO Provate 4 forme", flush=True)
+Image.new("L", (40, 40)).save(out + "/forme.png")
+trimesh.creation.icosphere(3).export(out + "/mesh.glb")
+""", encoding="utf-8")
+os.environ["FOTO3D_STRUMENTI"] = str(tmp / "strumenti")
+(tmp / "java").write_text("")
+(tmp / "rete.onnx").write_text("")
 PY = sys.executable
-cfg = {"nome": "Prova", "lavori": str(tmp / "lavori"), "engines": {
+cfg = {"nome": "Prova", "vram_gb": 12, "java": str(tmp / "java"), "normali": str(tmp / "rete.onnx"), "lavori": str(tmp / "lavori"), "engines": {
     "trellis_stampa": {"label": "Finto", "python": PY, "cwd": str(tmp), "args": [F, "{image}", "{outdir}/raw", "ok"],
                        "up_axis": "y", "fasi": 2, "timeout_s": 120},
     "oom": {"label": "Pesante", "python": PY, "args": [F, "{image}", "{outdir}", "oom"]},
     "lento": {"label": "Lento", "python": PY, "args": [F, "{image}", "{outdir}", "lento"], "timeout_s": 3},
     "lastra": {"label": "Foto intera", "python": PY, "args": [F, "{image}", "{outdir}", "lastra"], "up_axis": "y"},
+    "sg": {"label": "TripoSG", "python": PY, "args": [str(tmp / "motore_triposg.py"), "{image}", "{outdir}"], "resta_acceso": False},
+    "sg_intera": {"label": "TripoSG intera", "python": PY, "args": [str(tmp / "motore_triposg.py"), "{image}", "{outdir}"], "resta_acceso": False,
+                  "env": {"FOTO3D_SCONTORNO": "no"}},
     "rotto": {"label": "Rotto", "python": str(tmp / "non-esiste" / "python")},
 }}
 (tmp / "config.json").write_text(json.dumps(cfg), encoding="utf-8")
@@ -68,7 +85,7 @@ def lavoro(engine, foto="foto.jpg", maschera=None, **kw):
 
 ok((tmp / "codice.txt").read_text(encoding="utf-8").strip() == server.CODICE == server.leggi_codice(), "codice creato una volta e riletto")
 conf = c.get("/api/config").json()
-ok(conf["name"] == "Prova" and len(conf["engines"]) == 5, "config: nome e motori")
+ok(conf["name"] == "Prova" and len(conf["engines"]) == 7, "config: nome e motori")
 ok(next(e for e in conf["engines"] if e["id"] == "rotto")["note"].startswith("NON PRONTO"), "motore senza Python segnalato")
 jid, s, visti = lavoro("trellis_stampa", dim_mm="120")
 ok(s["status"] == "done", f"lavoro finito ({s.get('error')})")
@@ -111,6 +128,18 @@ _, s, _ = lavoro("lastra", maschera="scatola.png", teste_a_parte="no")
 ok(s["status"] == "done" and not any(rifatto in a for a in s["result"]["avvisi"]), "un oggetto squadrato non è una lastra")
 _, s, _ = lavoro("trellis_stampa", maschera="sagoma.png", teste_a_parte="no")
 ok(s["status"] == "done" and not any(rifatto in a for a in s["result"]["avvisi"]), "una figura non è una lastra")
+# giro completo di TripoSG: più forme, foto con la sagoma dell'app, avvisi del motore nel risultato
+chiamata = lambda j: json.loads((tmp / "lavori" / j / "motore" / "chiamata.json").read_text())
+jid3, s, _ = lavoro("sg", maschera="sagoma.png", teste_a_parte="no")
+r, k = s.get("result") or {}, chiamata(jid3)
+ok(k["args"] == ["--forme", "4"] and k["modo"] == "RGBA" and k["py"] == PY, f"quattro forme, sagoma dell'app, Python del server: {k}")
+ok("Provate 4 forme" in r.get("avvisi", []), "avvisi del motore nel risultato")
+ok(set(r.get("files", [])) == {"modello.stl", "modello.3mf", "modello.glb", "anteprima.png", "forme.png"}, f"file consegnati: {r.get('files')}")
+ok(all(c.get(f"/api/jobs/{jid3}/files/{f}").status_code == 200 for f in r["files"]), "tutti scaricabili")
+jid3, s, _ = lavoro("sg", teste_a_parte="no")
+ok(chiamata(jid3)["modo"] == "RGB", "senza sagoma scontorna il motore")
+jid3, s, _ = lavoro("sg_intera", maschera="sagoma.png", teste_a_parte="no")
+ok(chiamata(jid3)["args"] == [] and chiamata(jid3)["modo"] == "RGB", "foto intera: come prima")
 code, body, _ = lavoro("rotto")
 ok(code == 503, "motore non pronto rifiutato subito")
 ok(c.get("/api/jobs/nessuno").status_code == 404, "lavoro sconosciuto = 404 (l'app rimanda)")

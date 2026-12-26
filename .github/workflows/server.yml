@@ -28,6 +28,14 @@ jobs:
         shell: bash
         run: |
           python prova/prova_server.py 2>&1 | tee prova.txt || { echo "::error title=Prova server ${{ matrix.os }} ${{ matrix.python }}::$(grep -E 'ERRORE|Error|Traceback' -A3 prova.txt | head -n 30 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - uses: actions/setup-java@v5
+        with: { distribution: temurin, java-version: "17" }
+      - name: Prova della rifinitura completa
+        working-directory: server
+        shell: bash
+        run: |
+          python -m pip install -q scipy
+          python prova/prova_rifinitura.py 2>&1 | tee rifinitura.txt || { echo "::error title=Prova rifinitura ${{ matrix.os }} ${{ matrix.python }}::$(tail -n 12 rifinitura.txt | sed -e "s/%/%25/g" | tr "\n" "~")"; exit 1; }
       - name: Prova delle teste a parte
         working-directory: server
         shell: bash

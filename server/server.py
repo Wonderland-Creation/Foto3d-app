@@ -41,9 +41,10 @@ from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
 import post
+import strumenti
 import teste
 
-VERSIONE = "2026.12.26.1"
+VERSIONE = "2026.12.26.2"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -557,7 +558,7 @@ def prepare_photo(src: Path) -> Path:
     return dst
 
 
-def command(j, c, d, img=None):
+def command(j, c, d, img=None, testa=False):
     """Riga di comando del motore e cartella di lavoro. [img] = una foto già pronta (le teste a parte), altrimenti quella del lavoro."""
     img = str(img or prepare_photo(d / j["inputs"][j["main"]]))
     if c["kind"] == "worker":
@@ -571,6 +572,8 @@ def command(j, c, d, img=None):
     outdir.mkdir(exist_ok=True)
     args = [str(a).replace("{image}", img).replace("{outdir}", str(outdir)).replace("{job}", str(d))
             for a in c.get("args", [])]
+    if completo(c):   # le teste rifatte a parte sono un ritocco: una forma sola
+        args += ["--forme", str(1 if testa else quante_forme(c))]
     return [xp(c["python"])] + args, xp(c.get("cwd")) or str(ROOT)
 
 
@@ -596,6 +599,37 @@ def find_mesh(d, c):
 MAX_RIFAI_S = 40 * 60    # una lastra si rifà da sola solo se il motore è abbastanza veloce: tre ore in più si chiedono, non si prendono
 
 
+def completo(c):
+    """Motore TripoSG del PC: fa più forme e rifinisce la migliore come l'app (pc/rifinisci.py). «Foto intera» no: senza scontorno non si
+    può confrontare con la foto. Si spegne con "forme": 0 in config.json."""
+    return (c["kind"] == "comando" and any(str(a).replace("\\", "/").rsplit("/", 1)[-1] == "motore_triposg.py" for a in c.get("args", []))
+            and str((c.get("env") or {}).get("FOTO3D_SCONTORNO", "si")).strip().lower() not in ("no", "0", "off") and quante_forme(c) > 0)
+
+
+def quante_forme(c):
+    """Quattro con una scheda da 8 GB in su ("vram_gb" in config.json); una sola, rifinita lo stesso, dove ognuna costa troppo tempo."""
+    return max(0, min(8, int(c.get("forme", CFG.get("forme", 4 if float(CFG.get("vram_gb") or 0) >= 8 else 1)))))
+
+
+def con_sagoma(j, d):
+    """La foto con la sagoma mandata dall'app come trasparenza: motore e rifinitura lavorano sullo stesso soggetto che si vede nell'app.
+    None = niente sagoma (o non è di questa foto): scontorna il motore."""
+    try:
+        import numpy as np
+        from PIL import Image
+        im, al = Image.open(prepare_photo(d / j["inputs"][j["main"]])), Image.open(d / "maschera.png").convert("L")
+        if im.mode != "RGB" or abs(al.width / al.height - im.width / im.height) > .02 * im.width / im.height:
+            return None
+        al = al.resize(im.size, Image.BILINEAR)
+        if not .01 < (np.asarray(al) > 127).mean() < .99:
+            return None
+        im.putalpha(al)
+        im.save(d / "con_sagoma.png")
+        return d / "con_sagoma.png"
+    except Exception:
+        return None
+
+
 def run_one(jid):
     j = jobs[jid]
     eid = j["engine"]
@@ -613,8 +647,8 @@ def run_one(jid):
                 raise RuntimeError(why)
         except ImportError:
             pass
-    mesh = lancia(jid, c, d)
     j["avvisi_teste"] = []
+    mesh = lancia(jid, c, d, con_sagoma(j, d) if completo(c) else None)
     mesh = senza_lastra(jid, c, d, mesh)
     j["raw"] = mesh.name
     if (nuova := teste_a_parte_su(jid, c, d, mesh)):
@@ -690,7 +724,7 @@ def teste_a_parte_su(jid, c, d, mesh):
             dd = d / "teste" / nome
             dd.mkdir(parents=True, exist_ok=True)
             try:
-                return lancia(jid, c, dd, png, j["step"].split(":")[0])
+                return lancia(jid, c, dd, png, j["step"].split(":")[0], testa=True)
             except Exception as e:
                 print(f"{jid} {nome}: {e}", flush=True)
                 return None
@@ -748,16 +782,18 @@ def motore_acceso(cmd, cwd, env, kw):
     return p
 
 
-def lancia(jid, c, d, img=None, titolo=""):
+def lancia(jid, c, d, img=None, titolo="", testa=False):
     """Fa girare il motore su una foto e torna la mesh; l'avanzamento va nel lavoro [jid]. Errore se il motore si ferma."""
     j = jobs[jid]
-    cmd, cwd = command(j, c, d, img)
+    cmd, cwd = command(j, c, d, img, testa)
     primo = f"{titolo}: " if titolo else ""
     j["step"] = primo + "Avvio del motore"
     j.update(barra=False, eta_until=None)
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
     if MAC:
         env.setdefault("PYTORCH_ENABLE_MPS_FALLBACK", "1")  # operazioni che MPS non ha: sul processore, non errore
+    if completo(c):
+        env.update(strumenti.ambiente(CFG, teste.MODELLO, lambda t: j.update(step=t, beat=time.time())))
     env.update({k: str(v) for k, v in (c.get("env") or {}).items()})
     log = (d / "motore.log").open("w", encoding="utf-8")
     log.write("$ " + " ".join(cmd) + "\n")
@@ -796,7 +832,7 @@ def lancia(jid, c, d, img=None, titolo=""):
             for line in (x.strip() for x in raw.replace("\r", "\n").split("\n")):
                 if not line:
                     continue
-                for tag in ("@PROG ", "@ETA ", "@ERR "):
+                for tag in ("@PROG ", "@ETA ", "@ERR ", "@AVVISO "):
                     k = line.find(tag)
                     if k > 0:
                         line = line[k:]
@@ -815,6 +851,9 @@ def lancia(jid, c, d, img=None, titolo=""):
                         pass
                 elif line.startswith("@ERR "):
                     err_msg = line[5:]
+                elif line.startswith("@AVVISO "):
+                    if not testa:
+                        j["avvisi_teste"].append(line[8:])
                 elif c["kind"] == "comando" and (m := TQDM_PCT.search(line)):
                     # barre di tqdm: quando la percentuale riparte da capo è cominciata la fase dopo
                     pct = int(m.group(1)) / 100

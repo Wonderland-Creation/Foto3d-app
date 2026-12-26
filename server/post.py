@@ -1,6 +1,7 @@
 """Dal modello grezzo del motore al file da stampare: orientamento, pulizia, misura, base piana, STL e 3MF."""
 from __future__ import annotations
 import json
+import shutil
 from pathlib import Path
 
 import numpy as np
@@ -177,6 +178,25 @@ def finish(d: Path, p: dict, raw: str = "grezzo.glb", up: str = "y", cfg: dict |
         files.append("modello.3mf")
     except Exception:
         pass
+    # per gli altri programmi (visori, motori grafici, assistenti): Y in alto, in mm, e un'immagine da guardare senza aprire il modello
+    try:
+        y = m.copy()
+        y.apply_transform(trimesh.transformations.rotation_matrix(-np.pi / 2, [1, 0, 0]))
+        y.export(d / "modello.glb")
+        files.append("modello.glb")
+        from pc.rifinisci import creta
+        from PIL import Image
+        viste = [creta(np.asarray(y.vertices, np.float32), np.asarray(y.faces), g) for g in (0, 90, 180)]
+        foglio = Image.new("L", (sum(i.width for i in viste), viste[0].height))
+        for k, i in enumerate(viste):
+            foglio.paste(i, (k * i.width, 0))
+        foglio.save(d / "anteprima.png")
+        files.append("anteprima.png")
+    except Exception as e:
+        print(f"anteprima: {e}", flush=True)
+    if (d / "motore" / "forme.png").exists():
+        shutil.copyfile(d / "motore" / "forme.png", d / "forme.png")
+        files.append("forme.png")
 
     closed = bool(m.is_watertight)
     vol = float(m.volume) / 1000.0 if closed else None

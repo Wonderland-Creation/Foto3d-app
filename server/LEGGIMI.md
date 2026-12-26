@@ -22,8 +22,8 @@ Serve l'app aggiornata; l'app nuova con un server vecchio funziona lasciando il 
 Per aggiornare: rifai il punto 2 con la cartella nuova. `config.json` e i lavori restano.
 
 ## PC (Windows)
-Nella cartella `Documenti\Foto3D-PC` vanno copiati `server.py`, `post.py`, `teste.py`, `controllo_foto.py` e
-`requirements-teste.txt` (sostituendo quelli che ci sono); il resto (motori privati, `config.json`, `AVVIA-FOTO3D.bat`) resta com'è. Hunyuan3D-2.1 e i suoi script restano solo sul PC.
+Nella cartella `Documenti\Foto3D-PC` vanno copiati `server.py`, `post.py`, `teste.py`, `strumenti.py`, `controllo_foto.py`,
+`requirements-teste.txt` e la cartella `pc` (sostituendo quelli che ci sono); il resto (motori privati, `config.json`, `AVVIA-FOTO3D.bat`) resta com'è. Hunyuan3D-2.1 e i suoi script restano solo sul PC.
 
 ### TripoSR e TripoSG sul PC (anche con 4 GB di scheda video)
 1. Cartella `server` sul PC (anche una nuova, es. sul MSI), doppio clic su `pc\INSTALLA-TRIPO.bat`. Serve internet e circa 20 GB liberi;
@@ -36,6 +36,33 @@ Nella cartella `Documenti\Foto3D-PC` vanno copiati `server.py`, `post.py`, `test
   a blocchi (lento). Passi e risoluzione si cambiano negli `args` di `config.json` (`--passi 30`, `--risoluzione 385`, `--precisione 32`).
 - Provati qui solo su processore con modelli in miniatura (forma, orientamento, chiusura della mesh, config e server): i tempi e
   le strade «16 bit» e «a blocchi» sulla GTX 1650 vanno misurati sul PC.
+
+### Giro completo di TripoSG (`pc/rifinisci.py`)
+Il PC non consegna più la forma come esce dal motore: fa gli stessi passaggi del telefono, con lo stesso codice (`pc/rifinitura.jar`,
+compilato dai sorgenti dell'app con `tools/compila_rifinitura.sh`: va rifatto quando cambiano `mesh/` o `engine/`).
+1. **Più forme**: 4 con una scheda da 8 GB in su (`"vram_gb"`), 1 altrimenti; si cambia con `"forme"` in `config.json`, `0` = come prima.
+2. **Voto con la foto**: sagoma e normali, come nell'app. Nei ritratti metà del voto è del viso e della bocca: la stessa foto con lo stesso
+   seme può dare un viso o un muso, e guardando tutta la figura il muso vinceva. Il foglio con tutte le forme e i voti è `forme.png`.
+3. **Rifinitura della migliore**: gusci vuoti riempiti, superficie presa dal motore punto per punto (griglia 385, `--griglia`), rilievo dalle
+   normali della foto (MoGe-2, licenza MIT), viso sulla nuca tolto nei ritratti. Niente colori: STL e 3MF escono bianchi come prima.
+- **La prima volta** scarica da solo Java (44 MB) e la rete delle normali (419 MB) in `strumenti/`, con controllo dell'impronta. Chi li ha
+  già: `"java"` e `"normali"` in `config.json`. Se manca qualcosa il modello esce lo stesso, più semplice, e gli avvisi dicono perché.
+- «Foto intera» resta com'era: senza scontorno non c'è niente con cui confrontare la forma.
+
+## Usarlo da altri programmi (multiutility, assistenti)
+Base `http://localhost:8010` (PC). Ogni richiesta porta `Authorization: Bearer CODICE`; sullo stesso computer il codice si legge da `codice.txt`.
+1. `GET /api/config` → `engines`: `id`, `label`, `note` («NON PRONTO: …» se manca qualcosa).
+2. `POST /api/jobs` (multipart) → `{"id"}`. Servono `files` (una o più foto) ed `engine`. Facoltativi: `main` (quale foto è quella davanti),
+   `name`, `dim_mm`, `dim_axis` (`altezza`, `larghezza`, `profondita`), `flat_base`, `base_cut_mm`, `rotate`, `teste_a_parte`,
+   `maschera` (PNG, soggetto bianco su nero; senza, scontorna il motore).
+3. `GET /api/jobs/{id}` ogni 2 secondi → `status`: `queued`, `running` (con `step`, `progress`, `eta_s`), `done`, `error` (con `error`).
+4. Finito: `result.files` da `GET /api/jobs/{id}/files/{nome}`. `modello.stl` e `modello.3mf` per la stampa (Z in alto), `modello.glb`
+   per visori e motori grafici (Y in alto), `anteprima.png` (davanti, di lato, dietro), `forme.png`. In `result` anche misure e `avvisi`.
+5. `POST /api/jobs/{id}/reprocess` con le misure rifà solo la rifinitura per la stampa, in pochi secondi.
+
+Un lavoro per volta: gli altri aspettano in coda. Da riga di comando, nella cartella del server:
+
+    curl -H "Authorization: Bearer CODICE" -F engine=triposg_pc -F files=@foto.jpg http://localhost:8010/api/jobs
 
 ## Teste a parte (`teste.py`)
 Nelle foto con il corpo o con più persone il viso è piccolo e il motore lo fa povero. Il server ritaglia la testa, la fa
@@ -89,5 +116,5 @@ Motori «a comando» nella sezione `engines` (il formato del vecchio server del 
 Il resto: `nome`, `porta` (Mac 8000, PC 8010), `lavori`, `mobile_dir`, `postprocess.default_max_mm`.
 
 ## Prova
-`python prova/prova_teste.py`: l'innesto delle teste su forme semplici. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
+`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py`: l'innesto delle teste su forme semplici. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
 macOS, Windows e Linux a ogni modifica della cartella `server`.
