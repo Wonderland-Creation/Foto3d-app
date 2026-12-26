@@ -345,6 +345,7 @@ async def create(
     gpu: str = Form("auto"),
     teste_a_parte: str = Form("auto"),
     maschera: Optional[UploadFile] = File(None),
+    scontornata: str = Form(""),
 ):
     if engine not in available():
         raise HTTPException(400, f"Motore «{engine}» non disponibile su questo {NOME}")
@@ -369,6 +370,7 @@ async def create(
         "id": jid, "name": name, "engine": engine, "status": "queued", "created": time.time(),
         "inputs": names, "main": max(0, min(main, len(names) - 1)),
         "params": post.params(dim_mm, dim_axis, flat_base, base_cut_mm, rotate),
+        "scontornata": maschera is not None and scontornata == "si",   # lo sfondo l'ha tolto chi manda la foto: vale la sua sagoma
         "step": "In coda", "progress": 0.0,
         "gpu": "no" if gpu.strip().lower() in ("no", "off", "false", "0") else "auto",
         "teste": teste_a_parte.strip().lower() not in ("no", "off", "false", "0"),
@@ -662,7 +664,8 @@ def run_one(jid):
         except ImportError:
             pass
     j["avvisi_teste"] = []
-    mesh = lancia(jid, c, d, con_sagoma(j, d) if completo(c) else None)
+    intera = str((c.get("env") or {}).get("FOTO3D_SCONTORNO", "si")).strip().lower() in ("no", "0", "off")
+    mesh = lancia(jid, c, d, con_sagoma(j, d) if completo(c) or (j.get("scontornata") and not intera) else None)
     mesh = senza_lastra(jid, c, d, mesh)
     j["raw"] = mesh.name
     if (nuova := teste_a_parte_su(jid, c, d, mesh)):
@@ -677,15 +680,16 @@ def run_one(jid):
 
 def senza_lastra(jid, c, d, mesh):
     """Se il motore ha preso tutta la foto per l'oggetto (una lastra con lo sfondo in rilievo) lo si rifà una volta con lo sfondo tolto,
-    con la sagoma mandata dall'app. Qualunque intoppo: resta il modello di prima. Si spegne con "rifai_lastra": false in config.json."""
+    con la sagoma mandata dall'app o, se manca, con quella fatta dal motore. Qualunque intoppo: resta il modello di prima. Si spegne con "rifai_lastra": false in config.json."""
     j = jobs[jid]
-    if not ((d / "maschera.png").exists() and CFG.get("rifai_lastra", True) and c.get("rifai_lastra", True)):
+    dell_app = (d / "maschera.png").exists()
+    if not ((dell_app or (d / "ritaglio.png").exists()) and CFG.get("rifai_lastra", True) and c.get("rifai_lastra", True)):
         return mesh
     try:
         import numpy as np
         from PIL import Image
         foto = Image.open(prepare_photo(d / j["inputs"][j["main"]]))
-        al = Image.open(d / "maschera.png").convert("L")
+        al = Image.open(d / "maschera.png").convert("L") if dell_app else Image.open(d / "ritaglio.png").convert("RGBA").getchannel("A")
         if foto.mode != "RGB" or abs(al.width / al.height - foto.width / foto.height) > .02 * foto.width / foto.height:
             return mesh
         al = al.resize(foto.size, Image.BILINEAR)
@@ -704,7 +708,8 @@ def senza_lastra(jid, c, d, mesh):
         shutil.copyfile(mesh, prima)
         j.update(progress=0.0, eta_until=None)
         try:
-            nuova = lancia(jid, c, d, png, "Rifaccio senza sfondo")
+            # un altro seme e, per Hunyuan, il caricamento sicuro: se il guasto era lì non si ripete
+            nuova = lancia(jid, dict(c, seed=int(c.get("seed", 1234)) + 1, dritto_sulla_scheda=False), d, png, "Rifaccio senza sfondo")
         except Exception as e:
             print(f"{jid} senza sfondo: {e}", flush=True)
             shutil.copyfile(prima, mesh)

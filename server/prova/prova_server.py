@@ -43,6 +43,7 @@ cfg = {"nome": "Prova", "vram_gb": 12, "java": str(tmp / "java"), "normali": str
     "oom": {"label": "Pesante", "python": PY, "args": [F, "{image}", "{outdir}", "oom"]},
     "lento": {"label": "Lento", "python": PY, "args": [F, "{image}", "{outdir}", "lento"], "timeout_s": 3},
     "lastra": {"label": "Foto intera", "python": PY, "args": [F, "{image}", "{outdir}", "lastra"], "up_axis": "y"},
+    "lastra_ritaglio": {"label": "Scontorna da sé", "python": PY, "args": [F, "{image}", "{outdir}", "lastra_ritaglio"], "up_axis": "y"},
     "sg": {"label": "TripoSG", "python": PY, "args": [str(tmp / "motore_triposg.py"), "{image}", "{outdir}"], "resta_acceso": False},
     "sg_intera": {"label": "TripoSG intera", "python": PY, "args": [str(tmp / "motore_triposg.py"), "{image}", "{outdir}"], "resta_acceso": False,
                   "env": {"FOTO3D_SCONTORNO": "no"}},
@@ -85,7 +86,7 @@ def lavoro(engine, foto="foto.jpg", maschera=None, **kw):
 
 ok((tmp / "codice.txt").read_text(encoding="utf-8").strip() == server.CODICE == server.leggi_codice(), "codice creato una volta e riletto")
 conf = c.get("/api/config").json()
-ok(conf["name"] == "Prova" and len(conf["engines"]) == 7, "config: nome e motori")
+ok(conf["name"] == "Prova" and len(conf["engines"]) == 8, "config: nome e motori")
 ok(next(e for e in conf["engines"] if e["id"] == "rotto")["note"].startswith("NON PRONTO"), "motore senza Python segnalato")
 jid, s, visti = lavoro("trellis_stampa", dim_mm="120")
 ok(s["status"] == "done", f"lavoro finito ({s.get('error')})")
@@ -124,6 +125,11 @@ ok(s["status"] == "done" and any(rifatto in a for a in av) and dim[0] > 40, f"la
 ok((tmp / "lavori" / jid2 / "lastra.glb").exists(), "la lastra resta nella cartella del lavoro")
 _, s, _ = lavoro("lastra", teste_a_parte="no")
 ok(s["status"] == "done" and not any(rifatto in a for a in s["result"]["avvisi"]), "senza sagoma non si rifà niente")
+_, s, _ = lavoro("lastra_ritaglio", teste_a_parte="no")
+ok(s["status"] == "done" and any(rifatto in a for a in s["result"]["avvisi"]), "senza sagoma dell'app vale quella fatta dal motore")
+jid2, s, _ = lavoro("lastra", maschera="sagoma.png", scontornata="si", teste_a_parte="no")
+ok(s["status"] == "done" and not any(rifatto in a for a in s["result"]["avvisi"]) and (tmp / "lavori" / jid2 / "con_sagoma.png").exists(),
+   "sfondo già tolto da chi manda la foto: il motore riceve il ritaglio al primo colpo")
 _, s, _ = lavoro("lastra", maschera="scatola.png", teste_a_parte="no")
 ok(s["status"] == "done" and not any(rifatto in a for a in s["result"]["avvisi"]), "un oggetto squadrato non è una lastra")
 _, s, _ = lavoro("trellis_stampa", maschera="sagoma.png", teste_a_parte="no")
