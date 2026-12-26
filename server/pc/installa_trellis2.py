@@ -208,9 +208,11 @@ def configura():
     cfg = json.loads(f.read_text(encoding="utf-8-sig"))
     m = cfg.setdefault("engines", {})
     for eid, ris, nome, nota in (("trellis2", 1024, "TRELLIS.2 – a colori", "Forma chiusa e modello a colori · dettaglio 1024"),
-                                 ("trellis2_max", 1536, "TRELLIS.2 – massimo dettaglio", "Forma chiusa e modello a colori · dettaglio 1536, più lento")):
+                                 ("trellis2_max", 1536, "TRELLIS.2 – massimo dettaglio", "Forma chiusa e modello a colori · dettaglio fino a 1536, più lento")):
         m[eid] = {"python": str(PY), "up_axis": "y", "output_ext": ".glb", "cwd": str(QUI), "timeout_s": 10800,
-                  "args": [str(RADICE / "pc" / "motore_trellis2.py"), "{image}", "{outdir}", "--risoluzione", str(ris)], "label": nome, "note": nota}
+                  "args": [str(RADICE / "pc" / "motore_trellis2.py"), "{image}", "{outdir}", "--risoluzione", str(ris)], "label": nome, "note": nota,
+                  # le teste rifatte da sole raddoppiano il tempo e non cambiano il modello a colori: qui i visi sono già buoni
+                  "teste_a_parte": False}
     nuovo = json.dumps(cfg, ensure_ascii=False, indent=2)
     riserva = RADICE / "versioni" / f"config-{time.strftime('%Y%m%d-%H%M%S')}.json"
     riserva.parent.mkdir(exist_ok=True)
