@@ -110,6 +110,20 @@ if os.name != "nt":
 t0 = time.time()
 _, s, _ = lavoro("lento")
 ok(s["status"] == "error" and "tempo massimo" in s["error"] and time.time() - t0 < 25, f"tempo massimo ({s.get('error')})")
+# due cubi che si toccano in uno spigolo, un triangolo doppio e uno spigolo in comune a tutti e due i capi: nessun buco, deve risultare chiuso
+import numpy as np  # noqa: E402
+import trimesh  # noqa: E402
+import post  # noqa: E402
+_a = trimesh.creation.box([1, 1, 1])
+_b = _a.copy()
+_b.apply_translation([1, 1, 0])
+_c = trimesh.util.concatenate([_a, _b])
+_c.merge_vertices()
+_c.faces = np.concatenate([_c.faces, _c.faces[:1], _c.faces[:1, ::-1]])
+_d = post.sciogli(_c.copy())
+ok(not _c.is_watertight and _d.is_watertight and abs(_d.volume - 2) < 1e-3, f"pareti che si toccano: chiusa, volume {_d.volume:.4f}")
+import io  # noqa: E402
+ok(trimesh.load(io.BytesIO(_d.export(file_type="stl")), file_type="stl").is_watertight, "chiusa anche riletta dallo STL")
 # il motore prende tutta la foto per l'oggetto: con la sagoma dell'app il server se ne accorge e rifà senza sfondo
 from PIL import ImageDraw  # noqa: E402
 _m = Image.new("L", (300, 400))

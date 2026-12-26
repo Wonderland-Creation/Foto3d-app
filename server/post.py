@@ -86,60 +86,89 @@ def drop_crumbs(m: trimesh.Trimesh, warn: list) -> trimesh.Trimesh:
 
 def sciogli(m: trimesh.Trimesh) -> trimesh.Trimesh:
     """L'alleggerimento lascia qualche triangolo doppio e qualche spigolo con quattro facce: nessun buco, ma il modello risultava «non
-    chiuso» e il volume non si misurava. I doppi si annullano a coppie, e dove due pareti si toccano in uno spigolo i vertici si separano."""
-    for _ in range(6):
-        if m.is_watertight:
-            return m
-        f = m.faces[(m.faces[:, 0] != m.faces[:, 1]) & (m.faces[:, 1] != m.faces[:, 2]) & (m.faces[:, 2] != m.faces[:, 0])]
-        _, inv, quante = np.unique(np.sort(f, axis=1), axis=0, return_inverse=True, return_counts=True)
-        inv = inv.reshape(-1)
+    chiuso» e il volume non si misurava. I doppi si annullano a coppie; dove due pareti si toccano in uno spigolo le quattro facce si
+    accoppiano secondo il pieno che racchiudono, e i vertici si separano di conseguenza."""
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    if m.is_watertight:
+        return m
+    f, v = np.asarray(m.faces), np.asarray(m.vertices, float)
+    for giro in range(3):
+        f = f[(f[:, 0] != f[:, 1]) & (f[:, 1] != f[:, 2]) & (f[:, 2] != f[:, 0])]
         # due facce sugli stessi tre vertici chiudono un foglio senza spessore: via tutte e due; se sono dispari ne resta una
-        ordine = np.argsort(inv, kind="stable")
-        primo = np.ones(len(f), bool)
-        primo[1:] = inv[ordine][1:] != inv[ordine][:-1]
-        tieni = np.zeros(len(f), bool)
-        tieni[ordine[primo]] = quante[inv[ordine[primo]]] % 2 == 1
-        f = f[tieni]
-        v, prima = m.vertices, len(m.faces)
-        # spigoli con più di due facce: a ogni vertice toccato, un vertice nuovo per ogni ventaglio di facce unite da spigoli buoni
-        e = np.sort(np.concatenate([f[:, [0, 1]], f[:, [1, 2]], f[:, [2, 0]]]), axis=1)
-        di = np.tile(np.arange(len(f)), 3)
-        _, ie, ne = np.unique(e, axis=0, return_inverse=True, return_counts=True)
-        ie = ie.reshape(-1)
-        brutti = np.unique(e[ne[ie] > 2])
-        if len(brutti):
-            f, n, poco = f.copy(), len(v), 2e-5 * float(np.ptp(v, axis=0).max())
-            v = np.concatenate([v, np.zeros((8 * len(brutti), 3))])
-            for b in brutti:
-                qui = np.nonzero((f == b).any(1))[0]
-                vic = {}
-                for t in qui:
-                    for w in f[t]:
-                        if w != b:
-                            vic.setdefault(int(w), []).append(int(t))
-                resta, gruppi = set(map(int, qui)), []
-                while resta:
-                    pila, g = [resta.pop()], []
-                    while pila:
-                        t = pila.pop()
-                        g.append(t)
-                        for w in f[t]:
-                            if w != b and len(vic[int(w)]) == 2:
-                                for o in vic[int(w)]:
-                                    if o in resta:
-                                        resta.discard(o)
-                                        pila.append(o)
-                    gruppi.append(g)
-                for g in gruppi[1:8]:
-                    # spostato di un soffio (2 millesimi di mm su 10 cm) verso le sue facce: riletto dallo STL non si risalda all'altro
-                    verso = v[f[g]].mean((0, 1)) - v[b]
-                    f[g] = np.where(f[g] == b, n, f[g])
-                    v[n] = v[b] + poco * verso / max(float(np.linalg.norm(verso)), 1e-12)
-                    n += 1
-            v = v[:n]
-        elif len(f) == prima:
-            break
+        _, primo, inv, quante = np.unique(np.sort(f, axis=1), axis=0, return_index=True, return_inverse=True, return_counts=True)
+        f = f[np.sort(primo[quante % 2 == 1])]
+        n = len(f)
+        # mezzi spigoli: k-esimo di ogni faccia, dal vertice k al successivo
+        faccia, k = np.tile(np.arange(n), 3), np.repeat(np.arange(3), n)
+        da, a = f[faccia, k], f[faccia, (k + 1) % 3]
+        chiave = np.minimum(da, a).astype(np.int64) * len(v) + np.maximum(da, a)
+        ordine = np.argsort(chiave, kind="stable")
+        inizio = np.nonzero(np.r_[True, np.diff(chiave[ordine]) != 0])[0]
+        lung = np.diff(np.r_[inizio, len(ordine)])
+        due = inizio[lung == 2]
+        coppie = [np.stack([ordine[due], ordine[due + 1]], 1)]
+        dubbi = []          # spigoli con quattro facce o più: le coppie scelte, da ricontrollare dopo
+        for s0, q in zip(inizio[lung > 2], lung[lung > 2]):
+            h = ordine[s0:s0 + q]
+            p, r = v[min(da[h[0]], a[h[0]])], v[max(da[h[0]], a[h[0]])]
+            e = (r - p) / max(np.linalg.norm(r - p), 1e-30)
+            u = v[f[faccia[h], (k[h] + 2) % 3]] - p
+            u = u - np.outer(u @ e, e)
+            x = u[0] / max(np.linalg.norm(u[0]), 1e-30)
+            ang = np.arctan2(u @ np.cross(e, x), u @ x) % (2 * np.pi)
+            avanti = da[h] < a[h]
+            libere, mie = set(np.nonzero(~avanti)[0].tolist()), []
+            for i in np.nonzero(avanti)[0]:      # il pieno sta dalla parte opposta alla normale: la prima faccia che si incontra lo chiude
+                if not libere:
+                    break
+                o = min(libere, key=lambda t: (ang[i] - ang[t]) % (2 * np.pi))
+                libere.discard(o)
+                mie.append((h[i], h[o]))
+            if mie:
+                coppie.append(np.array(mie))
+                dubbi.append(np.array(mie))
+        c = np.concatenate(coppie)
+        # due facce accoppiate hanno in comune i due vertici dello spigolo: gli angoli di faccia uniti così sono i vertici nuovi
+        ang0, ang1 = faccia * 3 + k, faccia * 3 + (k + 1) % 3
+        x0, x1, y0, y1 = ang0[c[:, 0]], ang1[c[:, 0]], ang0[c[:, 1]], ang1[c[:, 1]]
+        dritte = da[c[:, 0]] == da[c[:, 1]]      # di solito i due versi sono opposti
+        i = np.concatenate([x0, x1])
+        j = np.concatenate([np.where(dritte, y0, y1), np.where(dritte, y1, y0)])
+        nv, di = connected_components(coo_matrix((np.ones(len(i), bool), (i, j)), shape=(3 * n, 3 * n)), directed=False)
+        f2, vecchio = di.reshape(n, 3), np.empty(nv, np.int64)
+        vecchio[di] = f.reshape(-1)
+        v2 = v[vecchio].copy()
+        # i vertici separati si spostano di un soffio (2 millesimi di mm su 10 cm) verso le loro facce: riletti dallo STL non si risaldano
+        doppi = np.bincount(vecchio, minlength=len(v))[vecchio] > 1
+        if doppi.any():
+            centri, somma, conta = v2[f2].mean(1), np.zeros((nv, 3)), np.bincount(di, minlength=nv)
+            for t in range(3):
+                np.add.at(somma, f2[:, t], centri)
+            verso = somma / conta[:, None] - v2
+            verso /= np.maximum(np.linalg.norm(verso, axis=1, keepdims=True), 1e-30)
+            v2[doppi] += 2e-5 * float(np.ptp(v, axis=0).max()) * verso[doppi]
+        # se le quattro facce restano unite a tutti e due i capi, lo spigolo è ancora di tutte: a una coppia si dà un vertice in mezzo
+        aggiunte, tolte, punti = [], np.zeros(n, bool), []
+        for mie in dubbi:
+            for primo_h, altro in mie[1:]:
+                p, r = f2[faccia[primo_h], k[primo_h]], f2[faccia[primo_h], (k[primo_h] + 1) % 3]
+                base = f2[faccia[mie[0][0]], k[mie[0][0]]], f2[faccia[mie[0][0]], (k[mie[0][0]] + 1) % 3]
+                if {p, r} != set(base) or tolte[faccia[primo_h]] or tolte[faccia[altro]]:
+                    continue
+                nuovo = nv + len(punti)
+                punti.append((v2[p] + v2[r]) / 2)
+                for h in (primo_h, altro):
+                    t = f2[faccia[h]]
+                    s, d, z = t[k[h]], t[(k[h] + 1) % 3], t[(k[h] + 2) % 3]
+                    aggiunte += [(s, nuovo, z), (nuovo, d, z)]
+                    tolte[faccia[h]] = True
+        f, v = f2, v2
+        if punti:
+            f, v = np.concatenate([f2[~tolte], np.array(aggiunte)]), np.concatenate([v2, np.array(punti)])
         m = trimesh.Trimesh(v, f, process=False)
+        if m.is_watertight:
+            break
     return m
 
 

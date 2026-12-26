@@ -102,7 +102,34 @@ FASI = {
 }
 
 
-async def segui(porta, richiesta, processo, scadenza):
+# passate della rete per ogni passo: con la guida sono due, e la guida c'è solo nella prima parte dei passi (vedi «m_b» nel grafo)
+def passate(nodo, passo, passi):
+    return 2 if nodo == "forma2" and passo <= round(passi * .83) else 1
+
+
+ALTRO_S = 200    # dopo le due reti lunghe: superficie, pelle, colori, rilievo e rifinitura del server (misurato sul Dell il 26/12/2026)
+
+
+def rattoppa():
+    """Il programma di Microsoft, se la figura ha troppi punti, abbassa la risoluzione di 128 alla volta finché ci sta; ComfyUI no, e il
+    tempo cresce col quadrato: due persone con un mazzo di fiori prendevano 12 volte il tempo di un pupazzetto."""
+    f = COMFY / "comfy_extras" / "nodes_trellis2.py"
+    s = f.read_text(encoding="utf-8")
+    segno = "        # Rewrite batch column to match per-sample offset and concat.\n"
+    if "FOTO3D_PUNTI" in s or s.count(segno) != 1 or "quant_unique_list" not in s:
+        return
+    f.write_text(s.replace(segno, """        # Foto3D: limite di punti come nel programma originale (max_num_tokens)
+        import os as _os
+        _max = int(_os.environ.get("FOTO3D_PUNTI", "49152"))
+        while max(int(q.shape[0]) for q in quant_unique_list) >= _max and hr_resolution > 1024:
+            hr_resolution -= 128
+            quant_unique_list = [cls._quantize_unique(h, lr_resolution, hr_resolution, pixal3d_mode) for h in sample_hr_coords]
+        print(f"@PUNTI {max(int(q.shape[0]) for q in quant_unique_list)} {hr_resolution}", flush=True)
+
+""" + segno), encoding="utf-8")
+
+
+async def segui(porta, richiesta, processo, scadenza, registro=None):
     import aiohttp
     base = f"http://127.0.0.1:{porta}"
     async with aiohttp.ClientSession() as s:
@@ -126,7 +153,7 @@ async def segui(porta, richiesta, processo, scadenza):
                 o = await r.json()
                 if r.status != 200 or o.get("node_errors"):
                     errore("Il grafo non è valido: " + json.dumps(o, ensure_ascii=False)[:600])
-            mio, nodo, inizio, tempi = o["prompt_id"], None, time.time(), {}
+            mio, nodo, inizio, tempi, prima = o["prompt_id"], None, time.time(), {}, None
 
             def chiudi():
                 if nodo:
@@ -154,11 +181,25 @@ async def segui(porta, richiesta, processo, scadenza):
                     nodo, inizio = d.get("node"), time.time()
                     if nodo is None:
                         break
+                    prima = None
                     if nodo in FASI:
                         prog(FASI[nodo][0], FASI[nodo][2])
+                    if nodo == "forma2" and registro:
+                        punti = [r.split() for r in Path(registro).read_text(encoding="utf-8", errors="replace").splitlines() if r.startswith("@PUNTI ")]
+                        if punti:
+                            print(f"Figura: {punti[-1][1]} punti a {punti[-1][2]}", flush=True)
                 elif e["type"] == "progress" and d.get("node") in FASI and d.get("max"):
                     a, b, cosa = FASI[d["node"]]
                     prog(a + (b - a) * d["value"] / d["max"], f"{cosa}: {d['value']} di {d['max']}" if d["max"] < 100 else f"{cosa}: {100 * d['value'] // d['max']}%")
+                    if d["node"] in ("forma2", "colore") and d["value"] >= 1:
+                        # quanto manca: le due reti lunghe vanno a passo costante, e quella dei colori ha gli stessi punti della forma
+                        ora, n, fatti = time.time(), d["max"], d["value"]
+                        if prima and fatti > prima[1]:
+                            una = (ora - prima[0]) / sum(passate(d["node"], i, n) for i in range(prima[1] + 1, fatti + 1))
+                            resta = sum(passate(d["node"], i, n) for i in range(fatti + 1, n + 1)) + (n if d["node"] == "forma2" else 0)
+                            print(f"@ETA {int(una * resta + ALTRO_S)}", flush=True)
+                        if not prima or fatti > prima[1]:
+                            prima = (ora, fatti)
                 elif e["type"] == "execution_error":
                     t = f"{d.get('exception_type', '')}: {d.get('exception_message', '')}".strip()
                     if "outofmemory" in t.lower().replace(" ", ""):
@@ -220,6 +261,10 @@ def main():
     if not a.solo_grafo:
         leggi_in_fila(mod / "clip_vision/dino_v3_vit_l.safetensors", mod / "diffusion_models/trellis_2_int8_convrot.safetensors")
     prog(.04, "Accendo TRELLIS.2")
+    try:
+        rattoppa()
+    except OSError as e:
+        print(f"Limite di punti non messo: {e}", flush=True)
     with socket.socket() as s:
         s.bind(("127.0.0.1", 0))
         porta = s.getsockname()[1]
@@ -234,7 +279,7 @@ def main():
     log = open(uscita / "comfy.log", "w", encoding="utf-8", errors="replace")
     p = subprocess.Popen(cmd, cwd=COMFY, env=amb, stdout=log, stderr=subprocess.STDOUT, creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0))
     try:
-        asyncio.run(segui(porta, g, p, time.time() + 3 * 3600))
+        asyncio.run(segui(porta, g, p, time.time() + 3 * 3600, uscita / "comfy.log"))
     finally:
         p.terminate()
         try:
