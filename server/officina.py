@@ -3,6 +3,7 @@
 I calcoli li fa il codice dell'app (pc/rifinitura.jar, comando Officina, sorgente in rifinitura/Officina.kt): qui si leggono e si scrivono i
 file 3D, si toglie lo sfondo alle foto e si tengono i «banchi», cioè i modelli aperti nella pagina Clean Studio.
 """
+import gc
 import json
 import os
 import shutil
@@ -503,6 +504,8 @@ class Banchi:
             raise
         self.vivi[bid] = b
         self.salva(b)
+        del m, v
+        gc.collect()        # le mesh grosse tornano subito libere: servono ai motori
         return b
 
     def fai(self, b, cosa, f):
@@ -518,6 +521,7 @@ class Banchi:
             except Exception as e:
                 b.update(stato="pronto", passo="", errore=str(e) or e.__class__.__name__)
             self.salva(b)
+            gc.collect()
         threading.Thread(target=corre, daemon=True).start()
         return b
 

@@ -844,12 +844,15 @@ def dopo_il_modello(j, c, d):
         for cosa, f in (("teste", teste_a_parte_su), ("mani", mani_a_parte_su)):
             if a.get(cosa) and (nuova := f(j["id"], c, d, d / j.get("raw", "grezzo.glb"), chieste=True)):
                 j["raw"], rifatte = nuova.name, True
+            respira()
         if a.get("colori") or (rifatte and "modello_colori.glb" in j["result"]["files"]):     # la forma è cambiata: i colori vanno rimessi
             colora(j, c, d, chiesti=True)
+            respira()
         j.update(step="Rifinitura e misure", progress=.96)
         j["avvisi_teste"] += vecchi
         j["result"] = rifinisci(j)
     finally:
+        respira()
         j.pop("dopo", None)
         j["tempo_dopo"] = int(time.time() - j["started"])
         if tempo:
@@ -951,6 +954,7 @@ def rifinisci(j):
     r["avvisi"] = list(j.get("avvisi_teste") or []) + r["avvisi"]
     if j.get("sagoma"):     # quanto la sagoma del modello è quella della foto, su 100: per scegliere fra due motori
         r["sagoma"] = j["sagoma"]
+    respira()
     return r
 
 
@@ -1043,6 +1047,19 @@ def motore_acceso(cmd, cwd, env, kw):
     return p
 
 
+def respira():
+    """Le mesh grosse restano in memoria finché Python non le raccoglie (oltre 1,5 GB dopo un modello con le teste): su un PC da 8 GB è lo spazio
+    del motore. Si restituisce subito."""
+    import gc
+    gc.collect()
+    if sys.platform.startswith("linux"):
+        import ctypes
+        try:
+            ctypes.CDLL("libc.so.6").malloc_trim(0)
+        except Exception:
+            pass
+
+
 def libera_ia():
     """ALIAJ (Ollama) tiene il suo modello nella scheda video anche quando nessuno gli parla: prima di un modello 3D si fa uscire. Alla prossima
     domanda si ricarica da solo. Se è spento non succede niente."""
@@ -1068,6 +1085,7 @@ def lancia(jid, c, d, img=None, titolo="", testa=False):
     j["step"] = primo + "Avvio del motore"
     j.update(barra=False, eta_until=None)
     libera_ia()
+    respira()
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
     if WIN:   # i file provvisori dei motori stanno col server, non nella cartella temporanea di C:
         provv = ROOT / "cache" / "tmp"
