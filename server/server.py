@@ -43,6 +43,7 @@ from typing import Optional
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
+import identita
 import libreria
 import mani
 import officina
@@ -55,7 +56,7 @@ for _u in (sys.stdout, sys.stderr):      # con la finestra nascosta Windows scri
         _u.reconfigure(errors="replace")
     except (AttributeError, ValueError):
         pass
-VERSIONE = "2026.12.27.4"
+VERSIONE = "2026.12.27.5"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -223,7 +224,7 @@ def da_qui(request: Request) -> bool:
 @app.middleware("http")
 async def solo_con_il_codice(request: Request, call_next):
     locale = request.url.path in ("/stato", "/stato.json") and da_qui(request)
-    if request.url.path != "/api/salute" and not locale and not autorizzato(request):
+    if request.url.path not in ("/api/salute", "/api/chi") and not locale and not autorizzato(request):
         # le foto in arrivo si leggono e si buttano: se si chiude a metà invio l'app vede «rete caduta» e non questo messaggio
         async for _ in request.stream():
             pass
@@ -309,6 +310,15 @@ def salute(request: Request):
             "in_corso": [{"id": j["id"], "motore": j["engine"], "fase": j.get("step")} for j in run] if autorizzato(request) else len(run),
             "spazio_libero_gb": round(free, 1),
             "motori": {e: (env_problem(e) or "pronto") for e in available()}}
+
+
+@app.get("/api/chi")
+def chi(request: Request, n: str = ""):
+    """L'app cerca questo computer sulla rete e controlla che sia lui, prima di mandargli il codice (identita.py)."""
+    ip, porta = request.scope.get("server") or ("", 0)
+    if not (r := identita.rispondi("foto3d", liscio(CODICE), n, ip, porta or 0)):
+        raise HTTPException(400, "Numero non valido")
+    return r
 
 
 PAGINA = """<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">
@@ -1408,6 +1418,7 @@ if __name__ == "__main__":
     print(f"Foto3D server {VERSIONE} · {NOME} · config {CFG_PATH}", flush=True)
     if not ENGINES:
         print("Nessun motore in config.json: il server parte ma l'app non vedrà motori.", flush=True)
+    threading.Thread(target=identita.chiave, args=(liscio(CODICE),), daemon=True).start()     # pronta prima che il telefono la chieda
     check_envs()
     mob = mount_mobile()
     if mob:

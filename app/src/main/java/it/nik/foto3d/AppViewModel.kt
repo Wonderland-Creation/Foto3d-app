@@ -24,6 +24,7 @@ import it.nik.foto3d.data.JobStore
 import it.nik.foto3d.data.MacClient
 import it.nik.foto3d.data.Params
 import it.nik.foto3d.data.Stats
+import it.nik.foto3d.data.Trova
 import it.nik.foto3d.engine.ImageEngine
 import it.nik.foto3d.engine.MultiViewEngine
 import it.nik.foto3d.engine.Catalog
@@ -86,6 +87,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -701,7 +703,57 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun remoteUrl(engine: String) = if (engine.startsWith("pc:")) pcUrl else macUrl
     private fun remote(engine: String) = if (engine.startsWith("pc:")) pc() else mac()
     private fun mac() = MacClient(macUrl, macCode)
-    private fun pc() = MacClient(pcUrl, pcCode)
+    private fun pc(): MacClient { val u = pcUrl; val c = pcCode; return MacClient(u, c) { guardPc(u, c) } }
+
+    /** Il PC già riconosciuto: indirizzo, codice e rete. Se ne cambia uno si ricontrolla. */
+    @Volatile private var pcSeen = ""
+    @Volatile private var lastFind = 0L
+    private val findTurn = kotlinx.coroutines.sync.Mutex()
+    private fun seeker(code: String) = Trova("foto3d", code.uppercase().filter { it in 'A'..'Z' || it in '0'..'9' }, "/api/chi")
+
+    /** Prima di mandare il codice: a quell'indirizzo c'è davvero il PC? Il router può averlo dato a un altro apparecchio. */
+    private fun guardPc(url: String, code: String) {
+        val key = "$url|$code|${it.nik.foto3d.engine.Rete.quale}"
+        if (code.isBlank() || key == pcSeen) return
+        val (ip, port) = Trova.dove(url, 8010) ?: return  // un nome e non un indirizzo: come sempre
+        when (seeker(code).chiE(ip, port)) {
+            Trova.Esito.LUI -> {
+                pcSeen = key
+                val here = it.nik.foto3d.engine.Rete.luogo()
+                prefs.edit().putString("pcProvato", code).apply {
+                    // trovato senza VPN sulla stessa rete: questo Wi-Fi è casa, e qui l'app può cercarlo da sola
+                    if (!here.vpn && here.impronta != null && Trova.rete(here.mio) == Trova.rete(ip)) putString("casa", here.impronta)
+                }.apply()
+            }
+            Trova.Esito.CODICE -> throw MacClient.Locked("Il codice non è quello di questo PC: è scritto nella finestra del server Foto3D")
+            // chi si è già fatto riconoscere una volta deve continuare a farlo
+            Trova.Esito.VECCHIO -> if (prefs.getString("pcProvato", null) == code) throw MacClient.NotHim("Il PC non si fa riconoscere: aggiorna il server Foto3D")
+            Trova.Esito.ALTRO -> throw MacClient.NotHim("a questo indirizzo ora c'è un altro apparecchio")
+            Trova.Esito.NESSUNO -> throw java.net.ConnectException("non risponde")
+        }
+    }
+
+    /**
+     * Il router ha cambiato indirizzo al PC? Lo cerca e salva quello nuovo. Da sola solo in casa o con la VPN, e non più di una volta al
+     * minuto; [manual] = chiesto con «Verifica». True se ora l'indirizzo è un altro.
+     */
+    private suspend fun findPc(manual: Boolean): Boolean {
+        val code = pcCode; val old = pcUrl
+        if (code.isBlank() || (!manual && System.currentTimeMillis() - lastFind < 60_000)) return false
+        return findTurn.withLock {
+            if (pcUrl != old) return@withLock true  // l'ha appena trovato qualcun altro
+            val nets = Trova.reti(Trova.dove(old, 8010)?.first, it.nik.foto3d.engine.Rete.luogo(), prefs.getString("casa", null), manual)
+            if (nets.isEmpty()) return@withLock false
+            lastFind = System.currentTimeMillis()
+            if (manual) withContext(Dispatchers.Main) { pcMessage = "Lo cerco sulla rete…" }
+            val port = Trova.dove(old, 8010)?.second ?: 8010
+            val ip = withContext(Dispatchers.IO) { seeker(code).cerca(nets, port) } ?: return@withLock false
+            val now = "$ip:$port"
+            if (now == old.trim().removePrefix("http://").trimEnd('/')) return@withLock true  // è sempre lì, adesso risponde
+            withContext(Dispatchers.Main) { updatePcUrl(now); toast = "Il PC ha cambiato indirizzo: trovato a $ip" }
+            true
+        }
+    }
     /** «PC» o «Mac»: chi calcola il lavoro. Tutti i testi dei lavori remoti passano da qui, mai «Mac» scritto fisso. */
     fun remoteName(engine: String) = if (engine.startsWith("pc:")) "PC" else "Mac"
     /** A che punto sono i lavori sul Mac (fase, avanzamento, quanto manca). Dichiarato prima di init: lo usa il polling. */
@@ -1363,15 +1415,22 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private set
     fun updatePcGpu(on: Boolean) { pcGpu = on; prefs.edit().putBoolean("pcGpu", on).apply() }
 
-    fun checkPc() {
-        if (pcUrl.isBlank()) { pcEngines = null; pcOn = null; pcMessage = "Indirizzo del PC non impostato"; return }
+    /** [manual]: chiesto dalle Opzioni. Se il PC non è più al suo indirizzo lo cerca anche su un Wi-Fi che non è quello di casa. */
+    fun checkPc(manual: Boolean = false) {
+        if (pcUrl.isBlank() && !(manual && pcCode.isNotBlank())) {
+            pcEngines = null; pcOn = null
+            pcMessage = if (manual) "Scrivi il codice: l'indirizzo lo trovo io" else "PC non impostato"
+            return
+        }
         if (pcBusy) return
         pcMessage = "Verifica…"
-        viewModelScope.launch(Dispatchers.IO) { readPc() }
+        viewModelScope.launch(Dispatchers.IO) { readPc(manual) }
     }
 
-    private suspend fun readPc(): Boolean {
-        val r = runCatching { pc().engines() }
+    private suspend fun readPc(manual: Boolean = false): Boolean {
+        fun ask() = runCatching { if (pcUrl.isBlank()) throw java.net.ConnectException("non l'ho trovato su questa rete"); pc().engines() }
+        var r = ask()
+        if (r.exceptionOrNull().let { it != null && it !is MacClient.Off && it !is MacClient.Refused } && findPc(manual)) r = ask()
         val e = r.exceptionOrNull()
         val why = if (e is MacClient.Off) runCatching { pc().health() }.getOrNull()?.let { if (it.isNull("errore")) "" else it.optString("errore") }.orEmpty() else ""
         withContext(Dispatchers.Main) {
@@ -1380,6 +1439,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             pcMessage = when {
                 r.isSuccess -> "Collegato ✓ · " + r.getOrNull().orEmpty().joinToString { it.label }
                 e is MacClient.Off -> why.ifBlank { "PC acceso, server spento" }
+                it.nik.foto3d.engine.Rete.luogo().let { !it.vpn && it.mio == null } -> "Fuori casa: accendi la VPN, poi «Verifica»"
                 else -> whyNot(e)
             }
         }
@@ -3994,12 +4054,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val extra = (if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()) +
                     ("teste_a_parte" to if (sgHeadsOn) "auto" else "no")
+                if (attempt > 1 && j.engine.startsWith("pc:")) findPc(false)
                 rid = remote(j.engine).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask, key) { p ->
                     Stop.check()
                     viewModelScope.launch(Dispatchers.Main) { progress[id] = p; macRun[id]?.let { macRun[id] = it.copy(stagePct = p) } }
                 }
                 break
             } catch (e: CancellationException) { throw e } catch (e: MacClient.Locked) {
+                // un altro computer con Foto3D può aver preso quell'indirizzo
+                if (j.engine.startsWith("pc:") && findPc(false)) continue
                 throw Exception("${e.message}. Scrivilo in Opzioni → $rn → Codice, poi «Rifai».")
             } catch (e: MacClient.Off) {
                 throw Exception("Il server del $rn è spento: accendilo in Opzioni → $rn, poi «Rifai».")
@@ -4141,11 +4204,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val why = when (e) {
                 is MacClient.Locked -> "Il $rn chiede il codice: scrivilo in Opzioni → $rn → Codice, poi riprendo da solo"
                 is MacClient.Off -> "Server del $rn spento: il lavoro riparte quando lo riaccendi (Opzioni → $rn)"
+                is MacClient.NotHim -> "$rn non trovato: ${e.message}. Lo cerco (acceso? Wi-Fi di casa o VPN?)"
                 is MacClient.Dropped -> "Rete caduta mentre scaricavo: riprendo da dove ero arrivato"
                 else -> "$rn non raggiungibile da ${fmtTime(down)}: riprovo da solo (è acceso? stessa Wi-Fi o VPN?)"
             }
             jobs[id]?.let { update(it.copy(step = why), false) }
         }
+        // forse non è spento ma ha cambiato indirizzo: lo si cerca, sempre più di rado
+        if (engine.startsWith("pc:") && e !is MacClient.Off && e !is MacClient.Dropped && down >= 5 &&
+            (down < 600 || System.currentTimeMillis() - lastFind > 300_000) && findPc(false)) return
         delay(if (down < 60) 2000 else 10_000)
     }
 

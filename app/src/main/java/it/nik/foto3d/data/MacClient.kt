@@ -17,8 +17,11 @@ import java.io.File
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
-/** Parla col server Foto3D sul Mac o sul PC (stessa Wi-Fi o Tailscale). [code]: il codice mostrato dal server all'avvio. */
-class MacClient(private val baseUrl: String, private val code: String = "") {
+/**
+ * Parla col server Foto3D sul Mac o sul PC (stessa Wi-Fi, VPN di casa o Tailscale). [code]: il codice mostrato dal server all'avvio.
+ * [guard] passa prima di ogni richiesta che porta il codice: lancia un'eccezione se a quell'indirizzo non c'è il computer giusto.
+ */
+class MacClient(private val baseUrl: String, private val code: String = "", private val guard: () -> Unit = {}) {
     private val base = baseUrl.trim().trimEnd('/').let { if (it.startsWith("http")) it else "http://$it" }
 
     private val quick = OkHttpClient.Builder().connectTimeout(3, TimeUnit.SECONDS).readTimeout(10, TimeUnit.SECONDS).build()
@@ -39,10 +42,13 @@ class MacClient(private val baseUrl: String, private val code: String = "") {
     /** Il PC è acceso ma il server Foto3D no: al suo posto risponde il guardiano, che può accenderlo ([turnOn]). */
     class Off(msg: String) : IOException(msg)
 
+    /** All'indirizzo salvato risponde qualcun altro: il codice non gli è stato mandato. */
+    class NotHim(msg: String) : IOException(msg)
+
     /** Rete caduta mentre si scaricava: il pezzo già arrivato resta e si riprende da lì. */
     class Dropped(msg: String) : IOException(msg)
 
-    private fun request(url: String) = Request.Builder().url(url).apply { if (code.isNotBlank()) header("Authorization", "Bearer ${code.trim()}") }
+    private fun request(url: String) = Request.Builder().url(url).apply { guard() }.apply { if (code.isNotBlank()) header("Authorization", "Bearer ${code.trim()}") }
 
     private fun failure(r: Response, body: String): IOException {
         val why = detail(body) ?: "Errore ${r.code}"

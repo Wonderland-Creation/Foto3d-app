@@ -68,9 +68,14 @@ try:
     due = nuovo()
     ok(due.wait(10) is not None, "un secondo guardiano si ritira")
     ok(chiedi("/api/config")[0] == 503 and "spento" in chiedi("/api/config")[1]["detail"], "chi chiede altro sa che è spento")
+    sys.path.insert(0, str(QUI.parent))
+    import identita
+    firma = lambda: chiedi("/api/chi?n=" + "ab" * 16, codice="")[1].get("prova") == identita.prova("foto3d", "PROVABCD", "ab" * 16, "127.0.0.1", PORTA)
+    ok(firma(), "il guardiano si fa riconoscere senza ricevere il codice")
     ok(chiedi("/api/accendi", b"", codice="AAAA-AAAA")[0] == 401 and chiedi("/api/accendi")[0] == 503 and spento(), "senza codice, o senza un comando vero, non si accende")
     t0 = time.time()
     ok(chiedi("/api/accendi", b"")[1].get("stato") == "avvio" and aspetta(acceso), f"acceso dal telefono in {time.time() - t0:.0f} s")
+    ok(firma(), "e il server acceso allo stesso modo")
     ok(chiedi("/api/accendi", b"")[1].get("stato") == "acceso", "chiederlo due volte non fa danni")
     # un lavoro in corso: per spegnere bisogna dirlo due volte, e il lavoro riparte alla prossima accensione
     from PIL import Image

@@ -6,8 +6,11 @@ import android.net.NetworkCapabilities
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
 import androidx.webkit.WebViewAssetLoader
+import it.nik.foto3d.data.Trova
 import java.io.ByteArrayInputStream
 import java.io.IOException
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.InetSocketAddress
 import java.net.Proxy
@@ -49,6 +52,32 @@ object Rete {
     val online: Boolean get() = runCatching {
         cm?.let { it.getNetworkCapabilities(it.activeNetwork) }?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) == true
     }.getOrDefault(false)
+
+    /** La rete in uso, come numero: cambia passando da Wi-Fi a cellulare, accendendo la VPN, entrando in un altro Wi-Fi. */
+    val quale: Long get() = runCatching { cm?.activeNetwork?.networkHandle }.getOrNull() ?: 0L
+
+    /**
+     * Dov'è collegato il telefono, per sapere se si può cercare il PC ([Trova.reti]). L'impronta del Wi-Fi (router, DNS, prefisso IPv6)
+     * resta sul telefono e non chiede il permesso della posizione, che servirebbe per leggerne il nome.
+     */
+    fun luogo(): Trova.Luogo {
+        val nessuno = Trova.Luogo(false, null, null)
+        return runCatching {
+            val c = cm ?: return nessuno
+            val n = c.activeNetwork ?: return nessuno
+            val caps = c.getNetworkCapabilities(n) ?: return nessuno
+            if (caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return Trova.Luogo(true, null, null)
+            if (!caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) && !caps.hasTransport(NetworkCapabilities.TRANSPORT_ETHERNET)) return nessuno
+            val lp = c.getLinkProperties(n) ?: return nessuno
+            val mio = lp.linkAddresses.firstOrNull { it.address is Inet4Address }?.address?.hostAddress
+            val router = lp.routes.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }?.gateway?.hostAddress
+            val dns = lp.dnsServers.filterIsInstance<Inet4Address>().mapNotNull { it.hostAddress }.sorted()
+            // prefisso pubblico (2000::/3): è della linea di casa, quello di un altro router è diverso
+            val v6 = lp.linkAddresses.map { it.address }.firstOrNull { it is Inet6Address && (it.address[0].toInt() and 0xE0) == 0x20 }
+                ?.address?.take(8)?.joinToString("") { "%02x".format(it) }
+            Trova.Luogo(false, mio, if (router == null) null else "$router|${dns.joinToString(",")}|${v6.orEmpty()}")
+        }.getOrDefault(nessuno)
+    }
 
     /**
      * Spegne le statistiche di ONNX Runtime (dalla 1.29 accese di serie anche su Android, verso Microsoft).

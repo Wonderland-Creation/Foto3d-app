@@ -994,11 +994,12 @@ private fun SettingsScreen(vm: AppViewModel) {
         Section("PC (motori privati)", Ico.Laptop) {
             OutlinedTextField(
                 vm.pcUrl, { vm.updatePcUrl(it) }, Modifier.fillMaxWidth(),
-                label = { Text("Indirizzo del PC") }, placeholder = { Text("192.168.1.30:8010") }, singleLine = true,
+                label = { Text("Indirizzo del PC (lo trova l'app)") }, placeholder = { Text("vuoto: premi Verifica") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Uri),
             )
             ServerCode(vm.pcCode, "PC") { vm.updatePcCode(it) }
-            Hint("È l'indirizzo che mostra l'icona «Foto3D PC» sul PC (cartella Foto3D-PC). I motori del PC restano sul PC: " +
+            Hint("Basta il codice, che si legge nella finestra del server sul PC: con «Verifica» l'app cerca il PC sulla rete e salva l'indirizzo. " +
+                "Se il router lo cambia, lo ritrova da sola in casa e con la VPN. I motori del PC restano sul PC: " +
                 "l'app manda solo le foto e riceve il modello.")
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
                 Switch(vm.pcGpu, { vm.updatePcGpu(it) })
@@ -1008,14 +1009,14 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint("Il modello non sta nella scheda video: i suoi pezzi ci salgono uno alla volta. Molto più veloce del " +
                 "solo processore. Se la scheda non basta, il PC rifà da solo sul processore. Spenta: sempre processore.")
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                Button({ vm.checkPc() }, enabled = !vm.pcBusy) { Text("Verifica") }
+                Button({ vm.checkPc(manual = true) }, enabled = !vm.pcBusy) { Text("Verifica") }
                 Spacer(Modifier.width(8.dp))
                 if (vm.pcOn == false) Button({ vm.turnPcOn() }, enabled = !vm.pcBusy) { Text("Accendi") }
                 if (vm.pcOn == true) OutlinedButton({ vm.turnPcOff() }, enabled = !vm.pcBusy) { Text("Spegni") }
             }
             Text(vm.pcMessage, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
             Hint("Accendi e Spegni riguardano il server dei motori, non il PC. Per accenderlo da qui attiva prima, su Wonderland Studio, " +
-                "Foto → 3D → Dal telefono. Fuori casa serve la VPN accesa; l'indirizzo resta quello di casa.")
+                "Foto → 3D → Dal telefono. Fuori casa serve la VPN accesa.")
             vm.pcAskOff?.let { why ->
                 AlertDialog(
                     onDismissRequest = { vm.pcAskOff = null },

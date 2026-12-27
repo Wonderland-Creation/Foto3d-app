@@ -7,6 +7,8 @@ firewall non c'è niente da aprire. Quando il server deve partire gli lascia la 
   POST /api/accendi  col codice: avvia AVVIA-FOTO3D.bat, come il doppio clic
   tutto il resto     503 «spento» (l'app aspetta e riprova, non perde il lavoro)
 
+Come il server, risponde a GET /api/chi senza ricevere il codice (identita.py): l'app lo ritrova anche se il router gli cambia indirizzo.
+
 Usa solo Python, senza librerie, e non apre il server a nessun altro: senza codice non si accende niente.
 File nella cartella del server: guardiano.cedi = lascia la porta (lo scrive server.py quando parte), guardiano.esci = chiuditi (lo scrive Studio).
 """
@@ -25,6 +27,9 @@ import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from socketserver import TCPServer
+from urllib.parse import parse_qs, urlsplit
+
+import identita
 
 ROOT = Path(__file__).resolve().parent
 WIN = os.name == "nt"
@@ -108,6 +113,9 @@ class Risposte(BaseHTTPRequestHandler):
         come = {"guardiano": True, "spento": True, "stato": Stato.stato, "errore": Stato.errore}
         if via == "/api/salute":
             return self.rispondi(200, come)
+        if via == "/api/chi":
+            r = identita.rispondi("foto3d", codice(), parse_qs(urlsplit(self.path).query).get("n", [""])[0], *self.connection.getsockname()[:2])
+            return self.rispondi(200, r) if r else self.rispondi(400, {"detail": "Numero non valido"})
         if not self.ammesso():
             time.sleep(1)       # chi prova codici a caso va piano
             return self.rispondi(401, {"detail": "Codice mancante o errato: è scritto nella finestra del server Foto3D sul PC"})

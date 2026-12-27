@@ -184,6 +184,15 @@ for h in ("Bearer ", "Bearer AAAA-AAAA", server.CODICE, "Basic " + server.CODICE
     ok(chiuso.get("/api/config", headers={"Authorization": h}).status_code == 401, "codice sbagliato rifiutato")
 ok(chiuso.get("/api/config", headers={"Authorization": f"bearer {server.CODICE.lower().replace('-', ' ')}"}).status_code == 200,
    "codice scritto in minuscolo e senza trattino accettato")
+# riconoscersi senza mandare il codice
+import identita  # noqa: E402
+n = "0123456789abcdef" * 2
+r = chiuso.get(f"/api/chi?n={n}").json()
+ok(r == {"chi": "foto3d", "prova": identita.prova("foto3d", server.liscio(server.CODICE), n, "testserver", 80)}, "chi sei: risposta firmata, senza codice nella domanda")
+ok(r["prova"] != identita.prova("foto3d", "ALTROCOD", n, "testserver", 80) and r["prova"] != identita.prova("foto3d", server.liscio(server.CODICE), n, "10.0.0.9", 80),
+   "la firma cambia con il codice e con l'indirizzo")
+ok(identita.prova("foto3d", "K7QM4RTX", n, "192.168.1.30", 8010) == "2c17ac557e7f731d979487da1959a5c43f32bf24e53c08ac022f716c75c1f7ef", "stesso calcolo dell'app (RicercaTest.kt)")
+ok(chiuso.get("/api/chi?n=ciao").status_code == 400 and chiuso.get("/api/chi").status_code == 400, "domande strane rifiutate")
 s = chiuso.get("/api/salute").json()
 ok(isinstance(s["in_corso"], int) and "motori" in s, "stato del server senza codice: niente nomi dei lavori")
 

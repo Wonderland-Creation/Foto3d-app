@@ -22,7 +22,7 @@ Serve l'app aggiornata; l'app nuova con un server vecchio funziona lasciando il 
 Per aggiornare: rifai il punto 2 con la cartella nuova. `config.json` e i lavori restano.
 
 ## PC (Windows)
-Nella cartella `Documenti\Foto3D-PC` vanno copiati `server.py`, `guardiano.py`, `post.py`, `teste.py`, `strumenti.py`, `controllo_foto.py`,
+Nella cartella `Documenti\Foto3D-PC` vanno copiati `server.py`, `identita.py`, `guardiano.py`, `post.py`, `teste.py`, `strumenti.py`, `controllo_foto.py`,
 `requirements-teste.txt` e la cartella `pc` (sostituendo quelli che ci sono); il resto (motori privati, `config.json`, `AVVIA-FOTO3D.bat`) resta com'è. Hunyuan3D-2.1 e i suoi script restano solo sul PC.
 
 ### TripoSR e TripoSG sul PC (anche con 4 GB di scheda video)
@@ -58,7 +58,9 @@ compilato dai sorgenti dell'app con `tools/compila_rifinitura.sh`: va rifatto qu
 - **Accendere a distanza** (`guardiano.py`, facoltativo): si attiva in Wonderland Studio, Foto → 3D → «Dal telefono». È un piccolo programma che parte
   con Windows e, quando il server è spento, risponde al suo posto sulla stessa porta; con `POST /api/accendi` e il codice avvia
   `AVVIA-FOTO3D.bat`. Se l'avvio non riesce il motivo arriva sul telefono (`avvio.log`). Serve il PC acceso e non in sospensione.
-- **Fuori casa**: una VPN verso la rete di casa, stesso indirizzo di sempre. Le porte non vanno aperte sul router: il collegamento non è cifrato.
+- **Fuori casa**: una VPN verso la rete di casa; l'indirizzo lo trova l'app. Le porte non vanno aperte sul router: il collegamento non è cifrato.
+- **Indirizzo che cambia**: non serve fissarlo sul router. Se il PC non risponde più al suo indirizzo, l'app lo cerca sulla rete e lo
+  riconosce da `GET /api/chi?n=…`: il server firma un numero a caso con il codice, che quindi non viaggia finché non è lui (`identita.py`).
 - **Invio ripetuto**: `chiave` in `POST /api/jobs`; la stessa chiave è lo stesso lavoro, non un doppione.
 
 ## Usarlo da altri programmi (multiutility, assistenti)
