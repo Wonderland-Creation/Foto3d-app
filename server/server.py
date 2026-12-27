@@ -47,7 +47,7 @@ import post
 import strumenti
 import teste
 
-VERSIONE = "2026.12.27.2"
+VERSIONE = "2026.12.27.3"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"

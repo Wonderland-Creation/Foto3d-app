@@ -91,7 +91,8 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   altre `files` con `viste` (0 non so, 1 sinistra del soggetto, 2 destra, 3 dietro): danno i colori veri di quei lati.
 - **Mani a parte** (`mani.py`): come le teste. Le mani che toccano qualcosa (un mazzo di fiori) restano com'erano, e l'avviso lo dice.
 - **Colori dalla foto** (`officina.colora`): `colori` = `si` anche su `POST /api/jobs`. Escono in `modello_colori.glb`; dove la foto non
-  vede il colore arriva dalle parti vicine. `result.sagoma` = quanto il modello combacia con la foto (0-100).
+  vede il colore arriva dalle parti vicine. Con TRELLIS.2, che ha colori suoi, subito dietro il contorno di qualcosa che sta davanti (il
+  viso dietro un mazzo di fiori) valgono i suoi e non quelli della foto: lì prendeva il verde delle foglie. `result.sagoma` = quanto il modello combacia con la foto (0-100).
 - `GET /api/jobs` elenca i lavori fatti; `GET /api/config?tutti=1` mostra anche il pezzo meccanico, che non usa IA.
 
 ## Officina e Libreria
@@ -99,6 +100,12 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   Statua, colori, confronto con la foto, pezzo meccanico. Indirizzi `/api/officina…`; i modelli aperti restano 3 giorni in `officina/`.
 - `libreria.py`: 6.800 modelli liberi, gli stessi del telefono. `GET /api/libreria?q=cappello` cerca anche in italiano (`pc/parole.json`),
   `/api/libreria/{n}/modello.bin` scarica solo quello. Indice e anteprime (16 MB) arrivano in `libreria/` alla prima ricerca.
+  `POST /api/libreria/foto` (campo `foto`) cerca i modelli che somigliano a una foto: confronta il contenuto con la rete DINOv2 che
+  TripoSG ha già sul PC e, se TripoSG non c'è, solo la sagoma (meno preciso). La prima volta scarica 55 MB di impronte.
+- `stampa.py`: preparazione alla stampa, `POST /api/officina/{id}/stampa` con `che` = `teste` (staccate col perno, gioco 0,2 mm),
+  `altezza` (taglio in due a una quota, col perno), `busto`, `mini`, `intero`; `capelli=1` mette i capelli nel secondo filamento
+  (riconosciuti sulla foto da `pc/capelli.tflite`, Google MediaPipe, Apache 2.0: serve la foto o un modello a colori).
+  `GET …/file/dopo.3mf?profilo=` scrive il 3MF con un oggetto per pezzo e il profilo scelto.
 - Il rilievo dalle normali della foto (quello di TripoSG) è stato provato su Hunyuan e TRELLIS.2 e **non** si usa: +0,1 sulla sagoma,
   ma la superficie esce punteggiata.
 
@@ -137,5 +144,5 @@ Motori «a comando» nella sezione `engines` (il formato del vecchio server del 
 Il resto: `nome`, `porta` (Mac 8000, PC 8010), `lavori`, `mobile_dir`, `postprocess.default_max_mm`.
 
 ## Prova
-`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
+`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_stampa.py`: perni, tagli, busto, 3MF. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
 macOS, Windows e Linux a ogni modifica della cartella `server`.

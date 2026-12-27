@@ -164,7 +164,8 @@ object Officina {
         val stimati = m.col != null; var base = m.col ?: FloatArray(m.pos.size) { 0.72f }
         val foto = viste.mapIndexed { k, t -> val b = immagine("foto_$k.argb"); PhotoColor.Photo(b, Segmenter.prepare(b), 1f, isMain = k == 0, tag = t) }
         val pc = PhotoColor(foto, 2.5f * 2f / 256, si("ombre", true), mainAngles = (0 until 8).toList(), estimatedBase = stimati, fillBack = false)
-        pc.triangles = m.idx
+        pc.triangles = m.idx; pc.border = i("contorno", if (stimati) 5 else 0)      // senza colori del motore non c'è di che riempire: i vicini sfocherebbero
+        File(dir, "occhi.f32").takeIf { it.isFile }?.let { f -> val b = ByteBuffer.wrap(f.readBytes()).order(ByteOrder.LITTLE_ENDIAN).asFloatBuffer(); pc.eyes = FloatArray(b.remaining()).also { b.get(it) } }
         pc.prime(m.pos, base) { a, n -> avanza("Allineo la foto ${minOf(a + 1, n)} di $n", 0.05f + 0.35f * a / n) }
         if (pc.fittedCount == 0) throw IllegalStateException("Nessuna foto combacia con il modello: i colori non si possono prendere.")
         val fits = pc.allFits().associate { foto.indexOf(it.photo) to it }

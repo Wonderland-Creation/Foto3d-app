@@ -48,7 +48,7 @@ jobs:
         run: |
           curl -sfL -o hand_landmarker.task https://storage.googleapis.com/mediapipe-models/hand_landmarker/hand_landmarker/float16/latest/hand_landmarker.task
           python -m pip install -q scikit-image
-          for p in officina mani; do python prova/prova_$p.py 2>&1 | tee $p.txt || { echo "::error title=Prova $p ${{ matrix.os }} ${{ matrix.python }}::$(tail -n 14 $p.txt | sed -e "s/%/%25/g" | tr "\n" "~")"; exit 1; }; done
+          for p in officina mani stampa; do python prova/prova_$p.py 2>&1 | tee $p.txt || { echo "::error title=Prova $p ${{ matrix.os }} ${{ matrix.python }}::$(tail -n 14 $p.txt | sed -e "s/%/%25/g" | tr "\n" "~")"; exit 1; }; done
       - name: Installatore del Mac (casa finta)
         if: runner.os == 'macOS'
         shell: bash

@@ -279,6 +279,10 @@ def senza_mip(glb: bytes) -> bytes:
     return struct.pack("<4sII", b"glTF", 2, 20 + len(testo) + len(resto)) + struct.pack("<I4s", len(testo), b"JSON") + testo + resto
 
 
+# occhi e sopracciglia fra i 468 punti del viso
+OCCHI = (33, 133, 159, 145, 160, 144, 158, 153, 362, 263, 386, 374, 387, 373, 385, 380, 70, 63, 105, 66, 107, 300, 293, 334, 296, 336)
+
+
 def aggancia_visi(cfg, d: Path, v, f, foto: Path, viste, dillo) -> bool:
     """La sagoma mette la foto sul modello al centimetro; sui visi non basta: occhi e bocca cadevano accanto ai loro rilievi. Si trovano gli stessi
     punti del viso sulla foto e sul modello, e la foto si stira di quel poco che li fa coincidere. Riscrive foto_0.argb; senza visi non fa niente."""
@@ -306,7 +310,7 @@ def aggancia_visi(cfg, d: Path, v, f, foto: Path, viste, dillo) -> bool:
                 sul_modello.append(np.stack([L[:, 0], -L[:, 2], L[:, 1]], 1))     # come la mesh: Z in alto
     H, W = im.shape[:2]
     X, Y = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
-    DX, DY, fatti = np.zeros_like(X), np.zeros_like(Y), 0
+    DX, DY, fatti, occhi = np.zeros_like(X), np.zeros_like(Y), 0, []
     for p in nella_foto:
         a, lar = p[:468, :2], teste.largo(p)
         meglio = None
@@ -342,9 +346,11 @@ def aggancia_visi(cfg, d: Path, v, f, foto: Path, viste, dillo) -> bool:
         DX[y0:y1, x0:x1] += campo[..., 0]
         DY[y0:y1, x0:x1] += campo[..., 1]
         fatti += 1
+        occhi += [(*b[i], .07 * lar) for i in OCCHI if np.isfinite(b[i]).all()]
     if not fatti:
         return False
     scrivi_argb(d / "foto_0.argb", Image.fromarray(cv2.remap(im, X + DX, Y + DY, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), "RGBA"))
+    np.asarray(occhi, "<f4").tofile(d / "occhi.f32")      # accanto a una ciocca o agli occhiali la foto non varrebbe: qui è già agganciata al viso, e vale
     return True
 
 
@@ -387,6 +393,7 @@ def colora(cfg, d: Path, grezzo: Path, su: str, foto: list, viste: list, esce: P
     for k, f in enumerate(foto):
         scrivi_argb(d / f"foto_{k}.argb", sfrangia(senza_buchi_di_fondo(Image.open(f))))
     visi = False
+    (d / "occhi.f32").unlink(missing_ok=True)
     try:
         visi = aggancia_visi(cfg, d, (z - c) / r, np.asarray(m.faces), foto[0], viste, dillo)
     except Exception as e:      # è un di più: senza, i colori vengono come prima
@@ -410,7 +417,7 @@ def colora(cfg, d: Path, grezzo: Path, su: str, foto: list, viste: list, esce: P
     t = trimesh.Trimesh(z2, np.arange(len(z2)).reshape(-1, 3), vertex_normals=normali, process=False,
                         visual=trimesh.visual.TextureVisuals(uv=np.stack([uv[:, 0], 1 - uv[:, 1]], 1), material=mat))
     esce.write_bytes(senza_mip(t.export(file_type="glb", include_normals=True)))
-    for n in ("prima.bin", "leggera.bin", "uv.f32", "pelle.argb", "mappa.f32", *(f"foto_{k}.argb" for k in range(len(foto)))):
+    for n in ("prima.bin", "leggera.bin", "uv.f32", "pelle.argb", "mappa.f32", "occhi.f32", *(f"foto_{k}.argb" for k in range(len(foto)))):
         (d / n).unlink(missing_ok=True)
     ris["visi"] = visi
     return ris

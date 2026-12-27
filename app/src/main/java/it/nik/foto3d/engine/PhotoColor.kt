@@ -456,8 +456,36 @@ class PhotoColor(
         }
     }
 
+    /**
+     * Quante celle non prendere dalla foto subito dietro il contorno di qualcosa che sta davanti (0 = nessuna, come sul telefono). Modello e foto non
+     * combaciano mai al punto: accanto a una foglia il mento prendeva il verde della foglia, e da lì il verde girava dietro. Il punto prende dai vicini.
+     */
+    var border = 0
+    /** Occhi e sopracciglia (x, y, raggio nella foto principale): lì la foto è già agganciata al viso, e vale sempre. */
+    var eyes: FloatArray? = null
+    private val step = 0.05f      // salto di profondità, su un modello di raggio 1, che è un contorno e non una parete ripida
+    private fun edges(ph: Photo, front: FloatArray, g: Int): FloatArray? {
+        if (border <= 0) return null
+        val none = -Float.MAX_VALUE; val size = ph.prep.size; val far = FloatArray(g * g) { none }; val ring = IntArray(g * g) { -1 }; var now = ArrayList<Int>()
+        fun near(c: Int, f: (Int) -> Unit) { val x = c % g; val y = c / g
+            for (b in -1..1) for (a in -1..1) if ((a != 0 || b != 0) && x + a in 0 until g && y + b in 0 until g) f((y + b) * g + x + a) }
+        for (c in 0 until g * g) if (front[c] != none) { near(c) { q -> if (front[q] - front[c] > step) far[c] = max(far[c], front[q]) }
+            if (far[c] != none) { ring[c] = 0; now.add(c) } }
+        for (r in 1..border) { val next = ArrayList<Int>()
+            for (c in now) near(c) { q -> if (ring[q] < 0 && front[q] != none && abs(front[q] - front[c]) < step && far[c] - front[q] > step * 0.5f) { far[q] = far[c]; ring[q] = r; next.add(q) } }
+            now = next }
+        // una foglia o un dito tutti dentro la fascia non hanno vicini da cui prendere: restano come li vede la foto
+        val free = BooleanArray(g * g); now = ArrayList(); for (c in 0 until g * g) if (front[c] != none && ring[c] < 0) { free[c] = true; now.add(c) }
+        while (now.isNotEmpty()) { val next = ArrayList<Int>(); for (c in now) near(c) { q -> if (ring[q] >= 0 && !free[q] && abs(front[q] - front[c]) < step * 0.7f) { free[q] = true; next.add(q) } }; now = next }
+        val keep = FloatArray(g * g) { c -> if (ring[c] < 0 || !free[c]) 1f else if (ring[c] == border) 0.5f else 0f }
+        if (ph.isMain) eyes?.let { e -> for (c in 0 until g * g) if (keep[c] < 1f) {
+            val x = ph.prep.toPhotoX((c % g + 0.5f) * size / g) * ph.scale; val y = ph.prep.toPhotoY((c / g + 0.5f) * size / g) * ph.scale
+            for (k in e.indices step 3) if ((e[k] - x) * (e[k] - x) + (e[k + 1] - y) * (e[k + 1] - y) < e[k + 2] * e[k + 2]) keep[c] = 1f } }
+        return keep
+    }
+
     /** Come [weights], ma per un punto qualsiasi (già passato da [Fit.see]) con la profondità visibile già calcolata dalla mesh intera. */
-    private fun weightAt(ph: Photo, f: Fit, front: FloatArray, x: Float, y: Float, z: Float, out: FloatArray, o: Int): Float {
+    private fun weightAt(ph: Photo, f: Fit, front: FloatArray, keep: FloatArray?, x: Float, y: Float, z: Float, out: FloatArray, o: Int): Float {
         val g = 256; val size = ph.prep.size
         val u = f.u(x, y); val vv = f.v(z)
         val gu = (u / size * g).toInt(); val gv = (vv / size * g).toInt()
@@ -475,7 +503,7 @@ class PhotoColor(
         sample(ph, ph.prep.toPhotoX(u) * ph.scale, ph.prep.toPhotoY(vv) * ph.scale, out, o)
         val d = fr - f.depth(x, y)
         val t = (1f - d / tolerance).coerceIn(0f, 1f)
-        return t * t * (3 - 2 * t) * ((a - 0.5f) * 2f).coerceIn(0f, 1f) * (if (ph.isMain) 1f else 0.8f)
+        return t * t * (3 - 2 * t) * ((a - 0.5f) * 2f).coerceIn(0f, 1f) * (if (ph.isMain) 1f else 0.8f) * (keep?.get(gv * g + gu) ?: 1f)
     }
 
     /**
@@ -486,7 +514,7 @@ class PhotoColor(
      */
     fun texelSampler(meshWorld: FloatArray, meshBase: FloatArray): ((FloatArray, FloatArray) -> FloatArray)? {
         class P(val ph: Photo, val f: Fit, val front: FloatArray, val gain: FloatArray, val q: Float,
-                val back: Fit?, val backFront: FloatArray?)
+                val back: Fit?, val backFront: FloatArray?) { val keep = edges(ph, front, 256); val backKeep = backFront?.let { edges(ph, it, 256) } }
         val nv = meshWorld.size / 3
         val list = ArrayList<P>()
         for (ph in views.sortedByDescending { it.isMain }) {
@@ -514,7 +542,7 @@ class PhotoColor(
                 var sr = 0f; var sg = 0f; var sb = 0f; var ws = 0f; var wMain = -1f
                 for ((i, e) in list.withIndex()) {
                     val a = seen[i]
-                    var w = weightAt(e.ph, e.f, e.front, a[v * 3], a[v * 3 + 1], a[v * 3 + 2], c, 0)
+                    var w = weightAt(e.ph, e.f, e.front, e.keep, a[v * 3], a[v * 3 + 1], a[v * 3 + 2], c, 0)
                     if (e.ph.isMain) wMain = w
                     else w *= e.q * (if (wMain >= 0f) 1f - 0.85f * min(1f, wMain) else 1f)
                     if (w > 0f) {
@@ -523,7 +551,7 @@ class PhotoColor(
                     }
                     if (e.back != null && e.backFront != null) {
                         val b = behind[i]!!
-                        val wb = weightAt(e.ph, e.back, e.backFront, b[v * 3], b[v * 3 + 1], b[v * 3 + 2], c, 0) * 0.35f * (1f - min(1f, max(wMain, 0f)))
+                        val wb = weightAt(e.ph, e.back, e.backFront, e.backKeep, b[v * 3], b[v * 3 + 1], b[v * 3 + 2], c, 0) * 0.35f * (1f - min(1f, max(wMain, 0f)))
                         if (wb > 0f) { sr += wb * c[0]; sg += wb * c[1]; sb += wb * c[2]; ws += wb }
                     }
                 }
@@ -551,7 +579,7 @@ class PhotoColor(
             cell[v] = if (gu in 0 until g && gv in 0 until g) gv * g + gu else -1
             if (cell[v] >= 0) front[cell[v]] = max(front[cell[v]], f.depth(world[v * 3], world[v * 3 + 1]))
         }
-        cover(ph, f, world, front, g)
+        cover(ph, f, world, front, g); val keep = edges(ph, front, g)
         return FloatArray(n) { v ->
             if (cell[v] < 0) 0f else {
                 val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])
@@ -560,7 +588,7 @@ class PhotoColor(
                 val d = front[cell[v]] - f.depth(world[v * 3], world[v * 3 + 1])
                 val t = (1f - d / tolerance).coerceIn(0f, 1f)
                 // ai bordi della sagoma la foto mescola lo sfondo: lì conta di più il colore stimato
-                t * t * (3 - 2 * t) * ((a - 0.5f) * 2f).coerceIn(0f, 1f) * (if (ph.isMain) 1f else 0.8f)
+                t * t * (3 - 2 * t) * ((a - 0.5f) * 2f).coerceIn(0f, 1f) * (if (ph.isMain) 1f else 0.8f) * (keep?.get(cell[v]) ?: 1f)
             }
         }
     }
