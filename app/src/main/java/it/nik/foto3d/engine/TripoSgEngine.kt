@@ -262,7 +262,8 @@ class TripoSgEngine private constructor(ctx: Context) {
         val shapeX = longArrayOf(1, tokens.toLong(), c.toLong())
         val shapeX2 = longArrayOf(2, tokens.toLong(), c.toLong())
         val g = guidance
-        session(fileOf(t0), t0.lean) { ses ->
+        // pesi compatti (16 bit): il grafo col giusto ordine, così non si rileggono dalla flash a ogni passo
+        session(OnnxOrder.ready(f(fileOf(t0))).name, t0.lean) { ses ->
             fun runT(lat: FloatArray, ls: LongArray, ts: FloatArray, cnd: OnnxTensor): FloatArray =
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(lat), ls).use { tx ->
                     OnnxTensor.createTensor(env, FloatBuffer.wrap(ts), longArrayOf(ts.size.toLong())).use { tt ->

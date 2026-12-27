@@ -259,7 +259,8 @@ def main(d: Path):
         done += 1
         del w, q
     del g0.node[:]
-    g0.node.extend(new_nodes)
+    # i DequantizeLinear per primi: ORT li esegue uno alla volta quando servono (vedi OnnxOrder.kt nell'app)
+    g0.node.extend(sorted(new_nodes, key=lambda nd: nd.op_type != "DequantizeLinear"))
     for t in g0.initializer:
         load_t(t)
     onnx.save_model(m, str(out), save_as_external_data=True, all_tensors_to_one_file=True,

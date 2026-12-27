@@ -920,6 +920,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+        // il 16 bit chiudeva l'app perché srotolava i pesi tutti insieme: corretto (OnnxOrder), quindi si riprova una volta
+        if (!prefs.contains("sgQ16Ordinato")) {
+            prefs.edit().putBoolean("sgQ16Ordinato", true).putBoolean("sgQ16Crashed", false).apply()
+            if (sgQ16Crashed) { sgQ16Crashed = false; sgMsg = "Il 16 bit ora usa molta meno memoria: torna disponibile." }
+        }
     }
     /** Griglia più fine che la memoria dell'app regge (la superficie poi si rifinisce sul modello vero). */
     val sgMaxRes: Int = run {
@@ -1080,7 +1085,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 File(sg.dir, "meta.json").delete()
                 mf.renameTo(File(sg.dir, "meta.json"))
                 // c'è l'8 bit veloce: il vecchio 8 bit (stessi pesi, calcolo a 32 bit) occupa solo spazio
-                if (sg.hasQ8n) listOf("transformer_q8.onnx", "transformer_q8.onnx.data").forEach { File(sg.dir, it).delete() }
+                if (sg.hasQ8n) listOf("transformer_q8.onnx", "transformer_q8.ord.onnx", "transformer_q8.onnx.data").forEach { File(sg.dir, it).delete() }
                 withContext(Dispatchers.Main) {
                     sgReady = sg.ready; sgHasFull = sg.hasFull; sgHasQ8 = sg.hasQ8; sgHasQ16 = sg.hasQ16; sgDl = null
                     sgMsg = if (sg.ready) "TripoSG installato ✓" else "Download incompleto: riprova."

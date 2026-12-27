@@ -282,6 +282,9 @@ converte i pesi float16 in float32 al caricamento e la memoria tornerebbe ~5,8 G
 16 bit in memoria (stesso trucco dell'8 bit), e un intero a 16 bit per canale è più preciso del float16 sul peso.
 I dati superano i 2 GB di un file di release: sono in pezzi `transformer_q16.partN.data` che l'app riunisce.
 Gira sempre in modalità snella: in modalità normale il picco al caricamento arrivava a ~1,7× i pesi e HyperOS chiudeva l'app.
+Prima di aprirlo l'app riordina il grafo (`engine/OnnxOrder.kt`, meno di 1 MB, i pesi non si riscaricano): ONNX Runtime
+riportava a 32 bit ~3 GB di pesi tutti all'inizio di ogni chiamata, e per farci stare quelli Android buttava fuori i pesi
+compatti, riletti poi dalla flash a ogni passo. Ora una matrice alla volta: memoria di lavoro da 4,1 a 1,8 GB, forma identica al bit.
 
 ## Ricreare l'app da zero su GitHub
 Così l'app è del tutto indipendente: scarica il modello da internet una volta sola e poi lavora offline.
