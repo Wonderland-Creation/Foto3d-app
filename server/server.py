@@ -56,7 +56,7 @@ for _u in (sys.stdout, sys.stderr):      # con la finestra nascosta Windows scri
         _u.reconfigure(errors="replace")
     except (AttributeError, ValueError):
         pass
-VERSIONE = "2026.12.27.5"
+VERSIONE = "2026.12.27.6"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -1209,6 +1209,15 @@ def libera_ia():
         pass
 
 
+def ricontrolla():
+    """Un motore si è fermato male: forse è una libreria. All'accensione dopo controlla.py (solo sul PC) rifà il controllo completo."""
+    if (ROOT / "controlla.py").exists():
+        try:
+            (ROOT / "motori" / "ricontrolla").write_text("")
+        except OSError:
+            pass
+
+
 def lancia(jid, c, d, img=None, titolo="", testa=False):
     """Fa girare il motore su una foto e torna la mesh; l'avanzamento va nel lavoro [jid]. Errore se il motore si ferma."""
     j = jobs[jid]
@@ -1327,6 +1336,7 @@ def lancia(jid, c, d, img=None, titolo="", testa=False):
                            "Chiudi gli altri programmi o usa la versione più leggera del motore")
     mesh = find_mesh(d, c)
     if rc != 0 or mesh is None:
+        ricontrolla()
         rel = os.path.relpath(d / "motore.log", JOBS.parent)
         raise RuntimeError(f"{c['label']} si è fermato (codice {rc}): {last_err[-300:]} (dettagli in {rel})")
     return mesh

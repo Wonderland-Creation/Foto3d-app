@@ -108,6 +108,16 @@ ok(s["status"] == "done", f"ritaglio su tela alta bianca accettato ({s.get('erro
 if os.name != "nt":
     _, s, _ = lavoro("oom")
     ok(s["status"] == "error" and "memoria" in s["error"], "memoria finita spiegata")
+# un motore che si ferma male chiede il controllo completo all'accensione dopo (solo dove c'è controlla.py)
+vera, server.ROOT = server.ROOT, tmp
+(tmp / "controlla.py").write_text("")
+(tmp / "motori").mkdir()
+server.ENGINES["rotto_a_meta"] = dict(server.ENGINES["oom"], label="A metà", args=[str(tmp / "a_meta.py")])
+(tmp / "a_meta.py").write_text("import sys; print('ImportError: DLL'); sys.exit(3)")
+_, s, _ = lavoro("rotto_a_meta")
+ok(s["status"] == "error" and "ImportError: DLL" in s["error"] and (tmp / "motori" / "ricontrolla").exists(), f"motore fermato male: {s.get('error')}, da ricontrollare")
+server.ROOT = vera
+del server.ENGINES["rotto_a_meta"]
 t0 = time.time()
 _, s, _ = lavoro("lento")
 ok(s["status"] == "error" and "tempo massimo" in s["error"] and time.time() - t0 < 25, f"tempo massimo ({s.get('error')})")
