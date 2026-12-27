@@ -84,7 +84,7 @@ def drop_crumbs(m: trimesh.Trimesh, warn: list) -> trimesh.Trimesh:
     return trimesh.util.concatenate(keep)
 
 
-def sciogli(m: trimesh.Trimesh) -> trimesh.Trimesh:
+def sciogli(m: trimesh.Trimesh, soffio: float = 2e-5) -> trimesh.Trimesh:
     """L'alleggerimento lascia qualche triangolo doppio e qualche spigolo con quattro facce: nessun buco, ma il modello risultava «non
     chiuso» e il volume non si misurava. I doppi si annullano a coppie; dove due pareti si toccano in uno spigolo le quattro facce si
     accoppiano secondo il pieno che racchiudono, e i vertici si separano di conseguenza."""
@@ -147,7 +147,7 @@ def sciogli(m: trimesh.Trimesh) -> trimesh.Trimesh:
                 np.add.at(somma, f2[:, t], centri)
             verso = somma / conta[:, None] - v2
             verso /= np.maximum(np.linalg.norm(verso, axis=1, keepdims=True), 1e-30)
-            v2[doppi] += 2e-5 * float(np.ptp(v, axis=0).max()) * verso[doppi]
+            v2[doppi] += soffio * float(np.ptp(v, axis=0).max()) * verso[doppi]
         # se le quattro facce restano unite a tutti e due i capi, lo spigolo è ancora di tutte: a una coppia si dà un vertice in mezzo
         aggiunte, tolte, punti = [], np.zeros(n, bool), []
         for mie in dubbi:

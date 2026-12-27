@@ -40,6 +40,7 @@ from typing import Optional
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
+import officina
 import post
 import strumenti
 import teste
@@ -503,6 +504,37 @@ def reprocess(
     j["result"] = rifinisci(j)
     save(j)
     return {"ok": True}
+
+
+def soggetto_del_lavoro(j):
+    """La foto principale con la sagoma nella trasparenza: quella mandata da chi ha fatto il lavoro, se no quella del motore. None se manca."""
+    d = jdir(j["id"])
+    if (d / "maschera.png").exists() and (p := con_sagoma(j, d)):
+        return p
+    p = d / "ritaglio.png"       # Hunyuan lo lascia qui, ma ritagliato: vale solo se è grande quanto la foto
+    if p.exists():
+        from PIL import Image
+        with Image.open(p) as r, Image.open(prepare_photo(d / j["inputs"][j["main"]])) as f:
+            if r.size == f.size:
+                return p
+    return prepare_photo(d / j["inputs"][j["main"]])
+
+
+def lavoro_per_officina(jid):
+    j = jobs.get(jid)
+    r = (j or {}).get("result")
+    if not r:
+        raise RuntimeError("Questo lavoro non ha ancora un modello")
+    d = jdir(jid)
+    p = d / ("modello_colori.glb" if "modello_colori.glb" in r["files"] else "modello.stl")
+    return p, max(r["dimensioni_mm"]), post_nome(j), soggetto_del_lavoro(j), "triposr" in j["engine"]
+
+
+def post_nome(j):
+    return re.sub(r"[^\w -]", "_", j.get("name") or j["id"])[:40] or j["id"]
+
+
+banchi = officina.installa(app, CFG, ENGINES, JOBS.parent / "officina", lavoro_per_officina)
 
 
 def up_of(eid):

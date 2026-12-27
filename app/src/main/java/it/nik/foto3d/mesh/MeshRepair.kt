@@ -317,7 +317,7 @@ object MeshRepair {
                 val j = map[(b.toLong() shl 32) or a.toLong()] ?: continue
                 if (done[j] || j == i) continue
                 val s = tris[j]
-                val d = s.first { it != a && it != b }
+                val d = s.firstOrNull { it != a && it != b } ?: continue   // due vertici uguali: triangolo senza area, non si gira
                 if (angle(p, c, a, b) + angle(p, d, a, b) <= PI.toFloat() + 1e-4f) continue
                 if (existing.contains(uk(c, d)) || outer.contains(uk(c, d))) continue
                 tris[i] = intArrayOf(c, a, d); tris[j] = intArrayOf(d, b, c)
