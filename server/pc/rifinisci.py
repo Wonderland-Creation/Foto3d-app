@@ -225,7 +225,7 @@ def rifinisci(foto: Foto, campo, modo, n, bordo, triangoli, avanti, avviso):
     del F
     log = d / f"rifinitura_{modo}.log"
     with log.open("wb") as err:
-        p = subprocess.Popen([os.environ["FOTO3D_JAVA"], "-Xmx6g", "-Xss16m", "-jar", str(JAR), str(d), modo, str(n), str(bordo), str(triangoli)],
+        p = subprocess.Popen([os.environ["FOTO3D_JAVA"], "-Xmx6g", "-Xss16m", "-cp", str(JAR), "RifinituraKt", str(d), modo, str(n), str(bordo), str(triangoli)],
                              stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=err)
         try:
             while True:

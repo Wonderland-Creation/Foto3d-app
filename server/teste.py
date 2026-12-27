@@ -655,7 +655,15 @@ def innesta(v, f, tv, tf, p3, w, zona=None):
     g = float(np.degrees(np.arctan2(a[1], a[0]))) - 90
     sotto = a * (taglio - .18 * w)
     sopra = mezzo.rotate(g).translate((float(sotto[0]), float(sotto[1]))).extrude(2 * q).translate((0., 0., -q))
-    u = (corpo - via) + (testa ^ sopra)
+    resto = corpo - via
+    pezzi = sorted(resto.decompose(), key=lambda x: -x.volume())
+    if len(pezzi) > 1:      # schegge della testa vecchia (un orecchio, un ciuffo) rimaste sospese accanto a quella nuova
+        vicino = lambda b: b[0] > lo[0] - w and b[3] < hi[0] + w and b[1] > lo[1] - w and b[4] < hi[1] + w
+        resto = pezzi[0]
+        for x in pezzi[1:]:
+            if x.volume() > .05 * testa.volume() or not vicino(x.bounding_box()):
+                resto += x
+    u = resto + (testa ^ sopra)
     if u.is_empty() or u.status() != M.Error.NoError:
         return None
     u = u.refine_to_length(.05 * w)     # la cucitura si smussa solo se ha abbastanza vertici

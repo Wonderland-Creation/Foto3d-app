@@ -433,7 +433,26 @@ class PhotoColor(
             val gu = (u / size * g).toInt(); val gv = (vv / size * g).toInt()
             if (gu in 0 until g && gv in 0 until g) { val c = gv * g + gu; front[c] = max(front[c], f.depth(world[v * 3], world[v * 3 + 1])) }
         }
+        cover(ph, f, world, front, g)
         return front
+    }
+
+    /** Triangoli del modello, se larghi (mesh semplificata): coi soli vertici, dove sono radi, il dietro si vedeva attraverso il davanti. */
+    var triangles: IntArray? = null
+    private fun cover(ph: Photo, f: Fit, world: FloatArray, front: FloatArray, g: Int) {
+        val t = triangles ?: return; val size = ph.prep.size; val nv = world.size / 3
+        val x = FloatArray(3); val y = FloatArray(3); val d = FloatArray(3)
+        for (i in 0 until t.size / 3) {
+            for (k in 0..2) { val v = t[i * 3 + k]; if (v >= nv) return
+                x[k] = f.u(world[v * 3], world[v * 3 + 1]) / size * g; y[k] = f.v(world[v * 3 + 2]) / size * g; d[k] = f.depth(world[v * 3], world[v * 3 + 1]) }
+            val span = max(max(x[0], max(x[1], x[2])) - min(x[0], min(x[1], x[2])), max(y[0], max(y[1], y[2])) - min(y[0], min(y[1], y[2])))
+            val n = (span * 2).toInt() + 1; if (n < 2 || n > 512) continue
+            for (a in 0..n) for (b in 0..n - a) {
+                val p = a.toFloat() / n; val q = b.toFloat() / n; val r = 1 - p - q
+                val gu = (x[0] * p + x[1] * q + x[2] * r).toInt(); val gv = (y[0] * p + y[1] * q + y[2] * r).toInt()
+                if (gu in 0 until g && gv in 0 until g) { val c = gv * g + gu; front[c] = max(front[c], d[0] * p + d[1] * q + d[2] * r) }
+            }
+        }
     }
 
     /** Come [weights], ma per un punto qualsiasi (già passato da [Fit.see]) con la profondità visibile già calcolata dalla mesh intera. */
@@ -531,6 +550,7 @@ class PhotoColor(
             cell[v] = if (gu in 0 until g && gv in 0 until g) gv * g + gu else -1
             if (cell[v] >= 0) front[cell[v]] = max(front[cell[v]], f.depth(world[v * 3], world[v * 3 + 1]))
         }
+        cover(ph, f, world, front, g)
         return FloatArray(n) { v ->
             if (cell[v] < 0) 0f else {
                 val u = f.u(world[v * 3], world[v * 3 + 1]); val vv = f.v(world[v * 3 + 2])

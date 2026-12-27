@@ -74,6 +74,36 @@ def colori(m: trimesh.Trimesh):
         return None
 
 
+def trasporta(g: trimesh.Trimesh, m: trimesh.Trimesh):
+    """Il colore di [g] su ogni vertice di [m]. Con la texture si legge DENTRO i triangoli: sui vertici, che stanno sui tagli della pelle, si pescava
+    il pezzo accanto e uscivano macchie. Fra i punti vicini vince chi guarda dalla stessa parte (dentro e fuori di una parete sottile)."""
+    from scipy.spatial import cKDTree
+    try:
+        im = getattr(g.visual.material, "baseColorTexture", None) or getattr(g.visual.material, "image", None) if g.visual.kind == "texture" else None
+    except Exception:
+        im = None
+    if im is None:
+        c = colori(g)
+        return None if c is None else c[cKDTree(np.asarray(g.vertices)).query(m.vertices, workers=-1)[1]]
+    px = np.asarray(im.convert("RGB"), np.float32) / 255
+    h, w = px.shape[:2]
+    pesi = np.array([[1, 1, 1], [3, 1, 1], [1, 3, 1], [1, 1, 3]], np.float64)
+    pesi /= pesi.sum(1, keepdims=True)
+    t, tu = np.asarray(g.vertices)[g.faces], np.asarray(g.visual.uv)[g.faces]
+    P = np.einsum("qk,fkx->fqx", pesi, t).reshape(-1, 3)
+    U = np.einsum("qk,fkx->fqx", pesi, tu).reshape(-1, 2)
+    C = px[np.clip(((1 - U[:, 1] % 1) * h).astype(int), 0, h - 1), np.clip((U[:, 0] % 1 * w).astype(int), 0, w - 1)]
+    if np.ptp(C) <= .02:
+        return None
+    N = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
+    N = np.repeat(N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-20), len(pesi), 0)
+    dist, k = cKDTree(P).query(m.vertices, k=8, workers=-1)
+    verso = np.einsum("vkx,vx->vk", N[k], np.asarray(m.vertex_normals))
+    passo = float(np.ptp(np.asarray(m.vertices), axis=0).max()) / 200
+    peso = np.exp(-dist / passo * 2) * np.clip(verso + .1, 1e-4, None)
+    return (np.einsum("vk,vkx->vx", peso, C[k]) / peso.sum(1, keepdims=True)).astype(np.float32)
+
+
 def su_z(v):
     """Y in alto (glTF) → Z in alto (stampa), davanti = −Y."""
     return np.stack([v[:, 0], -v[:, 2], v[:, 1]], 1)
@@ -173,6 +203,51 @@ def senza_buchi_di_fondo(im: Image.Image) -> Image.Image:
     return Image.fromarray(out, "RGBA")
 
 
+def sfrangia(im: Image.Image) -> Image.Image:
+    """Lungo il contorno i pixel sono metà soggetto e metà sfondo: sul modello diventavano graffi chiari. Il colore dei bordi (e di quello che sta
+    appena fuori) si riprende dal pixel interno più vicino."""
+    from scipy import ndimage
+    a = np.asarray(im.convert("RGBA")).copy()
+    dentro = ndimage.binary_erosion(a[..., 3] > 250, iterations=max(2, round(max(a.shape[:2]) / 500)))
+    if dentro.sum() < 500:
+        return im
+    fascia = ndimage.binary_dilation(a[..., 3] > 8, iterations=4) & ~dentro
+    i = ndimage.distance_transform_edt(~dentro, return_distances=False, return_indices=True)
+    a[fascia, :3] = a[i[0][fascia], i[1][fascia], :3]
+    return Image.fromarray(a, "RGBA")
+
+
+def pelle(argb: Image.Image) -> Image.Image:
+    """L'atlante dei colori con gli spazi vuoti riempiti dai vicini: erano neri, e da lontano scurivano tutto il modello."""
+    import cv2
+    a = np.asarray(argb)
+    pieno = a[..., 3] > 0
+    rgb = a[..., :3].astype(np.float32) * pieno[..., None]
+    out = a[..., :3].copy()
+    for k in (3, 9, 33):
+        n, d = cv2.blur(rgb, (k, k)), cv2.blur(pieno.astype(np.float32), (k, k))
+        q = ~pieno & (d > 1e-4)
+        out[q] = (n[q] / d[q][:, None]).round().clip(0, 255)
+        pieno = pieno | q
+        rgb = out.astype(np.float32) * pieno[..., None]
+    if pieno.any():
+        out[~pieno] = out[pieno][::97].mean(0)
+    return Image.fromarray(out)
+
+
+def senza_mip(glb: bytes) -> bytes:
+    """Texture letta così com'è anche da lontano, come fa TRELLIS.2: con le copie rimpicciolite i triangoli vicini nell'atlante si mescolano."""
+    n = struct.unpack_from("<I", glb, 12)[0]
+    j = json.loads(glb[20:20 + n])
+    j["samplers"] = [{"magFilter": 9729, "minFilter": 9729, "wrapS": 33071, "wrapT": 33071}]
+    for t in j.get("textures", []):
+        t["sampler"] = 0
+    testo = json.dumps(j, separators=(",", ":")).encode()
+    testo += b" " * (-len(testo) % 4)
+    resto = glb[20 + n:]
+    return struct.pack("<4sII", b"glTF", 2, 20 + len(testo) + len(resto)) + struct.pack("<I4s", len(testo), b"JSON") + testo + resto
+
+
 def aggancia_visi(cfg, d: Path, v, f, foto: Path, viste, dillo) -> bool:
     """La sagoma mette la foto sul modello al centimetro; sui visi non basta: occhi e bocca cadevano accanto ai loro rilievi. Si trovano gli stessi
     punti del viso sulla foto e sul modello, e la foto si stira di quel poco che li fa coincidere. Riscrive foto_0.argb; senza visi non fa niente."""
@@ -254,14 +329,11 @@ def colora(cfg, d: Path, grezzo: Path, su: str, foto: list, viste: list, esce: P
     c, r = (z.min(0) + z.max(0)) / 2, float(np.ptp(z, axis=0).max()) / 2
     col = None
     if gia is not None:
-        g = trimesh.load(gia, force="mesh", process=False)
-        if (cg := colori(g)) is not None:
-            from scipy.spatial import cKDTree
-            _, k = cKDTree(np.asarray(g.vertices)).query(v, workers=-1)
-            col = cg[k]
+        g = trimesh.load(str(gia), file_type="glb", force="mesh", process=False)      # si chiama .glb.pronto
+        col = trasporta(g, m)
     scrivi_bin(d / "prima.bin", (z - c) / r, m.faces, col)
     for k, f in enumerate(foto):
-        scrivi_argb(d / f"foto_{k}.argb", senza_buchi_di_fondo(Image.open(f)))
+        scrivi_argb(d / f"foto_{k}.argb", sfrangia(senza_buchi_di_fondo(Image.open(f))))
     visi = False
     try:
         visi = aggancia_visi(cfg, d, (z - c) / r, np.asarray(m.faces), foto[0], viste, dillo)
@@ -269,17 +341,23 @@ def colora(cfg, d: Path, grezzo: Path, su: str, foto: list, viste: list, esce: P
         print(f"aggancio dei visi: {e}", flush=True)
     ris = esegui(cfg, d, "colora", dillo, viste=",".join(map(str, viste)), ombre=int(ombre), lato=4096)
     v2, f2, _ = leggi_bin(d / "leggera.bin")
-    uv = np.fromfile(d / "uv.f32", "<f4").reshape(-1, 2)
+    # ogni triangolo legge un soffio (0,7 pixel) dentro i suoi bordi: a cavallo si mescolava col vicino nell'atlante, e uscivano puntini scuri
+    t = np.fromfile(d / "uv.f32", "<f4").reshape(-1, 3, 2)
+    lati = np.linalg.norm(t - np.roll(t, -1, axis=1), axis=2)
+    p, q = t[:, 1] - t[:, 0], t[:, 2] - t[:, 0]
+    area = np.abs(p[:, 0] * q[:, 1] - p[:, 1] * q[:, 0])
+    raggio = area / np.maximum(lati.sum(1), 1e-9)
+    uv = (t + (t.mean(1, keepdims=True) - t) * np.minimum(.6, .7 / 4096 / np.maximum(raggio, 1e-9))[:, None, None]).reshape(-1, 2)
     normali = trimesh.Trimesh(v2, f2, process=False).vertex_normals[f2].reshape(-1, 3)
     z2 = v2[f2].reshape(-1, 3) * r + c
     if str(su).lower() == "y":
         z2, normali = su_y(z2), su_y(normali)
     jpg = d / "pelle.jpg"
-    leggi_argb(d / "pelle.argb").convert("RGB").save(jpg, quality=93)
+    pelle(leggi_argb(d / "pelle.argb")).save(jpg, quality=94, subsampling=0)
     mat = trimesh.visual.material.PBRMaterial(baseColorTexture=Image.open(jpg), metallicFactor=0.0, roughnessFactor=0.85)
     t = trimesh.Trimesh(z2, np.arange(len(z2)).reshape(-1, 3), vertex_normals=normali, process=False,
                         visual=trimesh.visual.TextureVisuals(uv=np.stack([uv[:, 0], 1 - uv[:, 1]], 1), material=mat))
-    esce.write_bytes(t.export(file_type="glb", include_normals=True))
+    esce.write_bytes(senza_mip(t.export(file_type="glb", include_normals=True)))
     for n in ("prima.bin", "leggera.bin", "uv.f32", "pelle.argb", "mappa.f32", *(f"foto_{k}.argb" for k in range(len(foto)))):
         (d / n).unlink(missing_ok=True)
     ris["visi"] = visi

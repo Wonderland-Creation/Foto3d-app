@@ -80,10 +80,12 @@ def build_engines():
         if isinstance(c, dict) and eid not in out:
             out[eid] = dict(c, kind="worker", worker=script, label=c.get("label", label), legacy=True)
     if officina.JAR.exists():       # quelli del telefono che non hanno bisogno della scheda video
-        for eid, label, note in (("busto", "Somiglianza – busto", "Un busto dai punti del viso · serve un viso di fronte · un minuto"),
-                                 ("mini", "Somiglianza – mini figura", "Testa somigliante su un corpo da statuina · serve un viso di fronte · un minuto"),
-                                 ("meccanico", "Pezzo meccanico", "Viti, dadi, perni e boccole visti di lato · scrivi la misura vera · pochi secondi")):
-            out[eid] = {"kind": "officina", "label": label, "note": note, "python": sys.executable, "up_axis": "z", "teste_a_parte": False, "del_telefono": True,
+        # «busto» e «mini» (Somiglianza) il server li sa fare, ma provati il 27/12/2026 escono peggio di Hunyuan e TRELLIS.2: si accendono solo
+        # con "officina": {"busto": {"enabled": true}} in config.json
+        for eid, label, note, acceso_di_serie in (("busto", "Somiglianza – busto", "Un busto dai punti del viso · serve un viso di fronte", False),
+                                                  ("mini", "Somiglianza – mini figura", "Testa somigliante su un corpo da statuina", False),
+                                                  ("meccanico", "Pezzo meccanico", "Viti, dadi, perni e boccole visti di lato · scrivi la misura vera", True)):
+            out[eid] = {"kind": "officina", "label": label, "note": note, "python": sys.executable, "up_axis": "z", "teste_a_parte": False, "del_telefono": True, "enabled": acceso_di_serie,
                         **((CFG.get("officina") or {}).get(eid) or {})}
     return out
 
@@ -834,14 +836,14 @@ def dopo_il_modello(j, c, d):
     """Teste, mani e colori chiesti a modello finito. Se non riesce resta il modello di prima, e gli avvisi dicono perché."""
     a = j.pop("azione")
     j["dopo"] = True
-    tempo, prima = j.get("generate_s"), j.get("raw", "grezzo.glb")
+    tempo, rifatte = j.get("generate_s"), False
     vecchi, j["avvisi_teste"] = [x for x in j.get("avvisi_teste") or [] if "a parte" not in x and "rifatt" not in x and "olori" not in x], []
     try:
         for cosa, f in (("teste", teste_a_parte_su), ("mani", mani_a_parte_su)):
             if a.get(cosa) and (nuova := f(j["id"], c, d, d / j.get("raw", "grezzo.glb"), chieste=True)):
-                j["raw"] = nuova.name
-        if a.get("colori") or j["raw"] != prima:
-            colora(j, c, d, chiesti=bool(a.get("colori")))
+                j["raw"], rifatte = nuova.name, True
+        if a.get("colori") or (rifatte and "modello_colori.glb" in j["result"]["files"]):     # la forma è cambiata: i colori vanno rimessi
+            colora(j, c, d, chiesti=True)
         j.update(step="Rifinitura e misure", progress=.96)
         j["avvisi_teste"] += vecchi
         j["result"] = rifinisci(j)
@@ -1039,6 +1041,23 @@ def motore_acceso(cmd, cwd, env, kw):
     return p
 
 
+def libera_ia():
+    """ALIAJ (Ollama) tiene il suo modello nella scheda video anche quando nessuno gli parla: prima di un modello 3D si fa uscire. Alla prossima
+    domanda si ricarica da solo. Se è spento non succede niente."""
+    if MAC or not CFG.get("libera_ia", True):
+        return
+    import urllib.request
+    apri = urllib.request.build_opener(urllib.request.ProxyHandler({})).open
+    try:
+        with apri("http://127.0.0.1:11434/api/ps", timeout=2) as r:
+            nomi = [x["name"] for x in json.load(r).get("models") or []]
+        for n in nomi:
+            apri(urllib.request.Request("http://127.0.0.1:11434/api/generate", json.dumps({"model": n, "keep_alive": 0}).encode(),
+                                        {"Content-Type": "application/json"}), timeout=15).close()
+    except Exception:
+        pass
+
+
 def lancia(jid, c, d, img=None, titolo="", testa=False):
     """Fa girare il motore su una foto e torna la mesh; l'avanzamento va nel lavoro [jid]. Errore se il motore si ferma."""
     j = jobs[jid]
@@ -1046,6 +1065,7 @@ def lancia(jid, c, d, img=None, titolo="", testa=False):
     primo = f"{titolo}: " if titolo else ""
     j["step"] = primo + "Avvio del motore"
     j.update(barra=False, eta_until=None)
+    libera_ia()
     env = dict(os.environ, PYTHONUNBUFFERED="1", PYTHONIOENCODING="utf-8")
     if WIN:   # i file provvisori dei motori stanno col server, non nella cartella temporanea di C:
         provv = ROOT / "cache" / "tmp"

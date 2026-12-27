@@ -113,23 +113,46 @@ object Officina {
     /**
      * Dove nessuna foto vede, il colore arriva lungo la superficie dalle parti viste più vicine: la nuca prende i capelli, il dietro del braccio la
      * pelle. L'app lascia grigio e ripete il davanti in trasparenza, che su un modello da guardare intero si vede.
+     * Quello che guarda dietro prende solo dai fianchi, dove la superficie gira: se no la schiena di chi tiene un mazzo di fiori viene verde.
      */
     private fun completa(m: Mesh, pc: PhotoColor): FloatArray {
         val nv = m.vCount; val nero = pc.apply(m.pos, FloatArray(nv * 3)); val bianco = pc.apply(m.pos, FloatArray(nv * 3) { 1f })
         val visto = FloatArray(nv) { 1f - (bianco[it * 3] - nero[it * 3]) }           // quanto il colore viene da una foto
-        val adj = Sculpt.adjacency(m); val c = FloatArray(nv * 3); val fermo = BooleanArray(nv) { visto[it] > 0.75f }; val passo = IntArray(nv) { -1 }
-        val coda = IntArray(nv); var n = 0
-        for (v in 0 until nv) if (fermo[v]) { for (k in 0..2) c[v * 3 + k] = nero[v * 3 + k] / visto[v]; passo[v] = 0; coda[n++] = v }
-        if (n == 0) return FloatArray(nv * 3) { 0.72f }
-        var t = 0
-        while (t < n) { val v = coda[t++]                                              // prima il colore del visto più vicino…
-            for (q in adj.vStart[v] until adj.vStart[v + 1]) { val w = adj.vNb[q]; if (passo[w] < 0) { passo[w] = passo[v] + 1; for (k in 0..2) c[w * 3 + k] = c[v * 3 + k]; coda[n++] = w } } }
-        for (v in 0 until nv) if (passo[v] < 0) for (k in 0..2) c[v * 3 + k] = 0.72f   // pezzi staccati che nessuna foto vede
-        for (g in 0 until 160) for (i0 in 0 until n) { val i = if (g % 2 == 0) i0 else n - 1 - i0; val v = coda[i]; if (fermo[v]) continue   // …poi si sfuma
-            val a = adj.vStart[v]; val b = adj.vStart[v + 1]; if (a == b) continue
-            for (k in 0..2) { var s = 0f; for (q in a until b) s += c[adj.vNb[q] * 3 + k]; c[v * 3 + k] += 1.6f * (s / (b - a) - c[v * 3 + k]) } }
+        val adj = Sculpt.adjacency(m); val nor = m.normals(); val g = Math.toRadians((pc.mainView()?.get(0) ?: -90f).toDouble()); val dx = Math.cos(g).toFloat(); val dy = Math.sin(g).toFloat()
+        val verso = FloatArray(nv) { nor[it * 3] * dx + nor[it * 3 + 1] * dy }         // 1 = guarda la foto principale, -1 = le dà le spalle
+        val c = FloatArray(nv * 3); val fermo = BooleanArray(nv) { visto[it] > 0.75f }; val preso = BooleanArray(nv); val ordine = IntArray(nv); var fatti = 0
+        // sul contorno la foto vede di taglio e pesa poco, ma è proprio da lì che il colore gira dietro
+        val fianco = BooleanArray(nv) { visto[it] > 0.12f && verso[it] < 0.55f }
+        for (v in 0 until nv) if (fermo[v] || fianco[v]) { for (k in 0..2) c[v * 3 + k] = nero[v * 3 + k] / visto[v]; preso[v] = true }
+        if (fermo.none { it }) return FloatArray(nv * 3) { 0.72f }
+        /** Dai semi, un anello alla volta, sui vertici che [dove] accetta. */
+        fun spandi(semi: (Int) -> Boolean, dove: (Int) -> Boolean) {
+            val coda = IntArray(nv); var n = 0; for (v in 0 until nv) if (preso[v] && semi(v)) coda[n++] = v
+            var t = 0
+            while (t < n) { val v = coda[t++]; for (q in adj.vStart[v] until adj.vStart[v + 1]) { val w = adj.vNb[q]
+                if (!preso[w] && dove(w)) { preso[w] = true; for (k in 0..2) c[w * 3 + k] = c[v * 3 + k]; coda[n++] = w; ordine[fatti++] = w } } }
+        }
+        spandi({ fianco[it] }, { verso[it] < 0f })
+        val dietro = BooleanArray(nv) { preso[it] && !fermo[it] && !fianco[it] }; spandi({ fermo[it] }, { verso[it] >= 0f }); spandi({ true }, { true })
+        for (v in 0 until nv) if (!preso[v]) for (k in 0..2) c[v * 3 + k] = 0.72f      // pezzi staccati che nessuna foto vede
+        for (giro in 0 until 240) for (i0 in 0 until fatti) { val v = ordine[if (giro % 2 == 0) i0 else fatti - 1 - i0]   // …poi si sfuma, senza mescolare davanti e dietro
+            var n = 0; var r = 0f; var ve = 0f; var bl = 0f
+            for (q in adj.vStart[v] until adj.vStart[v + 1]) { val w = adj.vNb[q]
+                if (dietro[v] && !fianco[w] && !dietro[w]) continue
+                r += c[w * 3]; ve += c[w * 3 + 1]; bl += c[w * 3 + 2]; n++ }
+            if (n > 0) { c[v * 3] += 1.6f * (r / n - c[v * 3]); c[v * 3 + 1] += 1.6f * (ve / n - c[v * 3 + 1]); c[v * 3 + 2] += 1.6f * (bl / n - c[v * 3 + 2]) } }
         for (k in c.indices) c[k] = c[k].coerceIn(0f, 1f)
         return c
+    }
+
+    /** I triangoli messi in fila per vicinanza: nell'atlante chi sta accanto ha quasi lo stesso colore, e una sbavatura di un pixel non si vede. */
+    private fun vicini(m: Mesh): Mesh {
+        val (a, b) = m.bounds(); val chiave = LongArray(m.tCount) { t -> var k = 0L
+            for (ax in 0..2) { val x = (m.pos[m.idx[t * 3] * 3 + ax] + m.pos[m.idx[t * 3 + 1] * 3 + ax] + m.pos[m.idx[t * 3 + 2] * 3 + ax]) / 3
+                val q = ((x - a[ax]) / (b[ax] - a[ax] + 1e-9f) * 511).toLong().coerceIn(0, 511); for (bit in 0 until 9) k = k or (((q shr bit) and 1L) shl (bit * 3 + ax)) }
+            (k shl 32) or t.toLong() }
+        chiave.sort(); val idx = IntArray(m.idx.size); for (i in chiave.indices) { val t = (chiave[i] and 0xFFFFFFFFL).toInt(); for (k in 0..2) idx[i * 3 + k] = m.idx[t * 3 + k] }
+        return Mesh(m.pos, idx, m.col)
     }
 
     /** Colori da una o più foto: foto_0 è la principale, viste = 0 non so, 1 sinistra, 2 destra, 3 dietro. Mesh con Z in alto, centrata, raggio 1. */
@@ -141,6 +164,7 @@ object Officina {
         val stimati = m.col != null; var base = m.col ?: FloatArray(m.pos.size) { 0.72f }
         val foto = viste.mapIndexed { k, t -> val b = immagine("foto_$k.argb"); PhotoColor.Photo(b, Segmenter.prepare(b), 1f, isMain = k == 0, tag = t) }
         val pc = PhotoColor(foto, 2.5f * 2f / 256, si("ombre", true), mainAngles = (0 until 8).toList(), estimatedBase = stimati, fillBack = false)
+        pc.triangles = m.idx
         pc.prime(m.pos, base) { a, n -> avanza("Allineo la foto ${minOf(a + 1, n)} di $n", 0.05f + 0.35f * a / n) }
         if (pc.fittedCount == 0) throw IllegalStateException("Nessuna foto combacia con il modello: i colori non si possono prendere.")
         val fits = pc.allFits().associate { foto.indexOf(it.photo) to it }
@@ -155,7 +179,7 @@ object Officina {
         if (!stimati) base = completa(m, pc)
         m.col = pc.apply(m.pos, base)
         avanza("Preparo la pelle del modello", 0.48f)
-        val leggera = if (m.tCount > quanti) Decimate.run(m, quanti).mesh else m
+        val leggera = vicini(if (m.tCount > quanti) Decimate.run(m, quanti).mesh else m)
         val lato = i("lato", 4096); val s = pc.texelSampler(m.pos, base)
         val at = Textured.bake(leggera, m, lato, s) { p -> avanza("Coloro ogni punto alla definizione della foto", 0.5f + 0.45f * p) }
         scrivi(at.argb, lato, lato, "pelle.argb")
