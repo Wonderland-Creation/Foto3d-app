@@ -92,14 +92,7 @@ class TripoSgEngine private constructor(ctx: Context) {
         OrtSession.SessionOptions().apply {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             setIntraOpNumThreads(threads)
-            if (lean) {
-                // il pre-impacchettamento crea una SECONDA copia dei pesi (6 GB + 6 GB per la piena precisione):
-                // è questa copia che faceva chiudere l'app. Senza, i pesi esterni restano mappati dal file.
-                runCatching { addConfigEntry("session.disable_prepacking", "1") }
-                // niente arena (non trattiene i blocchi liberati) e niente schema di memoria (non prealloca il picco)
-                runCatching { setCPUArenaAllocator(false) }
-                runCatching { setMemoryPatternOptimization(false) }
-            } else if (accel == "xnnpack") {
+            if (!lean && accel == "xnnpack") {
                 // XNNPACK (sperimentale): esegue moltiplicazioni e convoluzioni con codice ARM ottimizzato; quello che non
                 // sa fare resta alla CPU normale. Se non parte, si resta sulla CPU senza errori. (Duplica i pesi: mai in LEAN.)
                 runCatching { addXnnpack(mapOf("intra_op_num_threads" to threads.toString())) }
@@ -107,7 +100,8 @@ class TripoSgEngine private constructor(ctx: Context) {
         }
 
     private inline fun <T> session(name: String, lean: Boolean = false, block: (OrtSession) -> T): T {
-        val s = env.createSession(f(name).path, options(lean = lean))
+        // snella: senza la SECONDA copia dei pesi (6 GB + 6 GB per la piena precisione), quella che faceva chiudere l'app
+        val s = env.lightSession(f(name), options(lean = lean), lean)
         try { return block(s) } finally { s.close() }
     }
 
@@ -134,7 +128,7 @@ class TripoSgEngine private constructor(ctx: Context) {
 
     fun encode(px: FloatArray): Cond {
         val s = (meta?.optJSONObject("image")?.optJSONArray("size")?.optInt(0, 224) ?: 224).toLong()
-        return session("image_encoder.onnx") { ses ->
+        return session("image_encoder.onnx", lean = true) { ses ->
             OnnxTensor.createTensor(env, FloatBuffer.wrap(px), longArrayOf(1, 3, s, s)).use { t ->
                 Stop.run(ses, mapOf("pixel_values" to t)).use { r ->
                     val o = r[0] as OnnxTensor
@@ -148,7 +142,7 @@ class TripoSgEngine private constructor(ctx: Context) {
     /** «Impronta» di più immagini con una sola sessione: primo gettone del lettore, normalizzato (per la libreria). */
     fun embeddings(pxs: List<FloatArray>): List<FloatArray> {
         val sz = (meta?.optJSONObject("image")?.optJSONArray("size")?.optInt(0, 224) ?: 224).toLong()
-        return session("image_encoder.onnx") { ses ->
+        return session("image_encoder.onnx", lean = true) { ses ->
             pxs.map { px ->
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(px), longArrayOf(1, 3, sz, sz)).use { t ->
                     Stop.run(ses, mapOf("pixel_values" to t)).use { r ->
@@ -262,8 +256,7 @@ class TripoSgEngine private constructor(ctx: Context) {
         val shapeX = longArrayOf(1, tokens.toLong(), c.toLong())
         val shapeX2 = longArrayOf(2, tokens.toLong(), c.toLong())
         val g = guidance
-        // pesi compatti (16 bit): il grafo col giusto ordine, così non si rileggono dalla flash a ogni passo
-        session(OnnxOrder.ready(f(fileOf(t0))).name, t0.lean) { ses ->
+        session(fileOf(t0), t0.lean) { ses ->
             fun runT(lat: FloatArray, ls: LongArray, ts: FloatArray, cnd: OnnxTensor): FloatArray =
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(lat), ls).use { tx ->
                     OnnxTensor.createTensor(env, FloatBuffer.wrap(ts), longArrayOf(ts.size.toLong())).use { tt ->
@@ -319,7 +312,7 @@ class TripoSgEngine private constructor(ctx: Context) {
 
     fun memory(latent: FloatArray): Memory {
         val tokens = latent.size / channels
-        return session("vae_latents.onnx") { ses ->
+        return session("vae_latents.onnx", lean = true) { ses ->
             OnnxTensor.createTensor(env, FloatBuffer.wrap(latent), longArrayOf(1, tokens.toLong(), channels.toLong())).use { t ->
                 Stop.run(ses, mapOf("latents" to t)).use { r ->
                     val names = ArrayList<String>(); val data = ArrayList<FloatArray>(); val shapes = ArrayList<LongArray>()

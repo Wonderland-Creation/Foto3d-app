@@ -75,7 +75,8 @@ class NormalEngine(private val dir: File) {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
         }
-        val ses = env.createSession(spec.file.path, opts)
+        // Sapiens (1,4 GB) aperta normalmente arrivava a 5,2 GB, così a 3,2; MoGe-2 coi pesi pre-impacchettati va più svelta
+        val ses = env.lightSession(spec.file, opts, lean = spec.file.length() > 1_000_000_000)
         try {
             progress("Normali dalla foto (IA): figura intera…")
             val main = run1(ses, spec, px, pw, ph, box)

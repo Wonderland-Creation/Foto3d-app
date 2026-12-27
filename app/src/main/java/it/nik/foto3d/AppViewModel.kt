@@ -254,8 +254,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val meta = JSONObject(mf.readText())
                 val files = meta.getJSONObject("files").keys().asSequence().toList()
                 for ((i, f) in files.withIndex()) {
-                    val mb = meta.getJSONObject("files").optLong(f) / 1_000_000
-                    withContext(Dispatchers.Main) { imageModelMsg = "Scarico $f ($mb MB)…" }
+                    val size = meta.getJSONObject("files").optLong(f, -1)
+                    if (File(images.dir, f).length() == size) continue  // già scaricato (download ripreso)
+                    withContext(Dispatchers.Main) { imageModelMsg = "Scarico $f (${size / 1_000_000} MB)…" }
                     c.download("$pre/$f", File(images.dir, f)) { p ->
                         viewModelScope.launch(Dispatchers.Main) { imageModelDl = (i + p) / files.size }
                     }
@@ -325,7 +326,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                             genBusy = (k + p) / count; genStep = if (count > 1) "Variante ${k + 1} di $count · $s" else s
                         }
                     }
-                    if (quality) awaitMemory(File(images.dir, "unet_lcm.onnx").length() / 1_000_000, "") { msg ->
+                    awaitMemory(ImageEngine.NEED_MB, "") { msg ->
                         viewModelScope.launch(Dispatchers.Main) { genStep = msg }
                     }
                     val bmp = if (quality) images.generateLcm(prompt, seed + k * 7919L, steps, hq, negative, negK, onProgress)
@@ -496,6 +497,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     withContext(Dispatchers.Main) { mvStep = "Scontorno il soggetto…" }
                     Segmenter.subjects(photo).all ?: throw Exception("scontorno non riuscito: prova con un soggetto su fondo semplice")
                 }
+                while (!heavyTurn.tryLock()) {
+                    if (mvStop) throw InterruptedException()
+                    heavyNow?.let { (_, name) -> withContext(Dispatchers.Main) { mvStep = "In coda: aspetto che finisca «$name»…" } }
+                    delay(1000)
+                }
+                try {
+                heavyNow = "" to "Sei viste"
                 awaitMemory(multiView.needMb, "") { msg -> viewModelScope.launch(Dispatchers.Main) { mvStep = msg } }
                 val t0 = System.currentTimeMillis()
                 val (prepared, views) = multiView.generate(cut, steps, seed, { p, s ->
@@ -519,6 +527,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     mvSource = src; mvViews.clear(); mvViews.addAll(files)
                     mvBusy = null; mvStep = "Sei viste fatte in ${fmtTime(secs)} · $steps passi"
                 }
+                } finally { heavyNow = null; heavyTurn.unlock() }
             } catch (e: Throwable) {
                 withContext(Dispatchers.Main) {
                     mvBusy = null
@@ -725,12 +734,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // «Ferma» dalla notifica: ferma il calcolo del telefono in corso
         ComputeService.onStop = { viewModelScope.launch(Dispatchers.Main) {
             if (mvBusy != null) stopViews()
-            jobs.values.firstOrNull { it.isRunning && it.isPhone && it.id !in stopping }?.let { stopJob(it.id) }
+            phoneJobNow()?.takeIf { it.id !in stopping }?.let { stopJob(it.id) }
         } }
         // calcolo in secondo piano: finché il telefono lavora c'è un servizio in primo piano con la notifica
         viewModelScope.launch {
             snapshotFlow {
-                val run = jobs.values.firstOrNull { it.isRunning && it.isPhone }
+                val run = phoneJobNow()
                 val mac = jobs.values.firstOrNull { it.isRunning && !it.isPhone && isComputing(it.id) }
                 val gb = genBusy
                 when {
@@ -1001,11 +1010,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val c = MacClient(sgUrl)
                 sg.dir.mkdirs()
                 val mf = File(sg.dir, "meta.download.json")
+                // conversione installata o, se un'installazione si è interrotta, quella che si stava scaricando
+                val had = sg.meta ?: runCatching { JSONObject(mf.readText()) }.getOrNull()
                 c.download("/meta.json", mf)
                 val meta = JSONObject(mf.readText())
                 val sizes = meta.optJSONObject("files") ?: JSONObject()
-                // stessa conversione già installata? allora i file completi non si riscaricano; se è nuova, tutto da capo
-                val same = sg.meta?.optLong("version", -1L) == meta.optLong("version", -2L)
+                // la stessa? allora i file completi non si riscaricano; se è nuova, tutto da capo
+                val same = had?.optLong("version", -1L) == meta.optLong("version", -2L)
                 val fp = meta.optJSONObject("transformer_fp32")
                 // l'8 bit veloce (MatMulNBits) sostituisce il vecchio 8 bit quando la release lo ha: stessa fedeltà, calcolo a 8 bit
                 val q8 = meta.optJSONObject("transformer_q8n") ?: meta.optJSONObject("transformer_q8")
@@ -1051,8 +1062,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val total = all.sumOf { sizes.optLong(it) }.coerceAtLeast(1)
                 val free = android.os.StatFs(sg.dir.path).availableBytes
-                if (free < total + 500_000_000L) throw Exception("Spazio libero insufficiente: servono circa " +
-                    "${(total + 500_000_000L) / 1_000_000_000} GB, liberi ${free / 1_000_000_000} GB.")
+                // quello che c'è già (file completi, a metà o pezzi già riuniti) non occupa altro spazio
+                val need = total - (sg.dir.listFiles()?.filter { x -> all.any { x.name.startsWith(it.substringBefore(".part")) } }?.sumOf { it.length() } ?: 0L)
+                    .coerceAtMost(total) + 500_000_000L +
+                    (all.filter { ".part" in it }.maxOfOrNull { sizes.optLong(it) } ?: 0L)  // mentre si riunisce, un pezzo sta due volte sul disco
+                if (free < need) throw Exception("Spazio libero insufficiente: servono circa ${need / 1_000_000_000} GB, liberi ${free / 1_000_000_000} GB.")
                 var done = 0L
                 fun fetch(name: String, dest: File, label: String) {
                     val size = sizes.optLong(name)
@@ -1070,10 +1084,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     val data = File(sg.dir, dataName)
                     val expected = ps.sumOf { sizes.optLong(it) }
                     if (!same || data.length() != expected) {
-                        data.delete()
+                        // pezzi già riuniti prima di un'interruzione: si tengono quelli interi, l'ultimo a metà si taglia via
+                        var k = 0; var ok = 0L
+                        while (same && k < ps.size && ok + sizes.optLong(ps[k]) <= data.length()) ok += sizes.optLong(ps[k++])
+                        if (data.exists()) java.io.RandomAccessFile(data, "rw").use { it.setLength(ok) }
+                        done += ok
                         for ((i, pn) in ps.withIndex()) {
+                            if (i < k) continue
                             val tmp = File(sg.dir, pn)
-                            fetch(pn, tmp, "$label, pezzo ${i + 1} di ${ps.size}")
+                            if (same && tmp.length() == sizes.optLong(pn)) done += tmp.length()
+                            else fetch(pn, tmp, "$label, pezzo ${i + 1} di ${ps.size}")
                             java.io.FileOutputStream(data, true).use { out -> tmp.inputStream().use { it.copyTo(out, 1 shl 20) } }
                             tmp.delete()
                         }
@@ -1806,9 +1826,20 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Avvia il calcolo di un lavoro in modo che si possa fermare: la coroutine è registrata e porta l'id del
      * lavoro (Stop.tag), così «Ferma» interrompe anche il passo dell'IA in corso. Se il lavoro è in arresto non parte.
      */
-    private fun work(id: String, dispatcher: kotlin.coroutines.CoroutineContext, block: suspend CoroutineScope.() -> Unit) {
+    private fun work(id: String, dispatcher: kotlin.coroutines.CoroutineContext, heavy: Boolean = false, block: suspend CoroutineScope.() -> Unit) {
         if (id in stopping) return
-        val w = viewModelScope.launch(dispatcher + Stop.tag(id), block = block)
+        val w = viewModelScope.launch(dispatcher + Stop.tag(id)) {
+            if (!heavy) { block(); return@launch }
+            if (!heavyTurn.tryLock()) {
+                // il lavoro stesso può avere ancora il turno (teste e mani subito dopo la forma): allora non c'è niente da dire
+                heavyNow?.takeIf { it.first != id }?.let { (_, name) ->
+                    withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = "In coda: aspetto che finisca «$name»…")) } }
+                }
+                heavyTurn.lock()
+            }
+            heavyNow = id to jobs[id]?.name.orEmpty()
+            try { block() } finally { heavyNow = null; heavyTurn.unlock() }
+        }
         workers[id] = w
         viewModelScope.launch(Dispatchers.Main) { workTick++ }
         w.invokeOnCompletion {
@@ -1817,6 +1848,16 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (id in stopping && workers[id] == null) viewModelScope.launch(Dispatchers.Main) { finishStop(id) }
         }
     }
+
+    /**
+     * I motori 3D del telefono girano uno alla volta: due insieme non stanno nella memoria, e il secondo dopo 20 minuti
+     * d'attesa finiva in errore. Chi arriva dopo resta «In coda», in ordine d'arrivo, e si può fermare.
+     */
+    private val heavyTurn = kotlinx.coroutines.sync.Mutex()
+    /** Chi ha il turno: id e nome. */
+    @Volatile private var heavyNow: Pair<String, String>? = null
+    /** Lavoro del telefono da mostrare (e fermare) dalla notifica: quello che calcola davvero, non quello in coda. */
+    private fun phoneJobNow(): Job? = jobs.values.filter { it.isRunning && it.isPhone }.let { r -> r.firstOrNull { !it.step.startsWith("In coda") } ?: r.firstOrNull() }
 
     /** Il lavoro ha un calcolo vivo in questa sessione dell'app? */
     fun isComputing(id: String): Boolean { workTick; return workers[id]?.isActive == true }
@@ -2485,7 +2526,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * solo la rifinitura; latente finito → superficie; passi a metà → riparte dal passo salvato.
      */
     private fun runSg(id: String) {
-        work(id, Dispatchers.Default) {
+        work(id, Dispatchers.Default, heavy = true) {
             val t0 = System.currentTimeMillis()
             try {
                 val dir = store.dir(id)
@@ -2964,7 +3005,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }.getOrNull()
 
     private fun runPhone(id: String, res: Int? = null, allowParts: Boolean = true) {
-        work(id, Dispatchers.Default) {
+        work(id, Dispatchers.Default, heavy = true) {
             val t0 = System.currentTimeMillis()
             try {
                 val dir = store.dir(id)
@@ -2986,6 +3027,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         jobs[id]?.let { update(it.copy(segmented = prep.segmented)) }
                         step(id, "Analisi dell'immagine (IA)…")
                     }
+                    // si aspetta la memoria al massimo un minuto, poi si prova lo stesso
+                    awaitMemory(TripoEngine.NEED_MB, "", giveUpSec = 60) { msg -> viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = msg), false) } } }
                     engine.encode(prep.input).also { c ->
                         TripoEngine.saveFloats(File(dir, "codes.bin"), c.data)
                         File(dir, "codes.json").writeText(JSONArray(c.shape.toList()).toString())
@@ -4072,7 +4115,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (id in stopping) return
         update(j.copy(status = "running", step = "Cerco testa e mani…", error = null))
         val sym = partsSymmetry
-        work(id, Dispatchers.Default) {
+        work(id, Dispatchers.Default, heavy = true) {
             val t0 = System.currentTimeMillis()
             val closers = ArrayList<AutoCloseable>()
             try {
@@ -4465,10 +4508,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             "Disegno l'oggetto…", params = Params(flatBase = false, up = defaultUp()))
         store.dir(id).mkdirs()
         viewModelScope.launch(Dispatchers.Main) { update(job) }
-        work(id, Dispatchers.Default) {
+        work(id, Dispatchers.Default, heavy = true) {
             try {
                 val sp = PromptParser.split(PromptTranslator.toEnglish(text).text)
                 val neg = if (sp.negatives.isEmpty()) "" else sp.negatives.joinToString(", ") + ", " + PromptParser.defaultNegative("3d")
+                awaitMemory(ImageEngine.NEED_MB, "") { msg -> viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { update(it.copy(step = msg), false) } } }
                 val bmp = if (useQuality && images.lcmReady)
                     images.generateLcm(ImageEngine.forObject(sp.positive), System.currentTimeMillis(), lcmSteps, useHq && images.hqReady, neg, negStrength) { p, _ -> prog(id, p) }
                 else images.generate(ImageEngine.forObject(sp.positive), System.currentTimeMillis(), false, neg, 0.7f * negStrength) { p, _ -> prog(id, p) }

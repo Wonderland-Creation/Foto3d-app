@@ -108,23 +108,42 @@ class MacClient(private val baseUrl: String, private val code: String = "") {
 
     fun status(remoteId: String): JSONObject = JSONObject(get("$base/api/jobs/$remoteId"))
 
+    /**
+     * Scarica in un file .part, che prende il nome giusto solo alla fine. Se si interrompe, la volta dopo riprende da dove
+     * era arrivato; se nel frattempo il file sul server è cambiato, o il server non sa riprendere, ricomincia.
+     */
     fun download(path: String, dest: File, progress: (Float) -> Unit = {}) {
-        slow.newCall(request("$base$path").build()).execute().use { r ->
-            if (!r.isSuccessful) throw failure(r, r.body?.string().orEmpty())
-            val body = r.body ?: throw IOException("Risposta vuota")
-            val total = body.contentLength()
-            val tmp = File(dest.path + ".part")
-            body.byteStream().use { inp ->
-                tmp.outputStream().use { out ->
-                    val buf = ByteArray(1 shl 16); var done = 0L; var last = 0L
-                    while (true) {
-                        val k = inp.read(buf); if (k < 0) break
-                        out.write(buf, 0, k); done += k
-                        if (total > 0 && done - last > (1 shl 20)) { last = done; progress(done.toFloat() / total) }
+        val tmp = File(dest.path + ".part"); val tag = File(dest.path + ".part.etag")
+        fun restart() { tmp.delete(); tag.delete(); download(path, dest, progress) }
+        // un pezzo già scaricato vale solo se si sa di quale versione del file era (ETag)
+        val had = if (tag.exists()) tag.readText() else ""
+        val from = if (had.isNotEmpty()) tmp.length() else 0L
+        val req = request("$base$path").header("Accept-Encoding", "identity").apply { if (from > 0) header("Range", "bytes=$from-") }.build()
+        slow.newCall(req).execute().use { r ->
+            // c'era già tutto (chiuso fra l'ultimo byte e il cambio di nome), oppure il pezzo non va più bene
+            if (from > 0 && r.code == 416) { if (r.header("Content-Range") != "bytes */$from") return restart() }
+            else {
+                if (!r.isSuccessful) throw failure(r, r.body?.string().orEmpty())
+                val resumed = r.code == 206
+                if (resumed && r.header("ETag") != had) return restart()  // sul server c'è un file nuovo
+                val etag = r.header("ETag").orEmpty()
+                if (!resumed) { tmp.delete(); if (etag.isEmpty()) tag.delete() else tag.writeText(etag) }
+                val body = r.body ?: throw IOException("Risposta vuota")
+                var done = if (resumed) from else 0L
+                val total = body.contentLength().let { if (it < 0) it else it + done }
+                body.byteStream().use { inp ->
+                    java.io.FileOutputStream(tmp, resumed).use { out ->
+                        val buf = ByteArray(1 shl 16); var last = 0L
+                        while (true) {
+                            val k = inp.read(buf); if (k < 0) break
+                            out.write(buf, 0, k); done += k
+                            if (total > 0 && done - last > (1 shl 20)) { last = done; progress(done.toFloat() / total) }
+                        }
                     }
                 }
             }
             if (!tmp.renameTo(dest)) { dest.delete(); tmp.renameTo(dest) }
+            tag.delete()
         }
     }
 

@@ -282,7 +282,7 @@ converte i pesi float16 in float32 al caricamento e la memoria tornerebbe ~5,8 G
 16 bit in memoria (stesso trucco dell'8 bit), e un intero a 16 bit per canale è più preciso del float16 sul peso.
 I dati superano i 2 GB di un file di release: sono in pezzi `transformer_q16.partN.data` che l'app riunisce.
 Gira sempre in modalità snella: in modalità normale il picco al caricamento arrivava a ~1,7× i pesi e HyperOS chiudeva l'app.
-Prima di aprirlo l'app riordina il grafo (`engine/OnnxOrder.kt`, meno di 1 MB, i pesi non si riscaricano): ONNX Runtime
+Prima di aprirlo l'app riordina il grafo (`engine/OnnxLight.kt`, meno di 1 MB, i pesi non si riscaricano): ONNX Runtime
 riportava a 32 bit ~3 GB di pesi tutti all'inizio di ogni chiamata, e per farci stare quelli Android buttava fuori i pesi
 compatti, riletti poi dalla flash a ogni passo. Ora una matrice alla volta: memoria di lavoro da 4,1 a 1,8 GB, forma identica al bit.
 
@@ -449,6 +449,27 @@ Codice in `engine/Likeness.kt` (Kotlin puro, provato anche sul PC).
   MoGe-2 viene meglio che con Sapiens (non commerciale), che resta solo di riserva e non si scarica più.
 - **Banco**: «Banco del rilievo» (`tools/bench/bench_rilievo.py`) usa il codice vero dell'app, non una copia
   (`tools/bench/cli/Banco.kt`), e fra i soggetti ci sono pezzi senza viso.
+
+## Memoria degli altri motori e lavori in coda (27 dicembre 2026)
+I motori con i pesi dentro il file .onnx (TripoSR, lettore d'immagine e decoder di TripoSG, generatore di immagini, sei
+viste, normali, scontorno) tenevano in memoria una o due copie dei pesi. Ora `engine/OnnxLight.kt` scrive accanto un grafo
+piccolo (`*.ord.onnx`, pochi MB) i cui pesi puntano dentro il file scaricato, e `lightSession` apre quello; se non va, apre
+l'originale. Picchi misurati su ARM (4 core, ORT 1.32), stessi risultati:
+
+| Motore | Prima | Ora |
+|---|---|---|
+| TripoSR, analisi della foto | 3,7 GB | 2,1 GB |
+| TripoSG, lettore d'immagine | 2,0 GB | 0,06 GB |
+| TripoSG, preparazione del decoder | 1,3 GB | 0,5 GB |
+| Immagini, disegnatore veloce | 1,6 GB | 0,3 GB |
+| Immagini, disegnatore di qualità | 1,9 GB | 0,9 GB |
+| Immagini, decoder di qualità | 1,6 GB | 1,0 GB |
+| Normali Sapiens | 5,2 GB | 3,2 GB |
+
+- I motori 3D girano uno alla volta (`heavyTurn` in AppViewModel): il secondo lavoro resta «In coda». Prima partivano
+  insieme, e quello che aspettava memoria dopo 20 minuti finiva in errore.
+- Gli scaricamenti interrotti riprendono da dove erano arrivati (`MacClient.download`: Range + ETag).
+- La CPU resta accesa per 6 ore dall'ultimo avanzamento, non dall'inizio del lavoro.
 
 ## Memoria del trasformatore TripoSG: la catena di ripiego
 La scelta del livello è in `engine/SgTierPolicy.kt` (Kotlin puro, provata in `app/src/test`):

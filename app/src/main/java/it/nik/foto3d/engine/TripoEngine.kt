@@ -15,7 +15,6 @@ import java.nio.channels.FileChannel
 class TripoEngine private constructor(ctx: Context) {
     val dir = File(ctx.filesDir, "models")
     private val env: OrtEnvironment = OrtEnvironment.getEnvironment()
-    private var enc: OrtSession? = null
     private var dec: OrtSession? = null
 
     val meta: JSONObject? get() = File(dir, "meta.json").takeIf { it.exists() }?.let { JSONObject(it.readText()) }
@@ -35,14 +34,14 @@ class TripoEngine private constructor(ctx: Context) {
         dec ?: env.createSession(File(dir, "decoder.onnx").path, options()).also { dec = it }
 
     /** Ricarica dopo un nuovo download del modello. */
-    @Synchronized fun reset() { enc?.close(); dec?.close(); enc = null; dec = null }
+    @Synchronized fun reset() { dec?.close(); dec = null }
 
     class Codes(val data: FloatArray, val shape: LongArray)
 
     @Synchronized fun encode(input: FloatArray): Codes {
         val s = imageSize.toLong()
-        // l'encoder pesa ~1,5 GB: lo si carica, si usa e si libera
-        val session = enc ?: env.createSession(File(dir, "encoder.onnx").path, options())
+        // l'encoder pesa ~1,7 GB: si apre senza copiarlo in memoria, si usa una volta e si chiude
+        val session = env.lightSession(File(dir, "encoder.onnx"), options(), lean = true)
         try {
             OnnxTensor.createTensor(env, FloatBuffer.wrap(input), longArrayOf(1, s, s, 3)).use { t ->
                 Stop.run(session, mapOf("image" to t)).use { r ->
@@ -52,7 +51,7 @@ class TripoEngine private constructor(ctx: Context) {
                     return Codes(arr, out.info.shape)
                 }
             }
-        } finally { session.close(); enc = null }
+        } finally { session.close() }
     }
 
     /** Valuta il decoder su punti (xyz piatti, coordinate modello). Ritorna densità e colori. */
@@ -104,6 +103,9 @@ class TripoEngine private constructor(ctx: Context) {
     }
 
     companion object {
+        /** Memoria di lavoro dell'analisi della foto (MB, misurata su ARM): il picco è all'apertura. */
+        const val NEED_MB = 2100L
+
         @Volatile private var inst: TripoEngine? = null
         fun get(ctx: Context): TripoEngine = inst ?: synchronized(this) {
             inst ?: TripoEngine(ctx.applicationContext).also { inst = it }

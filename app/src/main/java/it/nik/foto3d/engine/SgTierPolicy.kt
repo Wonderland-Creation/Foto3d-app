@@ -74,7 +74,7 @@ object SgTierPolicy {
     fun needMb(t: Tier, weightsMb: (Tier) -> Long): Long = when (t) {
         Tier.FP32 -> 2 * weightsMb(t) + 1200
         Tier.FP32_LEAN -> 2500L
-        // snello: pesi mappati + una matrice dequantizzata alla volta (vero solo col grafo di OnnxOrder) + attivazioni
+        // snello: pesi mappati + una matrice dequantizzata alla volta (vero solo col grafo di OnnxLight) + attivazioni
         // di una chiamata da 1. Misurato: 1,8 GB di lavoro oltre ai pesi, che Android può rileggere dal file se mancano
         Tier.Q16 -> weightsMb(t) * 6 / 5 + 900
         else -> weightsMb(t) + 900

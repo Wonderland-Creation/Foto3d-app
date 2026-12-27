@@ -42,19 +42,13 @@ class MultiViewEngine private constructor(ctx: Context) {
     val needMb: Long get() = File(dir, "unet_mv.onnx").length() / 1_000_000 + 2500
 
     /**
-     * lean = come TripoSG 16 bit: niente seconda copia pre-impacchettata dei pesi int8, niente arena (che tiene i
-     * blocchi liberati) e niente schema di memoria (che prealloca il picco). Con le opzioni normali l'UNet a 6 viste
-     * saturava la RAM: Android rallentava tutto, anche l'interfaccia, e mostrava «Foto3D non risponde».
+     * Le reti si aprono tutte «snelle» (vedi lightSession): con le opzioni normali l'UNet a 6 viste saturava la RAM,
+     * Android rallentava tutto, anche l'interfaccia, e mostrava «Foto3D non risponde».
      * Thread: due core restano liberi per l'interfaccia e per il sistema.
      */
-    private fun options(lean: Boolean = false) = OrtSession.SessionOptions().apply {
+    private fun options() = OrtSession.SessionOptions().apply {
         setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
         setIntraOpNumThreads((Runtime.getRuntime().availableProcessors() - 2).coerceIn(2, 6))
-        if (lean) {
-            runCatching { addConfigEntry("session.disable_prepacking", "1") }
-            runCatching { setCPUArenaAllocator(false) }
-            runCatching { setMemoryPatternOptimization(false) }
-        }
     }
 
     /**
@@ -132,7 +126,7 @@ class MultiViewEngine private constructor(ctx: Context) {
         val ctxShape = longArrayOf(1, ctxLen.toLong(), ctxDim.toLong())
 
         progress(0.02f, "Leggo l'immagine…")
-        val refLat = env.createSession(File(dir, "vae_encoder_mv.onnx").path, options()).use { s ->
+        val refLat = env.lightSession(File(dir, "vae_encoder_mv.onnx"), options(), lean = true).use { s ->
             OnnxTensor.createTensor(env, FloatBuffer.wrap(img), longArrayOf(1, 3, size.toLong(), size.toLong())).use { t ->
                 s.run(mapOf("image" to t)).use { out(it, 0) }
             }
@@ -140,7 +134,7 @@ class MultiViewEngine private constructor(ctx: Context) {
         if (stop()) throw InterruptedException()
 
         progress(0.04f, "Memorizzo la figura…")
-        var refs: List<FloatArray> = env.createSession(File(dir, "unet_ref_mv.onnx").path, options(lean = true)).use { s ->
+        var refs: List<FloatArray> = env.lightSession(File(dir, "unet_ref_mv.onnx"), options(), lean = true).use { s ->
             OnnxTensor.createTensor(env, FloatBuffer.wrap(refLat), longArrayOf(1, 4, lat.toLong(), lat.toLong())).use { l ->
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(txt, 0, nCtx).slice(), ctxShape).use { c ->
                     s.run(mapOf("latent" to l, "context" to c)).use { r ->
@@ -161,7 +155,7 @@ class MultiViewEngine private constructor(ctx: Context) {
         progress(0.06f, "Carico il disegnatore delle viste…")
         val tensors = ArrayList<OnnxTensor>()
         try {
-            env.createSession(File(dir, "unet_mv.onnx").path, options(lean = true)).use { s ->
+            env.lightSession(File(dir, "unet_mv.onnx"), options(), lean = true).use { s ->
                 val ctxPos = OnnxTensor.createTensor(env, FloatBuffer.wrap(txt, 0, nCtx).slice(), ctxShape).also { tensors.add(it) }
                 val ctxNeg = OnnxTensor.createTensor(env, FloatBuffer.wrap(txt, nCtx, nCtx).slice(), ctxShape).also { tensors.add(it) }
                 val refT = refs.mapIndexed { j, r -> OnnxTensor.createTensor(env, FloatBuffer.wrap(r), refShapes[j]).also { tensors.add(it) } }
@@ -199,7 +193,7 @@ class MultiViewEngine private constructor(ctx: Context) {
 
         progress(0.92f, "Sviluppo le viste…")
         val per = 4 * lat * lat
-        val views = env.createSession(File(dir, "vae_decoder_mv.onnx").path, options()).use { s ->
+        val views = env.lightSession(File(dir, "vae_decoder_mv.onnx"), options(), lean = true).use { s ->
             List(nv) { v ->
                 progress(0.92f + 0.08f * v / nv, "Sviluppo la vista ${v + 1} di $nv…")
                 val z = x.copyOfRange(v * per, (v + 1) * per)

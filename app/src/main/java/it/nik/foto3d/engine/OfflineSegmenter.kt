@@ -40,10 +40,10 @@ object OfflineSegmenter {
         if (!available) return null
         val env = OrtEnvironment.getEnvironment()
         // sessione aperta e chiusa ogni volta: ~200 MB che non devono restare occupati mentre gira TripoSG
-        val ses = env.createSession(f.path, OrtSession.SessionOptions().apply {
+        val ses = env.lightSession(f, OrtSession.SessionOptions().apply {
             setOptimizationLevel(OrtSession.SessionOptions.OptLevel.ALL_OPT)
             setIntraOpNumThreads(Runtime.getRuntime().availableProcessors().coerceIn(2, 6))
-        })
+        }, lean = true)
         try { return infer(ses, env, photo) } finally { ses.close() }
     }
 

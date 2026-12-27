@@ -23,8 +23,6 @@ import androidx.core.content.ContextCompat
  * Non fa calcoli: il lavoro resta nel ViewModel, che vive quanto il processo (vedi Foto3DApp).
  */
 class ComputeService : Service() {
-    private var wake: PowerManager.WakeLock? = null
-
     override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
@@ -48,7 +46,7 @@ class ComputeService : Service() {
         if (wake == null) {
             wake = (getSystemService(POWER_SERVICE) as PowerManager)
                 .newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "Foto3D:calcolo")
-                .apply { setReferenceCounted(false); acquire(6 * 60 * 60 * 1000L) }  // tetto di sicurezza: 6 ore
+                .apply { setReferenceCounted(false); acquire(AWAKE_MS) }
         }
         return START_NOT_STICKY  // se il sistema uccide il processo, il lavoro è perso comunque: non ripartire vuoto
     }
@@ -64,6 +62,9 @@ class ComputeService : Service() {
         private const val CHANNEL = "calcolo"
         private const val EXTRA_TEXT = "testo"
         private const val ACTION_STOP = "it.nik.foto3d.FERMA"
+        /** Tetto di sicurezza: CPU accesa per 6 ore dall'ultimo avanzamento. */
+        private const val AWAKE_MS = 6 * 60 * 60 * 1000L
+        @Volatile private var wake: PowerManager.WakeLock? = null
         /** Impostato dal ViewModel: ferma il calcolo in corso (pulsante «Ferma» nella notifica). */
         @Volatile var onStop: (() -> Unit)? = null
         @Volatile private var running = false
@@ -110,6 +111,8 @@ class ComputeService : Service() {
                 }.onFailure { running = false }
                 return
             }
+            // ogni avanzamento rinnova le 6 ore: prima un calcolo più lungo si fermava a schermo spento
+            runCatching { wake?.acquire(AWAKE_MS) }
             if (Build.VERSION.SDK_INT >= 33 &&
                 ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
             runCatching { app.getSystemService(NotificationManager::class.java).notify(ID, build(app, text, p, since, stoppable)) }

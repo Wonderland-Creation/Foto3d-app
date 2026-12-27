@@ -100,7 +100,7 @@ class ImageEngine private constructor(ctx: Context) {
         progress(0.05f, "Leggo il testo…")
         val useNeg = negative.isNotBlank() && negScale > 0f
         var hiddenNeg: FloatArray? = null
-        val hidden = env.createSession(File(dir, "text_encoder.onnx").path, options()).use { s ->
+        val hidden = env.lightSession(File(dir, "text_encoder.onnx"), options(), lean = true).use { s ->
             if (useNeg) hiddenNeg = encodeText(s, tok(m), negative, ctxLen)
             encodeText(s, tok(m), prompt, ctxLen)
         }
@@ -115,7 +115,7 @@ class ImageEngine private constructor(ctx: Context) {
         progress(0.25f, "Disegno…")
         val inScale = m.optDouble("input_scale", 1.0).toFloat()
         val xin = FloatArray(n) { x[it] * inScale }
-        val eps = env.createSession(File(dir, "unet.onnx").path, options()).use { s ->
+        val eps = env.lightSession(File(dir, "unet.onnx"), options(), lean = true).use { s ->
             fun unet1(ctx: FloatArray): FloatArray =
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(xin), longArrayOf(1, 4, lat.toLong(), lat.toLong())).use { xs ->
                     OnnxTensor.createTensor(env, FloatBuffer.wrap(floatArrayOf(m.getDouble("timestep").toFloat())), longArrayOf(1)).use { ts ->
@@ -154,7 +154,7 @@ class ImageEngine private constructor(ctx: Context) {
         val n = x0raw.size
         fun decode(file: File, scaling: Float): Pair<FloatArray, LongArray> {
             val x0 = FloatArray(n) { x0raw[it] / scaling }
-            return env.createSession(file.path, options()).use { s ->
+            return env.lightSession(file, options(), lean = true).use { s ->
                 OnnxTensor.createTensor(env, FloatBuffer.wrap(x0), longArrayOf(1, 4, lat.toLong(), lat.toLong())).use { t ->
                     s.run(mapOf("latent" to t)).use { r ->
                         val out = r[0] as OnnxTensor
@@ -201,7 +201,7 @@ class ImageEngine private constructor(ctx: Context) {
             m.getInt("bos"), m.getInt("eos"), m.getInt("pad"), ctxLen).also { lcmTokenizer = it }
         val useNeg = negative.isNotBlank() && negScale > 0f
         var hiddenNeg: FloatArray? = null
-        val hidden = env.createSession(File(dir, "text_encoder_lcm.onnx").path, options()).use { s ->
+        val hidden = env.lightSession(File(dir, "text_encoder_lcm.onnx"), options(), lean = true).use { s ->
             if (useNeg) hiddenNeg = encodeText(s, t, negative, ctxLen)
             encodeText(s, t, prompt, ctxLen)
         }
@@ -211,7 +211,7 @@ class ImageEngine private constructor(ctx: Context) {
         val sigma = m.optDouble("init_noise_sigma", 1.0).toFloat()
         var x = FloatArray(n) { (rnd.nextGaussian() * sigma).toFloat() }
         progress(0.08f, "Carico il disegnatore…")
-        env.createSession(File(dir, "unet_lcm.onnx").path, options()).use { s ->
+        env.lightSession(File(dir, "unet_lcm.onnx"), options(), lean = true).use { s ->
             val hn = hiddenNeg
             val csNeg = hn?.let { OnnxTensor.createTensor(env, FloatBuffer.wrap(it), longArrayOf(1, ctxLen.toLong(), ctxDim.toLong())) }
             try {
@@ -254,6 +254,9 @@ class ImageEngine private constructor(ctx: Context) {
     }
 
     companion object {
+        /** Memoria di lavoro per un'immagine (MB, misurata su ARM: generatore di qualità o decoder di qualità). */
+        const val NEED_MB = 1000L
+
         @Volatile private var inst: ImageEngine? = null
         fun get(ctx: Context): ImageEngine = inst ?: synchronized(this) {
             inst ?: ImageEngine(ctx.applicationContext).also { inst = it }
