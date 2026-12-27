@@ -161,6 +161,10 @@ def manca(cfg):
     return None
 
 
+def occupata() -> bool:
+    return _uno.locked()
+
+
 def esegui(cfg, d: Path, cosa: str, dillo=lambda t, p: None, **opz) -> dict:
     """Un comando dell'Officina nella cartella [d]. [dillo](testo, frazione) = avanzamento."""
     if (why := manca(cfg)):
@@ -170,13 +174,18 @@ def esegui(cfg, d: Path, cosa: str, dillo=lambda t, p: None, **opz) -> dict:
     with _uno, open(d / f"{cosa}.log", "w", encoding="utf-8") as log:
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8", errors="replace", creationflags=NIENTE)
         ris = None
-        for r in p.stdout:
-            if r.startswith("@PROG "):
-                _, q, t = r.strip().split(" ", 2)
-                dillo(t, float(q))
-            elif r.startswith("@RIS "):
-                ris = json.loads(r[5:])
-        p.wait()
+        try:
+            for r in p.stdout:
+                if r.startswith("@PROG "):
+                    _, q, t = r.strip().split(" ", 2)
+                    dillo(t, float(q))
+                elif r.startswith("@RIS "):
+                    ris = json.loads(r[5:])
+        except BaseException:       # lavoro fermato: Java non deve restare a calcolare per nessuno
+            p.kill()
+            raise
+        finally:
+            p.wait()
     if ris is None:
         raise RuntimeError(f"Il calcolo si è fermato (codice {p.returncode}): " + (d / f"{cosa}.log").read_text(encoding="utf-8")[-200:])
     if ris.get("errore"):

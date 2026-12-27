@@ -687,6 +687,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var pcCode by mutableStateOf(prefs.getString("pcCode", "") ?: "")
         private set
     var pcEngines by mutableStateOf<List<MacClient.Engine>?>(null)
+    /** Il server del PC: true acceso, false spento ma accendibile da qui (risponde il guardiano), null non si sa. */
+    var pcOn by mutableStateOf<Boolean?>(null)
+        private set
+    /** Accensione o spegnimento in corso. */
+    var pcBusy by mutableStateOf(false)
+        private set
+    /** Il PC sta lavorando: serve la conferma per spegnerlo lo stesso (il testo dice che cosa c'è in corso). */
+    var pcAskOff by mutableStateOf<String?>(null)
     var pcMessage by mutableStateOf("Non verificato")
 
     /** Server che fa girare un motore remoto: «pc:…» il PC, altrimenti il Mac. */
@@ -700,6 +708,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     val macRun = mutableStateMapOf<String, MacRun>()
     /** Rinvii automatici già fatti per lavoro (Mac riavviato o lavoro perso). */
     private val macResends = java.util.concurrent.ConcurrentHashMap<String, Int>()
+    /** Lavori chiusi solo sul telefono: il computer li sta finendo. */
+    private val leftRunning = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
 
     // impostazioni motore telefono
     var resolution by mutableStateOf(prefs.getInt("res", 160))
@@ -1333,7 +1343,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         list.add(EngineOption("phone-mech", "Telefono · Pezzo meccanico (misure)",
             "Viti e perni in mm · serve una quota reale", true))
         if (macEngines == null && macUrl.isNotBlank()) list.add(EngineOption("mac:trellis", "Mac · TRELLIS.2", "Mac non raggiungibile", false))
-        if (pcEngines == null && pcUrl.isNotBlank()) list.add(EngineOption("pc:?", "PC · motori privati", "PC non raggiungibile", false))
+        if (pcEngines == null && pcUrl.isNotBlank()) list.add(EngineOption("pc:?", "PC · motori privati",
+            if (pcOn == false) "Server spento: accendilo in Opzioni → PC" else "PC non raggiungibile", false))
         return list
     }
 
@@ -1353,15 +1364,67 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun updatePcGpu(on: Boolean) { pcGpu = on; prefs.edit().putBoolean("pcGpu", on).apply() }
 
     fun checkPc() {
-        if (pcUrl.isBlank()) { pcEngines = null; pcMessage = "Indirizzo del PC non impostato"; return }
+        if (pcUrl.isBlank()) { pcEngines = null; pcOn = null; pcMessage = "Indirizzo del PC non impostato"; return }
+        if (pcBusy) return
         pcMessage = "Verifica…"
-        viewModelScope.launch(Dispatchers.IO) {
-            val r = runCatching { pc().engines() }
-            withContext(Dispatchers.Main) {
-                pcEngines = r.getOrNull()
-                pcMessage = if (r.isSuccess) "Collegato ✓ · " + r.getOrNull().orEmpty().joinToString { it.label }
-                    else whyNot(r.exceptionOrNull())
+        viewModelScope.launch(Dispatchers.IO) { readPc() }
+    }
+
+    private suspend fun readPc(): Boolean {
+        val r = runCatching { pc().engines() }
+        val e = r.exceptionOrNull()
+        val why = if (e is MacClient.Off) runCatching { pc().health() }.getOrNull()?.let { if (it.isNull("errore")) "" else it.optString("errore") }.orEmpty() else ""
+        withContext(Dispatchers.Main) {
+            pcEngines = r.getOrNull()
+            pcOn = when { r.isSuccess -> true; e is MacClient.Off -> false; else -> null }
+            pcMessage = when {
+                r.isSuccess -> "Collegato ✓ · " + r.getOrNull().orEmpty().joinToString { it.label }
+                e is MacClient.Off -> why.ifBlank { "PC acceso, server spento" }
+                else -> whyNot(e)
             }
+        }
+        return r.isSuccess
+    }
+
+    /** Accende il server del PC e aspetta che risponda: il controllo delle librerie può durare qualche minuto. */
+    fun turnPcOn() {
+        if (pcBusy) return
+        pcBusy = true; pcMessage = "Accendo…"
+        viewModelScope.launch(Dispatchers.IO) {
+            val t0 = System.currentTimeMillis()
+            try {
+                pc().turnOn()
+                while (true) {
+                    delay(3000)
+                    val s = ((System.currentTimeMillis() - t0) / 1000).toInt()
+                    // mentre parte la porta non è di nessuno: «non risponde» qui è normale
+                    val h = runCatching { pc().health() }.getOrNull()
+                    if (h != null && !(h.optBoolean("guardiano") && h.optString("stato") == "avvio")) break
+                    if (s > 480) break
+                    withContext(Dispatchers.Main) { pcMessage = "Si sta accendendo… ${fmtTime(s)}" }
+                }
+                if (readPc()) withContext(Dispatchers.Main) { toast = "Server del PC acceso" }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                withContext(Dispatchers.Main) { pcMessage = whyNot(e) }
+            } finally { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) { pcBusy = false } }
+        }
+    }
+
+    fun turnPcOff(anyway: Boolean = false) {
+        if (pcBusy) return
+        pcAskOff = null; pcBusy = true; pcMessage = "Spengo…"
+        viewModelScope.launch(Dispatchers.IO) {
+            try {
+                pc().turnOff(anyway)
+                delay(5000)  // il tempo di chiudere e, se c'è, del guardiano di riprendere la porta
+                readPc()
+                withContext(Dispatchers.Main) { if (pcOn == null) pcMessage = "Server spento. Per riaccenderlo da qui serve «Accendere il motore dal telefono» in Wonderland Studio." }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) {
+                withContext(Dispatchers.Main) {
+                    if (e is MacClient.Refused && e.code == 409) { pcAskOff = e.message; pcMessage = e.message.orEmpty() }
+                    else pcMessage = if (e is MacClient.Refused && e.code == 404) "Il server del PC è vecchio: aggiornalo per spegnerlo da qui" else whyNot(e)
+                }
+            } finally { withContext(kotlinx.coroutines.NonCancellable + Dispatchers.Main) { pcBusy = false } }
         }
     }
     fun setRes(r: Int) { resolution = r; prefs.edit().putInt("res", r).apply() }
@@ -1785,9 +1848,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun update(j: Job, persist: Boolean = true, force: Boolean = false) {
         // lavoro in arresto o già eliminato: il calcolo che sta uscendo non deve riscriverlo (né ricreare la cartella)
         if (!force && (j.id in stopping || (j.id !in jobs && !j.isRunning))) return
+        val was = jobs[j.id]
         jobs[j.id] = j
         if (persist) store.save(j)
         trackPhase(j)
+        if (was?.isRunning == true && !j.isRunning && !MainActivity.inVista && j.error?.startsWith("Fermato da te") != true)
+            ComputeService.finished(ctx, j.id, j.name, j.status == "done", if (j.status == "done") "Tocca per vederlo." else j.error ?: "Errore sconosciuto")
     }
 
     /** Una fase del calcolo in corso (per mostrare a che punto è e quanto è durata ogni parte). */
@@ -1879,8 +1945,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      * Se il lavoro risultava «in corso» ma nessun calcolo gira (rimasto a metà), si chiude subito.
      * thenDelete = true: appena il calcolo è uscito, il lavoro e la sua cartella si eliminano.
      */
-    fun stopJob(id: String, thenDelete: Boolean = false) {
+    fun stopJob(id: String, thenDelete: Boolean = false, alsoRemote: Boolean = true) {
         val j = jobs[id] ?: return
+        val rid = j.remoteId
+        if (j.isRunning && j.isRemote && rid != null) { if (alsoRemote) stopRemote(j.engine, rid) else leftRunning.add(id) }
         if (thenDelete) deleteAfterStop.add(id)
         if (!j.isRunning && !thenDelete) return
         stopping.add(id)
@@ -1896,7 +1964,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Dice al computer di smettere. Qualche tentativo, perché fuori casa la rete va e viene; se non risponde lo si dice. */
+    private fun stopRemote(engine: String, rid: String) {
+        val c = remote(engine); val rn = remoteName(engine)
+        viewModelScope.launch(Dispatchers.IO) {
+            var why: Throwable? = null
+            for (k in 0 until 4) {
+                why = runCatching { c.stop(rid) }.exceptionOrNull()
+                if (why == null || why is MacClient.Refused || why is MacClient.Locked || why is MacClient.Off) break
+                delay(3000)
+            }
+            val msg = when {
+                why == null || why is MacClient.Off -> null
+                why is MacClient.Refused && why.code == 404 -> "Il server del $rn è vecchio: il calcolo lì continua. Aggiornalo per fermarlo da qui."
+                else -> "Il $rn non risponde: il calcolo lì continua (${why.message})"
+            }
+            if (msg != null) withContext(Dispatchers.Main) { toast = msg }
+        }
+    }
+
     private fun finishStop(id: String) {
+        val left = leftRunning.remove(id)
         if (!stopping.remove(id) && id !in deleteAfterStop) return
         Stop.clear(id); progress.remove(id); phases.remove(id); polling.remove(id); macRun.remove(id); macResends.remove(id)
         if (deleteAfterStop.remove(id)) {
@@ -1914,7 +2002,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             meshVersion++
             toast = "Fermato: resta il modello di prima"
         } else {
-            update(j.copy(status = "error", step = "",
+            if (left) update(j.copy(status = "error", step = "",
+                error = "Fermato da te solo qui: il ${remoteName(j.engine)} lo sta finendo. Con «Riprendi» torni a seguirlo e ricevi il modello."), force = true)
+            else update(j.copy(status = "error", step = "", remoteId = null,
                 error = "Fermato da te" + (was?.let { " (era a: «$it»)." } ?: ".") +
                     " Puoi rifarlo da capo con le stesse foto oppure eliminarlo."), force = true)
             toast = "Lavoro fermato"
@@ -1952,6 +2042,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
      */
     fun canResume(j: Job): Boolean {
         if (j.isRunning || isComputing(j.id) || !store.file(j.id, "input_0.jpg").exists()) return false
+        // il computer lo conosce ancora: si torna a seguirlo, senza ricalcolare niente
+        if (j.isRemote) return j.status == "error" && j.remoteId != null && j.step != "Scartato" && remoteUrl(j.engine).isNotBlank()
         fun has(vararg f: String) = f.all { store.file(j.id, it).exists() }
         return when {
             j.isSg -> sgReady && (has("sg_passi.json", "sg_passi.bin") || has("latent.json", "latent.bin") || has("tentativi.json"))
@@ -1965,6 +2057,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     fun resumePoint(j: Job): String {
         fun has(vararg f: String) = f.all { store.file(j.id, it).exists() }
         return when {
+            j.isRemote -> "il lavoro è sul ${remoteName(j.engine)}, si torna a seguirlo senza rifarlo"
             has("grid.json", "grid.bin") && (!j.isSg || has("latent.json")) -> "volume pronto, manca la rifinitura"
             j.isSg && has("latent.json", "latent.bin") -> "forma pronta, manca la superficie"
             j.isSg && has("sg_passi.json") -> runCatching {
@@ -1981,7 +2074,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (!canResume(j)) { restart(id); return }
         Stop.clear(id)
         update(j.copy(status = "running", step = "Ripresa…", error = null), force = true)
-        if (j.isSg) runSg(id) else runPhone(id)
+        if (j.isRemote) { macRun.remove(id); pollMac(id) } else if (j.isSg) runSg(id) else runPhone(id)
     }
 
     /** Lavori finiti male o fermati, più cartelle rimaste a metà (senza job.json): quanti sono. */
@@ -3891,6 +3984,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }.getOrElse { if (it is CancellationException || it is Stop.Stopped) throw it; null }
         var rid: String? = null
         var last: Exception? = null
+        val key = java.util.UUID.randomUUID().toString()
         val waits = listOf(5, 15, 30, 60)
         for (attempt in 1..5) {
             try {
@@ -3900,13 +3994,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val extra = (if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()) +
                     ("teste_a_parte" to if (sgHeadsOn) "auto" else "no")
-                rid = remote(j.engine).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask) { p ->
+                rid = remote(j.engine).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask, key) { p ->
                     Stop.check()
                     viewModelScope.launch(Dispatchers.Main) { progress[id] = p; macRun[id]?.let { macRun[id] = it.copy(stagePct = p) } }
                 }
                 break
             } catch (e: CancellationException) { throw e } catch (e: MacClient.Locked) {
                 throw Exception("${e.message}. Scrivilo in Opzioni → $rn → Codice, poi «Rifai».")
+            } catch (e: MacClient.Off) {
+                throw Exception("Il server del $rn è spento: accendilo in Opzioni → $rn, poi «Rifai».")
             } catch (e: Exception) {
                 last = e
                 if (attempt == 5) break
@@ -3919,7 +4015,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         val remote = rid ?: throw Exception("Invio al $rn fallito dopo 5 tentativi: ${last?.message}. " +
-            "Controlla che il $rn sia acceso, sulla stessa Wi-Fi e con il server Foto3D avviato, poi «Rifai».")
+            "Controlla che il $rn sia acceso, con il server Foto3D avviato, e che il telefono sia sulla stessa Wi-Fi o con la VPN accesa, poi «Rifai».")
         withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(remoteId = remote, step = "Foto arrivate al $rn")) } }
         setMac(id) { macStage(it, 1) }
         pollLoop(id)
@@ -3979,29 +4075,21 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 remote(j.engine).status(rid)
             } catch (e: MacClient.Gone) {
                 return resendMac(id, "non lo conosce più, forse è stato riavviato")
-            } catch (e: CancellationException) { throw e } catch (e: Exception) {
-                // Mac spento, in stop o Wi-Fi assente: si aspetta (fino a 2 ore) invece di arrendersi
-                val since = macRun[id]?.unreachableSince?.takeIf { it > 0 } ?: System.currentTimeMillis()
-                setMac(id) { it.copy(unreachableSince = since) }
-                val down = ((System.currentTimeMillis() - since) / 1000).toInt()
-                if (down > 2 * 3600) throw Exception("Il ${remoteName(j.engine)} non risponde da 2 ore (${e.message}). Quando è di nuovo acceso, «Rifai».")
-                withContext(Dispatchers.Main) {
-                    val rn = remoteName(j.engine)
-                    val why = if (e is MacClient.Locked) "Il $rn chiede il codice: scrivilo in Opzioni → $rn → Codice, poi riprendo da solo"
-                        else "$rn non raggiungibile da ${fmtTime(down)}: riprovo da solo (acceso, stessa Wi-Fi?)"
-                    jobs[id]?.let { update(it.copy(step = why), false) }
-                }
-                delay(if (down < 60) 2000 else 10_000); continue
-            }
-            if ((macRun[id]?.unreachableSince ?: 0L) > 0L) setMac(id) { it.copy(unreachableSince = 0L) }
+            } catch (e: CancellationException) { throw e } catch (e: Exception) { waitRemote(id, j.engine, e); continue }
             val st = s.optString("status")
+            // finché il modello non è arrivato tutto, una rete che cade nello scaricamento conta come «non raggiungibile»
+            if (st != "done" && (macRun[id]?.unreachableSince ?: 0L) > 0L) setMac(id) { it.copy(unreachableSince = 0L) }
             when {
                 st == "done" -> {
                     setMac(id) { macStage(it, 3) }
-                    fetchMacResult(id, s); return
+                    try { fetchMacResult(id, s); return } catch (e: MacClient.Dropped) { waitRemote(id, j.engine, e) }
+                    continue
                 }
                 st == "error" -> {
                     val msg = s.optString("error", "Errore sul ${remoteName(j.engine)}")
+                    // di là è chiuso davvero: non c'è più niente da riprendere
+                    if (j.stats == null) withContext(Dispatchers.Main) { jobs[id]?.let { update(it.copy(remoteId = null)) } }
+                    if (s.optBoolean("fermato")) throw Exception("$msg. Con «Rifai» riparte da capo.")
                     if (Regex("interrott|riavvi|restart|killed|lost|perso", RegexOption.IGNORE_CASE).containsMatchIn(msg))
                         return resendMac(id, msg)
                     throw Exception(msg)
@@ -4042,6 +4130,25 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
+    /** Computer spento, in stop o rete assente: si aspetta (fino a 2 ore) invece di arrendersi; il lavoro intanto va avanti. */
+    private suspend fun waitRemote(id: String, engine: String, e: Exception) {
+        val rn = remoteName(engine)
+        val since = macRun[id]?.unreachableSince?.takeIf { it > 0 } ?: System.currentTimeMillis()
+        setMac(id) { it.copy(unreachableSince = since) }
+        val down = ((System.currentTimeMillis() - since) / 1000).toInt()
+        if (down > 2 * 3600) throw Exception("Il $rn non risponde da 2 ore (${e.message}). Quando lo raggiungi di nuovo, «Riprendi»: il lavoro è lì.")
+        withContext(Dispatchers.Main) {
+            val why = when (e) {
+                is MacClient.Locked -> "Il $rn chiede il codice: scrivilo in Opzioni → $rn → Codice, poi riprendo da solo"
+                is MacClient.Off -> "Server del $rn spento: il lavoro riparte quando lo riaccendi (Opzioni → $rn)"
+                is MacClient.Dropped -> "Rete caduta mentre scaricavo: riprendo da dove ero arrivato"
+                else -> "$rn non raggiungibile da ${fmtTime(down)}: riprovo da solo (è acceso? stessa Wi-Fi o VPN?)"
+            }
+            jobs[id]?.let { update(it.copy(step = why), false) }
+        }
+        delay(if (down < 60) 2000 else 10_000)
+    }
+
     private suspend fun fetchMacResult(id: String, s: JSONObject) {
         val j = jobs[id] ?: return
         val rid = j.remoteId ?: return
@@ -4050,11 +4157,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         withContext(Dispatchers.Main) { step(id, "Scarico il modello…") }
         val r = s.getJSONObject("result")
         val files = r.optJSONArray("files")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
-        c.download("/api/jobs/$rid/files/modello.stl", File(dir, "modello.stl")) { p ->
+        fun get(name: String, progress: (Float) -> Unit = {}) = try {
+            c.download("/api/jobs/$rid/files/$name", File(dir, name), progress)
+        } catch (e: MacClient.Refused) { throw e } catch (e: java.io.IOException) {
+            if (e.message.orEmpty().contains("ENOSPC")) throw Exception("Memoria del telefono piena: libera spazio, poi «Riprendi».")
+            throw MacClient.Dropped(e.message ?: "rete caduta")
+        }
+        get("modello.stl") { p ->
             prog(id, p)
             viewModelScope.launch(Dispatchers.Main) { macRun[id]?.let { macRun[id] = it.copy(stagePct = p) } }
         }
-        if ("modello.3mf" in files) c.download("/api/jobs/$rid/files/modello.3mf", File(dir, "modello.3mf"))
+        if ("modello.3mf" in files) get("modello.3mf")
         else File(dir, "modello.3mf").delete()
         MeshIO.readStl(File(dir, "modello.stl")).save(File(dir, "preview.bin"))
         val dims = r.getJSONArray("dimensioni_mm").let { a -> List(a.length()) { a.getDouble(it).toFloat() } }

@@ -18,6 +18,9 @@ Cose fatte per non perdere lavori:
 Codice: ogni richiesta dell'app porta il codice mostrato all'avvio (salvato in codice.txt). Senza, chi è sulla stessa rete
 potrebbe scaricare le foto e i modelli dei lavori. Va scritto una volta sola nell'app (Opzioni → PC o Mac).
 
+Fermare e spegnere: un lavoro si ferma da chiunque abbia il codice (telefono o PC) con /api/jobs/{id}/ferma; il server si spegne con
+/api/spegni e chi era a metà riparte alla prossima accensione. Per riaccenderlo a distanza c'è guardiano.py, che è facoltativo.
+
 Teste a parte (teste.py): se nella foto il viso è piccolo, lo stesso motore genera la testa da sola e la si rimette sul corpo,
 ma non se torna peggio con la foto. Si spegne dall'app o con "teste_a_parte": false in config.json (anche per un solo motore).
 """
@@ -52,7 +55,7 @@ for _u in (sys.stdout, sys.stderr):      # con la finestra nascosta Windows scri
         _u.reconfigure(errors="replace")
     except (AttributeError, ValueError):
         pass
-VERSIONE = "2026.12.27.3"
+VERSIONE = "2026.12.27.4"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -232,6 +235,19 @@ queue: list[str] = []
 jobs: dict[str, dict] = {}
 procs: dict[str, subprocess.Popen] = {}
 wake = threading.Event()
+chiusura = threading.Event()      # il server si sta spegnendo: i lavori a metà restano da riprendere, non diventano errori
+
+
+class Fermato(BaseException):
+    """Lavoro fermato da qualcuno o server che si spegne. Non è una Exception: i passaggi facoltativi («qualunque intoppo: resta il
+    modello di prima») non la devono scambiare per un loro intoppo e andare avanti."""
+
+
+def vivo(jid):
+    """Da chiamare fra un passaggio e l'altro: se il lavoro è stato fermato si esce da lì."""
+    if chiusura.is_set() or jobs[jid].get("ferma"):
+        raise Fermato
+
 
 
 def jdir(jid):
@@ -272,7 +288,7 @@ def load_jobs():
 def config(tutti: str = ""):
     """[tutti]=1: anche i motori che l'app del telefono ha già dentro (la pagina del PC li chiede, l'app no)."""
     return {
-        "name": NOME, "version": VERSIONE, "platform": sys.platform,
+        "name": NOME, "version": VERSIONE, "platform": sys.platform, "puo": ["ferma", "spegni", "chiave"],
         "engines": [{"id": e, "label": ENGINES[e]["label"], "note": engine_note(e), "teste": teste_di_serie(ENGINES[e]),
                      "colori": any("motore_trellis2" in str(a) for a in ENGINES[e].get("args", [])), "attrezzo": ENGINES[e]["kind"] == "officina"}
                     for e in available() if tutti or not ENGINES[e].get("del_telefono")],
@@ -355,6 +371,10 @@ def stato_dati():
     return fuori
 
 
+def con_chiave(chiave):
+    return next((j["id"] for j in list(jobs.values()) if j.get("chiave") == chiave), None) if chiave else None
+
+
 @app.post("/api/jobs")
 async def create(
     files: list[UploadFile] = File(...),
@@ -372,7 +392,12 @@ async def create(
     scontornata: str = Form(""),
     viste: str = Form(""),          # una per foto: 0 non so, 1 sinistra del soggetto, 2 destra, 3 dietro
     colori: str = Form("no"),       # «si» = colori dalle foto, se il motore non li dà già (l'app del telefono se li fa da sola)
+    chiave: str = Form(""),         # uguale quando l'app ripete un invio di cui non ha avuto risposta: il lavoro è lo stesso, non un doppione
 ):
+    if (gia := con_chiave(chiave)):
+        return {"id": gia}
+    if chiusura.is_set():
+        raise HTTPException(503, f"Il server del {NOME} si sta spegnendo")
     if engine not in available():
         raise HTTPException(400, f"Motore «{engine}» non disponibile su questo {NOME}")
     if (bad := env_problem(engine)):
@@ -407,9 +432,15 @@ async def create(
         "teste": "si" if (t := teste_a_parte.strip().lower()) in ("si", "sì", "on", "true", "1") else t not in ("no", "off", "false", "0"),
     }
     with lock:
-        jobs[jid] = j
-        save(j)
-        queue.append(jid)
+        gia = con_chiave(chiave)
+        if not gia:
+            j["chiave"] = chiave
+            jobs[jid] = j
+            save(j)
+            queue.append(jid)
+    if gia:
+        shutil.rmtree(d, ignore_errors=True)
+        return {"id": gia}
     wake.set()
     return {"id": jid}
 
@@ -431,6 +462,7 @@ def status(jid: str):
     if not j:
         raise HTTPException(404, "Lavoro sconosciuto")
     out = {k: j.get(k) for k in ("id", "status", "step", "error", "result", "generate_s", "name", "engine")}
+    out["fermato"] = bool(j.get("fermato"))
     out["foto"] = [{"vista": v, "file": n} for v, n in zip(j.get("viste") or [0] * len(j["inputs"]), j["inputs"])]
     with lock:
         out["queue_pos"] = queue.index(jid) if (jid in queue and j["status"] == "queued") else 0
@@ -527,6 +559,80 @@ def file(jid: str, name: str, request: Request):
     return FileResponse(p)
 
 
+def segna_fermato(j):
+    """Com'era prima, se un modello c'era già (teste, mani o colori chiesti dopo); se no fermato, con scritto da chi."""
+    chi = j.get("ferma") or f"dal {NOME}"
+    if j.get("result"):
+        j.pop("azione", None)
+        j["result"]["avvisi"] = [f"Ritocco fermato {chi}: resta il modello di prima"] + j["result"].get("avvisi", [])
+        j.update(status="done", step="Pronto", progress=1.0, error=None)
+        if (t := j.pop("tieni_tempo", None)):
+            j["generate_s"] = t
+    else:
+        j.update(status="error", step="Fermato", error=f"Fermato {chi}", fermato=True)
+
+
+def chiudi_motore(jid):
+    if (p := procs.get(jid)):
+        kill_tree(p)
+
+
+@app.post("/api/jobs/{jid}/ferma")
+def ferma(jid: str, da: str = Form("")):
+    """Ferma un lavoro in corso o in coda. [da]: chi lo chiede, per dirlo dall'altra parte («dal telefono», «dal PC»)."""
+    j = jobs.get(jid)
+    if not j:
+        raise HTTPException(404, "Lavoro sconosciuto")
+    with lock:
+        if j["status"] not in ("queued", "running"):
+            return {"ok": True, "status": j["status"]}      # era già finito: non è un errore
+        j["ferma"] = re.sub(r"[^\w .'-]", "", da)[:40].strip() or f"dal {NOME}"
+        if j["status"] == "queued" and jid in queue:
+            queue.remove(jid)
+            segna_fermato(j)
+            save(j)
+            return {"ok": True, "status": j["status"]}
+    j["step"] = "Mi fermo"
+    chiudi_motore(jid)
+    return {"ok": True, "status": "running"}
+
+
+@app.post("/api/accendi")
+def accendi():
+    """La stessa richiesta che si fa al guardiano quando il server è spento: qui è già acceso."""
+    return {"ok": True, "stato": "acceso"}
+
+
+@app.post("/api/spegni")
+def spegni_server(comunque: str = Form("no")):
+    """Spegne il server. Con un calcolo in corso serve «comunque=si»; quel lavoro e la coda ripartono alla prossima accensione."""
+    with lock:
+        vivi = [j for j in jobs.values() if j["status"] in ("queued", "running")]
+        if (vivi or officina.occupata()) and comunque != "si":
+            raise HTTPException(409, f"Il {NOME} sta lavorando" + (f" ({len(vivi)} fra in corso e in coda)" if vivi else ""))
+        chiusura.set()
+        for j in vivi:
+            if j.get("dopo") or j.get("azione"):
+                j["ferma"] = "spegnendo il server"
+                j.pop("dopo", None)
+                segna_fermato(j)
+                j.pop("ferma")
+            else:
+                j.update(status="queued", step="Riparte quando si riaccende il server", progress=0.0, eta_until=None)
+            save(j)
+    threading.Thread(target=esci, daemon=True).start()
+    return {"ok": True, "ripartono": sum(j["status"] == "queued" for j in vivi)}
+
+
+def esci():
+    time.sleep(.5)       # la risposta deve arrivare a chi ha chiesto
+    print(f"\n{time.strftime('%H:%M:%S')}  Server spento a comando.", flush=True)
+    for jid in list(procs):
+        chiudi_motore(jid)
+    spegni()
+    os._exit(0)
+
+
 @app.post("/api/jobs/{jid}/reprocess")
 def reprocess(
     jid: str,
@@ -602,6 +708,7 @@ async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), color
             j["inputs"].append(p.name)
             j["viste"].append(int(x) if x.strip() in ("1", "2", "3") else 0)
     j["azione"] = {"teste": teste == "si", "mani": mani == "si", "colori": colori == "si" or bool(files)}
+    j.pop("ferma", None)
     j.update(status="queued", step="In coda", progress=0.0)
     with lock:
         save(j)
@@ -753,6 +860,7 @@ def con_sagoma(j, d):
 
 def run_one(jid):
     j = jobs[jid]
+    vivo(jid)
     eid = j["engine"]
     c = ENGINES[eid]
     d = jdir(jid)
@@ -782,9 +890,11 @@ def run_one(jid):
     j["raw"] = mesh.name
     if (nuova := teste_a_parte_su(jid, c, d, mesh)):
         j["raw"] = nuova.name
+    vivo(jid)
     (d / "colorato.glb").unlink(missing_ok=True)
     if j.get("colori", True):
         colora(j, c, d)
+    vivo(jid)
     j["step"] = "Rifinitura e misure"
     j["progress"] = max(j.get("progress", 0), 0.96)
     j["result"] = rifinisci(j)
@@ -798,6 +908,7 @@ def attrezzo(j, d):
     from PIL import Image
 
     def dillo(t, p):
+        vivo(j["id"])
         j.update(step=t, progress=round(.02 + .92 * p, 3), beat=time.time(), eta_until=None)
     quale, b, p = j["engine"], d / "motore", j["params"]
     b.mkdir(exist_ok=True)
@@ -852,9 +963,11 @@ def dopo_il_modello(j, c, d):
             if a.get(cosa) and (nuova := f(j["id"], c, d, d / j.get("raw", "grezzo.glb"), chieste=True)):
                 j["raw"], rifatte = nuova.name, True
             respira()
+            vivo(j["id"])
         if a.get("colori") or (rifatte and "modello_colori.glb" in j["result"]["files"]):     # la forma è cambiata: i colori vanno rimessi
             colora(j, c, d, chiesti=True)
             respira()
+        vivo(j["id"])
         j.update(step="Rifinitura e misure", progress=.96)
         j["avvisi_teste"] += vecchi
         j["result"] = rifinisci(j)
@@ -877,6 +990,7 @@ def colora(j, c, d, chiesti=False):
         return
 
     def dillo(t, p):
+        vivo(j["id"])
         j.update(step=f"Colori: {t[:1].lower() + t[1:]}", progress=round(.02 + .95 * p, 3), beat=time.time(), eta_until=None)
     try:
         dillo("Preparo le foto", 0)
@@ -984,6 +1098,7 @@ def parti_a_parte(jid, c, d, mesh, modulo, titolo, esce, chieste=True):
             return None
 
         def fase(t, p):
+            vivo(jid)
             j.update(step=t, progress=p, beat=time.time())
 
         def genera(png, nome):
@@ -1087,6 +1202,7 @@ def libera_ia():
 def lancia(jid, c, d, img=None, titolo="", testa=False):
     """Fa girare il motore su una foto e torna la mesh; l'avanzamento va nel lavoro [jid]. Errore se il motore si ferma."""
     j = jobs[jid]
+    vivo(jid)
     cmd, cwd = command(j, c, d, img, testa)
     primo = f"{titolo}: " if titolo else ""
     j["step"] = primo + "Avvio del motore"
@@ -1114,6 +1230,8 @@ def lancia(jid, c, d, img=None, titolo="", testa=False):
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True, encoding="utf-8",
                              errors="replace", env=env, cwd=cwd, **kw)
     procs[jid] = p
+    if j.get("ferma") or chiusura.is_set():      # chiesto mentre il motore partiva
+        kill_tree(p)
     sveglio = Sveglio(p.pid)
     limite = float(c.get("timeout_s") or 0)
     scaduto = threading.Event()
@@ -1188,6 +1306,7 @@ def lancia(jid, c, d, img=None, titolo="", testa=False):
         sveglio.stop()
         procs.pop(jid, None)
         log.close()
+    vivo(jid)
     if err_msg:
         raise RuntimeError(err_msg)
     if scaduto.is_set():
@@ -1219,12 +1338,21 @@ def loop():
                 run_one(jid)
                 j.update(status="done", step="Pronto", progress=1.0,
                          generate_s=j.pop("tieni_tempo", None) or int(time.time() - j["started"]), error=None)
+            except Fermato:
+                if chiusura.is_set():
+                    return
+                segna_fermato(j)
             except Exception as e:
-                if j.pop("tieni_tempo", None) and j.get("result"):      # il modello c'era già: un ritocco andato male non lo toglie
+                if chiusura.is_set():
+                    return
+                if j.get("ferma"):
+                    segna_fermato(j)
+                elif j.pop("tieni_tempo", None) and j.get("result"):      # il modello c'era già: un ritocco andato male non lo toglie
                     j["result"]["avvisi"] = [f"Non riuscito: {e}"] + j["result"].get("avvisi", [])
                     j.update(status="done", step="Pronto", progress=1.0, error=None)
                 else:
                     j.update(status="error", error=str(e) or e.__class__.__name__, step="Errore")
+            j.pop("ferma", None)
             with lock:
                 if jid in queue:
                     queue.remove(jid)
@@ -1258,6 +1386,22 @@ def start():
         wake.set()
 
 
+def chiedi_porta(porta):
+    """Se sulla porta c'è il guardiano (server acceso dal PC e non dal telefono), gliela si chiede: la lascia in un attimo."""
+    import socket
+
+    def presa():
+        with socket.socket() as s:
+            s.settimeout(1)
+            return s.connect_ex(("127.0.0.1", porta)) == 0
+    if (ROOT / "guardiano.py").exists() and presa():
+        (CFG_PATH.parent / "guardiano.cedi").write_text("")
+        fine = time.time() + 15
+        while presa() and time.time() < fine:
+            time.sleep(.2)
+        (CFG_PATH.parent / "guardiano.cedi").unlink(missing_ok=True)
+
+
 if __name__ == "__main__":
     import uvicorn
 
@@ -1274,9 +1418,10 @@ if __name__ == "__main__":
     threading.Thread(target=mostra_lavori, daemon=True).start()
     pagina = f"http://localhost:{port}/stato"
     print(f"  LAVORI IN DIRETTA (su questo computer): {pagina}\n", flush=True)
-    if WIN:   # si apre da sola nel browser, appena il server ascolta
+    if WIN and os.environ.get("FOTO3D_A_DISTANZA") != "1":   # si apre da sola nel browser, appena il server ascolta
         import webbrowser
         t = threading.Timer(2, webbrowser.open, (pagina,))
         t.daemon = True
         t.start()
+    chiedi_porta(port)
     uvicorn.run(app, host="0.0.0.0", port=port, log_level="warning")

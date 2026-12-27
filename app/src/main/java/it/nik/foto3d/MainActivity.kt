@@ -37,6 +37,9 @@ class MainActivity : ComponentActivity() {
         setContent { Foto3DTheme { App(vm) } }
     }
 
+    override fun onStart() { super.onStart(); inVista = true }
+    override fun onStop() { inVista = false; super.onStop() }
+
     override fun onNewIntent(intent: Intent) {
         super.onNewIntent(intent)
         handleShare(intent)
@@ -44,6 +47,8 @@ class MainActivity : ComponentActivity() {
 
     /** Foto condivise dalla galleria con "Condividi -> Foto3D"; file 3D (Apri con / Condividi) → visore. */
     private fun handleShare(i: Intent?) {
+        // dalla notifica «pronto»: il lavoro finito
+        i?.getStringExtra(ComputeService.EXTRA_JOB)?.let { id -> if (vm.jobs.containsKey(id)) vm.screen = Screen.Detail(id); return }
         // da ALIAJ: «Apri nel Banco» su un disegno preciso
         if (i?.action == AZIONE_BANCO) {
             vm.openBanco(i.getStringExtra("disegno")?.takeIf { d -> d.matches(Regex("[\\w-]{1,64}")) })
@@ -72,7 +77,12 @@ class MainActivity : ComponentActivity() {
         if (uris.isNotEmpty()) { vm.pickPhotos(uris); vm.screen = Screen.Home }
     }
 
-    companion object { const val AZIONE_BANCO = "it.nik.foto3d.BANCO" }
+    companion object {
+        const val AZIONE_BANCO = "it.nik.foto3d.BANCO"
+        /** L'app è davanti agli occhi: niente notifica di fine lavoro, si vede già. */
+        @Volatile var inVista = false
+            private set
+    }
 
     private fun displayName(u: Uri): String {
         var name: String? = null

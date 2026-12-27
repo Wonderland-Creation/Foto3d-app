@@ -80,6 +80,8 @@ data class Job(
     val parent: String? = null,
 ) {
     val isPhone get() = engine.startsWith("phone")
+    /** calcolato sul PC o sul Mac di casa */
+    val isRemote get() = engine.startsWith("pc:") || engine.startsWith("mac:")
     /** TripoSG sul telefono (alta fedeltà) */
     val isSg get() = engine == "phone-sg"
     /** pezzo meccanico ricostruito geometrico (niente IA) */

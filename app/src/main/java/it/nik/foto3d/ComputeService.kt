@@ -60,6 +60,9 @@ class ComputeService : Service() {
     companion object {
         private const val ID = 3001
         private const val CHANNEL = "calcolo"
+        private const val DONE = "finiti"
+        /** Extra della notifica «pronto»: il lavoro da aprire. */
+        const val EXTRA_JOB = "lavoro"
         private const val EXTRA_TEXT = "testo"
         private const val ACTION_STOP = "it.nik.foto3d.FERMA"
         /** Tetto di sicurezza: CPU accesa per 6 ore dall'ultimo avanzamento. */
@@ -99,6 +102,30 @@ class ComputeService : Service() {
                 .apply { if (since > 0) { setWhen(since); setShowWhen(true); setUsesChronometer(true) } }
                 .apply { if (p in 0f..1f) setProgress(1000, (p * 1000).toInt(), false) else setProgress(0, 0, true) }
                 .build()
+        }
+
+        /** Lavoro finito mentre l'app non era davanti: una notifica che suona e che toccata apre il modello. */
+        fun finished(ctx: Context, id: String, name: String, ok: Boolean, text: String) {
+            val app = ctx.applicationContext
+            if (Build.VERSION.SDK_INT >= 33 &&
+                ContextCompat.checkSelfPermission(app, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) return
+            runCatching {
+                val nm = app.getSystemService(NotificationManager::class.java)
+                if (nm.getNotificationChannel(DONE) == null)
+                    nm.createNotificationChannel(NotificationChannel(DONE, "Modelli pronti", NotificationManager.IMPORTANCE_DEFAULT).apply {
+                        description = "Avviso quando un modello 3D è pronto o non è riuscito"
+                    })
+                val open = PendingIntent.getActivity(app, id.hashCode(),
+                    Intent(app, MainActivity::class.java).putExtra(EXTRA_JOB, id)
+                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
+                nm.notify(id, ID + 1, NotificationCompat.Builder(app, DONE)
+                    .setSmallIcon(R.drawable.ic_notif)
+                    .setContentTitle(if (ok) "«$name» è pronto" else "«$name» non è riuscito")
+                    .setContentText(text)
+                    .setStyle(NotificationCompat.BigTextStyle().bigText(text))
+                    .setAutoCancel(true).setContentIntent(open).build())
+            }
         }
 
         /** Avvia (o aggiorna) il servizio e la notifica. p in 0..1, oppure < 0 se non si sa. */

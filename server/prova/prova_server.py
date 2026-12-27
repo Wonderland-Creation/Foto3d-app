@@ -187,6 +187,59 @@ ok(chiuso.get("/api/config", headers={"Authorization": f"bearer {server.CODICE.l
 s = chiuso.get("/api/salute").json()
 ok(isinstance(s["in_corso"], int) and "motori" in s, "stato del server senza codice: niente nomi dei lavori")
 
+# fermare: in corso e in coda, dal telefono e dal PC; il motore si chiude davvero e il lavoro dopo parte
+def manda(engine, **kw):
+    with open(tmp / "foto.jpg", "rb") as fh:
+        return c.post("/api/jobs", files=[("files", fh)], data=dict(engine=engine, **kw)).json()["id"]
+
+
+def aspetta(f, quanto=15):
+    fine = time.time() + quanto
+    while not f() and time.time() < fine:
+        time.sleep(.05)
+    return bool(f())
+
+
+stato = lambda i: c.get(f"/api/jobs/{i}").json()
+server.ENGINES["lento"]["timeout_s"] = 120
+ok({"ferma", "spegni", "chiave"} <= set(conf["puo"]), "l'app sa che cosa può chiedere a questo server")
+uno, due, tre = manda("lento"), manda("lento"), manda("trellis_stampa", teste_a_parte="no")
+aspetta(lambda: uno in server.procs)
+p = server.procs[uno]
+ok(chiuso.post(f"/api/jobs/{uno}/ferma").status_code == 401 and p.poll() is None, "senza codice non si ferma niente")
+c.post(f"/api/jobs/{due}/ferma", data={"da": "dal telefono"})
+ok(stato(due)["status"] == "error" and stato(due)["error"] == "Fermato dal telefono" and stato(due)["fermato"], "fermato in coda, dal telefono")
+t0 = time.time()
+c.post(f"/api/jobs/{uno}/ferma")
+ok(aspetta(lambda: stato(uno)["status"] == "error") and p.poll() is not None and time.time() - t0 < 5, f"fermato in corso, motore chiuso in {time.time() - t0:.1f} s")
+ok(stato(uno)["error"] == "Fermato dal Prova", "dall'altra parte si legge chi l'ha fermato")
+ok(aspetta(lambda: stato(tre)["status"] == "done", 60), "il lavoro dopo parte da solo e finisce")
+ok(c.post(f"/api/jobs/{tre}/ferma").json()["status"] == "done" and stato(tre)["status"] == "done", "fermare un lavoro finito non lo rovina")
+# un ritocco fermato lascia il modello che c'era
+import threading  # noqa: E402
+entrato, vera = threading.Event(), server.teste_a_parte_su
+
+
+def lunga(jid, *a, **k):
+    entrato.set()
+    while True:
+        time.sleep(.05)
+        server.vivo(jid)
+
+
+server.teste_a_parte_su = lunga
+c.post(f"/api/jobs/{tre}/rifai", data={"teste": "si"})
+entrato.wait(10)
+c.post(f"/api/jobs/{tre}/ferma", data={"da": "dal telefono"})
+ok(aspetta(lambda: stato(tre)["status"] == "done") and "fermato dal telefono" in stato(tre)["result"]["avvisi"][0]
+   and c.get(f"/api/jobs/{tre}/files/modello.stl").status_code == 200, "ritocco fermato: resta il modello di prima")
+server.teste_a_parte_su = vera
+# la rete cade dopo l'invio: l'app lo ripete con la stessa chiave e il lavoro resta uno
+n = len(server.jobs)
+a, b = manda("trellis_stampa", chiave="abc", teste_a_parte="no"), manda("trellis_stampa", chiave="abc", teste_a_parte="no")
+ok(a == b and len(server.jobs) == n + 1 and len(list((tmp / "lavori").iterdir())) == n + 1, "invio ripetuto: un lavoro solo, nessuna cartella in più")
+aspetta(lambda: stato(a)["status"] == "done", 60)
+
 # riavvio: un lavoro lasciato «running» riparte da solo
 j = dict(server.jobs[jid])
 j.update(id="riavvio", status="running", started=time.time(), riprese=0)

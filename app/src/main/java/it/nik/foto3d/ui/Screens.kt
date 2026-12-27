@@ -824,6 +824,7 @@ private fun StopButtons(vm: AppViewModel, j: Job) {
     var ask by remember { mutableStateOf<Boolean?>(null) }  // false = ferma, true = ferma ed elimina
     val busy = j.step == "Arresto in corso…"
     val ghost = !vm.isComputing(j.id)
+    val there = j.isRemote && j.remoteId != null   // le foto sono arrivate: il calcolo è sull'altro computer
     Spacer(Modifier.height(12.dp))
     if (ghost && !j.isPhone) {
         Hint("Nessuno sta seguendo questo lavoro sul ${vm.remoteName(j.engine)} (app chiusa a metà). «Riprendi»: se le foto non erano arrivate le rimanda, " +
@@ -844,11 +845,18 @@ private fun StopButtons(vm: AppViewModel, j: Job) {
             onDismissRequest = { ask = null },
             title = { Text(if (del) "Fermare ed eliminare?" else "Fermare il lavoro?") },
             text = { Text(if (del) "Il calcolo si interrompe e «${j.name}» viene cancellato con le sue foto. Non si può annullare."
+                          else if (there) "«Ferma sul ${vm.remoteName(j.engine)}»: il calcolo si interrompe anche lì e passa al prossimo lavoro.\n" +
+                              "«Solo qui»: il ${vm.remoteName(j.engine)} lo finisce, e lo ritrovi con «Riprendi»."
                           else "Il calcolo si interrompe subito. Le foto restano: potrai rifarlo da capo o eliminarlo." +
                               (if (j.stats != null) " Se c'era già un modello finito, torna quello." else "")) },
             confirmButton = { TextButton({ vm.stopJob(j.id, thenDelete = del); ask = null }) {
-                Text(if (del) "Ferma ed elimina" else "Ferma", color = MaterialTheme.colorScheme.error) } },
-            dismissButton = { TextButton({ ask = null }) { Text("Continua") } },
+                Text(if (del) "Ferma ed elimina" else if (there) "Ferma sul ${vm.remoteName(j.engine)}" else "Ferma", color = MaterialTheme.colorScheme.error) } },
+            dismissButton = {
+                Row {
+                    TextButton({ ask = null }) { Text("Continua") }
+                    if (there && !del) TextButton({ vm.stopJob(j.id, alsoRemote = false); ask = null }) { Text("Solo qui") }
+                }
+            },
         )
     }
 }
@@ -1000,9 +1008,22 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint("Il modello non sta nella scheda video: i suoi pezzi ci salgono uno alla volta. Molto più veloce del " +
                 "solo processore. Se la scheda non basta, il PC rifà da solo sul processore. Spenta: sempre processore.")
             Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.padding(top = 8.dp)) {
-                Button({ vm.checkPc() }) { Text("Verifica") }
-                Spacer(Modifier.width(12.dp))
-                Text(vm.pcMessage, style = MaterialTheme.typography.bodyMedium)
+                Button({ vm.checkPc() }, enabled = !vm.pcBusy) { Text("Verifica") }
+                Spacer(Modifier.width(8.dp))
+                if (vm.pcOn == false) Button({ vm.turnPcOn() }, enabled = !vm.pcBusy) { Text("Accendi") }
+                if (vm.pcOn == true) OutlinedButton({ vm.turnPcOff() }, enabled = !vm.pcBusy) { Text("Spegni") }
+            }
+            Text(vm.pcMessage, style = MaterialTheme.typography.bodyMedium, modifier = Modifier.padding(top = 6.dp))
+            Hint("Accendi e Spegni riguardano il server dei motori, non il PC. Per accenderlo da qui attiva prima, su Wonderland Studio, " +
+                "Foto → 3D → Dal telefono. Fuori casa serve la VPN accesa; l'indirizzo resta quello di casa.")
+            vm.pcAskOff?.let { why ->
+                AlertDialog(
+                    onDismissRequest = { vm.pcAskOff = null },
+                    title = { Text("Spegnere lo stesso?") },
+                    text = { Text("$why. Quello che è a metà riparte da capo alla prossima accensione.") },
+                    confirmButton = { TextButton({ vm.turnPcOff(anyway = true) }) { Text("Spegni", color = MaterialTheme.colorScheme.error) } },
+                    dismissButton = { TextButton({ vm.pcAskOff = null }) { Text("Lascia acceso") } },
+                )
             }
         }
 

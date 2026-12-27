@@ -28,6 +28,11 @@ jobs:
         shell: bash
         run: |
           python prova/prova_server.py 2>&1 | tee prova.txt || { echo "::error title=Prova server ${{ matrix.os }} ${{ matrix.python }}::$(grep -E 'ERRORE|Error|Traceback' -A3 prova.txt | head -n 30 | sed -e 's/%/%25/g' | sed -e ':a;N;$!ba;s/\n/%0A/g')"; exit 1; }
+      - name: Accendere e spegnere a distanza
+        working-directory: server
+        shell: bash
+        run: |
+          python prova/prova_guardiano.py 2>&1 | tee guardiano.txt || { echo "::error title=Prova guardiano ${{ matrix.os }} ${{ matrix.python }}::$(grep -E 'ERRORE|Error|Traceback' -A3 guardiano.txt | head -n 30 | sed -e 's/%/%25/g' | tr "\n" "~")"; exit 1; }
       - uses: actions/setup-java@v5
         with: { distribution: temurin, java-version: "17" }
       - name: Prova della rifinitura completa

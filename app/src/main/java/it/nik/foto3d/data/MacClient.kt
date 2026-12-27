@@ -33,11 +33,24 @@ class MacClient(private val baseUrl: String, private val code: String = "") {
     /** Il server vuole il codice (o quello scritto è sbagliato): riprovare da soli non serve. */
     class Locked(msg: String) : IOException(msg)
 
+    /** Il server ha risposto, ma con un rifiuto: il collegamento c'è, riprovare uguale non cambia niente. */
+    class Refused(val code: Int, msg: String) : IOException(msg)
+
+    /** Il PC è acceso ma il server Foto3D no: al suo posto risponde il guardiano, che può accenderlo ([turnOn]). */
+    class Off(msg: String) : IOException(msg)
+
+    /** Rete caduta mentre si scaricava: il pezzo già arrivato resta e si riprende da lì. */
+    class Dropped(msg: String) : IOException(msg)
+
     private fun request(url: String) = Request.Builder().url(url).apply { if (code.isNotBlank()) header("Authorization", "Bearer ${code.trim()}") }
 
     private fun failure(r: Response, body: String): IOException {
         val why = detail(body) ?: "Errore ${r.code}"
-        return if (r.code == 401) Locked(why) else IOException(why)
+        return when {
+            r.code == 401 -> Locked(why)
+            r.code == 503 && runCatching { JSONObject(body).optBoolean("spento") }.getOrDefault(false) -> Off(why)
+            else -> Refused(r.code, why)
+        }
     }
 
     private fun get(url: String, client: OkHttpClient = quick): String {
@@ -83,12 +96,14 @@ class MacClient(private val baseUrl: String, private val code: String = "") {
     }
 
     fun submit(photos: List<File>, main: Int, engine: String, name: String, p: Params,
-               extra: Map<String, String> = emptyMap(), mask: File? = null, progress: (Float) -> Unit = {}): String {
+               extra: Map<String, String> = emptyMap(), mask: File? = null, key: String = "", progress: (Float) -> Unit = {}): String {
         val b = MultipartBody.Builder().setType(MultipartBody.FORM)
         photos.forEach { b.addFormDataPart("files", it.name, it.asRequestBody("image/jpeg".toMediaType())) }
         b.addFormDataPart("main", main.toString()).addFormDataPart("engine", engine).addFormDataPart("name", name)
         form(p).forEach { (k, v) -> b.addFormDataPart(k, v) }
         extra.forEach { (k, v) -> b.addFormDataPart(k, v) }
+        // stessa chiave = stesso invio ripetuto: se la rete è caduta prima della risposta il server non fa un doppione
+        if (key.isNotEmpty()) b.addFormDataPart("chiave", key)
         // i server vecchi la ignorano
         mask?.let { b.addFormDataPart("maschera", it.name, it.asRequestBody("image/png".toMediaType())) }
         slow.newCall(request("$base/api/jobs").post(Counting(b.build(), progress)).build()).execute().use { r ->
@@ -105,6 +120,28 @@ class MacClient(private val baseUrl: String, private val code: String = "") {
             if (!r.isSuccessful) throw failure(r, r.body?.string().orEmpty())
         }
     }
+
+    private fun post(path: String, vararg fields: Pair<String, String>): JSONObject {
+        val b = MultipartBody.Builder().setType(MultipartBody.FORM).addFormDataPart("da", "dal telefono")
+        fields.forEach { (k, v) -> b.addFormDataPart(k, v) }
+        quick.newCall(request("$base$path").post(b.build()).build()).execute().use { r ->
+            val body = r.body?.string().orEmpty()
+            if (!r.isSuccessful) throw failure(r, body)
+            return JSONObject(body)
+        }
+    }
+
+    /** Ferma il lavoro sul computer, in corso o in coda. [Refused] 404 = server vecchio, non lo sa fare (o lavoro sconosciuto). */
+    fun stop(remoteId: String) { post("/api/jobs/$remoteId/ferma") }
+
+    /** Accende il server: risponde il guardiano del PC (o il server stesso, se è già acceso). */
+    fun turnOn() { post("/api/accendi") }
+
+    /** Spegne il server. [Refused] 409 = sta lavorando; con [anyway] si spegne lo stesso e i lavori ripartono alla prossima accensione. */
+    fun turnOff(anyway: Boolean) { post("/api/spegni", "comunque" to if (anyway) "si" else "no") }
+
+    /** Chi risponde: il server acceso, oppure il guardiano (campo «guardiano», con «stato» ed «errore»). */
+    fun health(): JSONObject = JSONObject(get("$base/api/salute"))
 
     fun status(remoteId: String): JSONObject = JSONObject(get("$base/api/jobs/$remoteId"))
 
