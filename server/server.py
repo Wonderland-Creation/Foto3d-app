@@ -380,7 +380,8 @@ async def create(
     names = []
     for i, f in enumerate(files):
         dati = await f.read()
-        p = d / f"input_{i}.{'png' if dati[:4] == b'\x89PNG' and i else 'jpg'}"     # le foto in più arrivano già ritagliate, con la trasparenza
+        est = "png" if dati[:4] == b"\x89PNG" and i else "jpg"     # le foto in più arrivano già ritagliate, con la trasparenza
+        p = d / f"input_{i}.{est}"
         p.write_bytes(dati)
         names.append(p.name)
     if not names:
@@ -590,7 +591,8 @@ async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), color
         j["main"] = 0
         for i, (f, x) in enumerate(zip(files, viste.split(",") + [""] * len(files)), 1):
             dati = await f.read()
-            p = d / f"altra_{int(time.time())}_{i}.{'png' if dati[:4] == b'\x89PNG' else 'jpg'}"
+            est = "png" if dati[:4] == b"\x89PNG" else "jpg"
+            p = d / f"altra_{int(time.time())}_{i}.{est}"
             p.write_bytes(dati)
             j["inputs"].append(p.name)
             j["viste"].append(int(x) if x.strip() in ("1", "2", "3") else 0)
@@ -963,10 +965,10 @@ def teste_a_parte_su(jid, c, d, mesh, chieste=False):
     t = jobs[jid].get("teste", True)
     if not (chieste or t == "si" or (t and teste_di_serie(c))):
         return None
-    return parti_a_parte(jid, c, d, mesh, teste, "Teste a parte", "grezzo_teste.glb")
+    return parti_a_parte(jid, c, d, mesh, teste, "Teste a parte", "grezzo_teste.glb", chieste or t == "si")
 
 
-def parti_a_parte(jid, c, d, mesh, modulo, titolo, esce):
+def parti_a_parte(jid, c, d, mesh, modulo, titolo, esce, chieste=True):
     """Teste (teste.py) o mani (mani.py) rifatte dal motore dal loro ritaglio e rimesse al loro posto. Qualunque intoppo: resta il modello
     di prima, con un avviso."""
     j = jobs[jid]
@@ -994,7 +996,7 @@ def parti_a_parte(jid, c, d, mesh, modulo, titolo, esce):
         nuova, avvisi, rap = modulo.rifai(foto, pulita(mesh, d, esce[7:-4] + "_corpo"), up_of(j["engine"]), d / "teste", genera, fase,
                                           d / "maschera.png", c.get("fronte"))
         (d / f"{esce[7:-4]}.json").write_text(json.dumps(rap, ensure_ascii=False, indent=1), encoding="utf-8")
-        if not nuova and not avvisi:
+        if chieste and not nuova and not avvisi:      # se nessuno le ha chieste, una foto senza visi piccoli passa in silenzio
             perche = "; ".join(dict.fromkeys(r["esito"] for r in rap if r.get("esito")))
             avvisi = [f"{titolo}: {perche or 'nella foto non ne trovo di piccole da rifare'}"]
         j["avvisi_teste"] += avvisi
