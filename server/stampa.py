@@ -354,22 +354,24 @@ def _arr(s):
     m = s.to_mesh()
     v, t = np.asarray(m.vert_properties, np.float64)[:, :3], np.asarray(m.tri_verts, np.int64)
     # Per manifold due pareti che si toccano sono vertici diversi nello stesso punto; chi riapre un STL li fonde, e trova spigoli con quattro
-    # facce. Si tirano dentro di un soffio (un centomillesimo della misura), ognuno del suo.
-    _, i, quanti = np.unique(v.astype(np.float32), axis=0, return_inverse=True, return_counts=True)
-    i = i.ravel()
-    doppi = np.nonzero(quanti[i] > 1)[0]
-    if len(doppi):
-        n = np.zeros_like(v)
-        nf = np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
+    # facce. Si tirano dentro di un soffio (qualche centomillesimo della misura), ognuno del suo.
+    from scipy.sparse import coo_matrix
+    from scipy.sparse.csgraph import connected_components
+    from scipy.spatial import cKDTree
+    lato = float(np.ptp(v, axis=0).max())
+    coppie = cKDTree(v).query_pairs(1e-5 * lato, output_type="ndarray")
+    if len(coppie):
+        doppi = np.unique(coppie)
+        gruppo = connected_components(coo_matrix((np.ones(len(coppie)), (np.searchsorted(doppi, coppie[:, 0]), np.searchsorted(doppi, coppie[:, 1]))), shape=(len(doppi),) * 2), directed=False)[1]
+        ordine = np.argsort(gruppo, kind="stable")
+        inizio = np.r_[0, np.nonzero(np.diff(gruppo[ordine]))[0] + 1]
+        turno = np.empty(len(doppi), int)
+        turno[ordine] = np.arange(len(doppi)) - np.repeat(inizio, np.diff(np.r_[inizio, len(doppi)]))
+        n, nf = np.zeros_like(v), np.cross(v[t[:, 1]] - v[t[:, 0]], v[t[:, 2]] - v[t[:, 0]])
         for k in range(3):
             np.add.at(n, t[:, k], nf)
         n = n[doppi] / np.maximum(np.linalg.norm(n[doppi], axis=1, keepdims=True), 1e-30)
-        doppi_in = np.argsort(i[doppi], kind="stable")
-        g = i[doppi][doppi_in]
-        inizio = np.r_[0, np.nonzero(np.diff(g))[0] + 1]
-        turno = np.empty(len(g), int)
-        turno[doppi_in] = np.arange(len(g)) - np.repeat(inizio, np.diff(np.r_[inizio, len(g)]))
-        v[doppi] -= n * ((1 + turno) * 1e-5 * np.ptp(v, axis=0).max())[:, None]
+        v[doppi] -= n * ((1 + turno) * 3e-5 * lato)[:, None]
     return v, t
 
 
