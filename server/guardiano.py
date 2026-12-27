@@ -24,6 +24,7 @@ import time
 import urllib.request
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
+from socketserver import TCPServer
 
 ROOT = Path(__file__).resolve().parent
 WIN = os.name == "nt"
@@ -127,7 +128,9 @@ class Porta(ThreadingHTTPServer):
     def server_bind(self):
         if WIN:
             self.socket.setsockopt(socket.SOL_SOCKET, socket.SO_EXCLUSIVEADDRUSE, 1)
-        super().server_bind()
+        # non HTTPServer.server_bind: chiede alla rete il nome del computer, e con un DNS lento resta appeso mezzo minuto
+        TCPServer.server_bind(self)
+        self.server_name, self.server_port = "Foto3D", self.server_address[1]
 
     def handle_error(self, *a):
         pass
