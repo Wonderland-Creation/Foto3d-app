@@ -86,6 +86,26 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   dentro un motore. `"fronte": gradi` dice da che parte guarda un motore se non è il solito (+Z con Y in alto, +X con Z in alto).
 - Nella cartella del lavoro restano `grezzo.glb` (com'era), `grezzo_teste.glb` e `teste.json` con i voti dei visi.
 
+## A modello finito
+- `POST /api/jobs/{id}/rifai` con `teste`, `mani`, `colori` = `si`: migliora un modello già fatto, senza rifarlo. Si possono mandare
+  altre `files` con `viste` (0 non so, 1 sinistra del soggetto, 2 destra, 3 dietro): danno i colori veri di quei lati.
+- **Mani a parte** (`mani.py`): come le teste. Le mani che toccano qualcosa (un mazzo di fiori) restano com'erano, e l'avviso lo dice.
+- **Colori dalla foto** (`officina.colora`): `colori` = `si` anche su `POST /api/jobs`. Escono in `modello_colori.glb`; dove la foto non
+  vede il colore arriva dalle parti vicine. `result.sagoma` = quanto il modello combacia con la foto (0-100).
+- `GET /api/jobs` elenca i lavori fatti; `GET /api/config?tutti=1` mostra anche il pezzo meccanico, che non usa IA.
+
+## Officina e Libreria
+- `officina.py` fa girare sul PC il codice vero dell'app (`pc/rifinitura.jar`, si rifà con `tools/compila_rifinitura.sh`): Clean Studio,
+  Statua, colori, confronto con la foto, pezzo meccanico. Indirizzi `/api/officina…`; i modelli aperti restano 3 giorni in `officina/`.
+- `libreria.py`: 6.800 modelli liberi, gli stessi del telefono. `GET /api/libreria?q=cappello` cerca anche in italiano (`pc/parole.json`),
+  `/api/libreria/{n}/modello.bin` scarica solo quello. Indice e anteprime (16 MB) arrivano in `libreria/` alla prima ricerca.
+- Il rilievo dalle normali della foto (quello di TripoSG) è stato provato su Hunyuan e TRELLIS.2 e **non** si usa: +0,1 sulla sagoma,
+  ma la superficie esce punteggiata.
+
+## Memoria della scheda video
+Prima di ogni lavoro il server fa uscire dalla scheda video i modelli di ALIAJ (Ollama): rientrano da soli alla domanda dopo.
+Si spegne con `"libera_ia": false` in `config.json`.
+
 ## Lastre rifatte da sole
 I motori «foto intera» non tolgono lo sfondo: con una persona davanti a un capannone può uscire una lastra con tutta la foto in
 rilievo. Se il modello è un rettangolo pieno con le proporzioni della foto e il soggetto (la sagoma mandata dall'app) non lo è, il
@@ -117,5 +137,5 @@ Motori «a comando» nella sezione `engines` (il formato del vecchio server del 
 Il resto: `nome`, `porta` (Mac 8000, PC 8010), `lavori`, `mobile_dir`, `postprocess.default_max_mm`.
 
 ## Prova
-`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py`: l'innesto delle teste su forme semplici. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
+`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
 macOS, Windows e Linux a ogni modifica della cartella `server`.

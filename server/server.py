@@ -40,13 +40,14 @@ from typing import Optional
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
+import libreria
 import mani
 import officina
 import post
 import strumenti
 import teste
 
-VERSIONE = "2026.12.27.1"
+VERSIONE = "2026.12.27.2"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -561,15 +562,16 @@ def lavoro_per_officina(jid):
     if not r:
         raise RuntimeError("Questo lavoro non ha ancora un modello")
     d = jdir(jid)
-    p = d / ("modello_colori.glb" if "modello_colori.glb" in r["files"] else "modello.stl")
-    return p, max(r["dimensioni_mm"]), post_nome(j), soggetto_del_lavoro(j), "triposr" in j["engine"]
+    pelle = d / "modello_colori.glb" if "modello_colori.glb" in r["files"] else None
+    return d / "modello.stl", max(r["dimensioni_mm"]), post_nome(j), soggetto_del_lavoro(j), "triposr" in j["engine"], pelle
 
 
 def post_nome(j):
     return re.sub(r"[^\w -]", "_", j.get("name") or j["id"])[:40] or j["id"]
 
 
-banchi = officina.installa(app, CFG, ENGINES, JOBS.parent / "officina", lavoro_per_officina)
+lib = libreria.installa(app, JOBS.parent / "libreria")
+banchi = officina.installa(app, CFG, ENGINES, JOBS.parent / "officina", lavoro_per_officina, lib)
 
 
 @app.post("/api/jobs/{jid}/rifai")

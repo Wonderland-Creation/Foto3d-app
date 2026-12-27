@@ -121,6 +121,27 @@ try:
 except RuntimeError as e:
     ok("formato sbagliato rifiutato", "non supportato" in str(e))
 
+# Componi: due corpi che si toccano diventano un pezzo solo, coi loro colori; un pezzo aperto resta com'è e lo si dice
+import struct  # noqa: E402
+
+
+def dell_app(parti):
+    m = trimesh.util.concatenate([p for p, _ in parti])
+    c = np.concatenate([np.tile(np.float32(k), (len(p.vertices), 1)) for p, k in parti])
+    return struct.pack("<4i", 0x4D334446, len(m.vertices), len(m.faces), 1) + np.asarray(m.vertices, "<f4").tobytes() + np.asarray(m.faces, "<i4").tobytes() + c.astype("<f4").tobytes()
+
+
+palla, cubo = trimesh.creation.icosphere(3, 20), trimesh.creation.box((20, 20, 20))
+cubo.apply_translation((0, 0, 24))
+b = B.nuovo("insieme.bin", dell_app([(palla, (1, 0, 0)), (cubo, (0, 0, 1))]), fondi=True)
+vv, tt, cc = officina.leggi_bin(tmp / "banchi" / b["id"] / "prima.bin")
+uno = trimesh.Trimesh(vv, tt, process=False)
+ok("parti fuse in un pezzo solo", uno.is_watertight and uno.body_count == 1 and not b["separati"] and uno.volume < palla.volume + cubo.volume - 100, f"{uno.body_count} pezzi")
+ok("coi loro colori", cc[vv[:, 2] < 25][:, 0].mean() > .95 and cc[vv[:, 2] > 50][:, 2].mean() > .95)
+aperta = trimesh.Trimesh([[0, 0, 15], [30, 0, 15], [30, 0, 40], [0, 0, 40]], [[0, 1, 2], [0, 2, 3]], process=False)
+b = B.nuovo("aperto.bin", dell_app([(palla, (1, 0, 0)), (aperta, (0, 0, 1))]), fondi=True)
+ok("parte aperta: resta separata e lo dice", b["separati"] and "aperta" in b["note_apertura"][0])
+
 # una vite vista di lato: testa e gambo
 s = np.zeros((900, 500, 4), np.uint8)
 s[60:160, 150:350] = (120, 120, 120, 255)

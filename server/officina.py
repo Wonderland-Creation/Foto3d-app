@@ -18,11 +18,12 @@ import numpy as np
 import trimesh
 from PIL import Image, ImageOps
 
+import libreria
 import strumenti
 
 ROOT = Path(__file__).resolve().parent
 JAR = ROOT / "pc" / "rifinitura.jar"
-FORMATI = (".stl", ".glb", ".gltf", ".obj", ".ply", ".3mf", ".off")
+FORMATI = (".stl", ".glb", ".gltf", ".obj", ".ply", ".3mf", ".off")      # e «.bin», il formato dell'app (Componi, Libreria)
 NIENTE = getattr(subprocess, "CREATE_NO_WINDOW", 0)
 _uno = threading.Lock()      # un calcolo alla volta: la memoria serve anche ai motori
 
@@ -102,6 +103,34 @@ def trasporta(g: trimesh.Trimesh, m: trimesh.Trimesh):
     passo = float(np.ptp(np.asarray(m.vertices), axis=0).max()) / 200
     peso = np.exp(-dist / passo * 2) * np.clip(verso + .1, 1e-4, None)
     return (np.einsum("vk,vkx->vx", peso, C[k]) / peso.sum(1, keepdims=True)).astype(np.float32)
+
+
+def unisci(v, t, c):
+    """Fonde davvero in un pezzo solo le parti che si toccano (Componi: il corpo e il cappello). None se una parte è troppo aperta per farlo."""
+    import manifold3d as M
+    from scipy.spatial import cKDTree
+    from teste import solido
+    m = trimesh.Trimesh(v, t, process=False)
+    m.merge_vertices(merge_tex=True, merge_norm=True)
+    di = trimesh.graph.connected_component_labels(m.face_adjacency, node_count=len(m.faces))
+    parti = [np.flatnonzero(di == k) for k in np.unique(di)]
+    if len(parti) > 400:
+        return None
+    lato = np.ptp(m.vertices, axis=0).max()
+    solidi = []
+    for q in parti:
+        idx, f = np.unique(m.faces[q], return_inverse=True)
+        s = solido(np.asarray(m.vertices)[idx], f.reshape(-1, 3))
+        if s is not None and not s.is_empty():
+            solidi.append(s)
+        elif np.ptp(np.asarray(m.vertices)[idx], axis=0).max() > .02 * lato:      # le briciole aperte si lasciano, un pezzo vero no
+            return None
+    u = M.Manifold.batch_boolean(solidi, M.OpType.Add)
+    if u.is_empty() or u.status() != M.Error.NoError:
+        return None
+    me = u.to_mesh()
+    v2, t2 = np.asarray(me.vert_properties, np.float64)[:, :3], np.asarray(me.tri_verts, np.int64)
+    return v2, t2, None if c is None else np.asarray(c)[cKDTree(v).query(v2, workers=-1)[1]]
 
 
 def su_z(v):
@@ -406,37 +435,66 @@ class Banchi:
         b["quando"] = time.time()
         (self.dove / b["id"] / "banco.json").write_text(json.dumps(b, ensure_ascii=False), encoding="utf-8")
 
-    def nuovo(self, nome, dati: bytes = None, da=None, scala_mm=None, foto=None, grezzo=False):
-        """[dati] = file caricato, oppure [da] = percorso di un modello già qui (un lavoro). [scala_mm] = lato lungo voluto."""
+    def nuovo(self, nome, dati: bytes = None, da=None, scala_mm=None, foto=None, grezzo=False, fondi=False, pelle_da=None):
+        """[pelle_da] = lo stesso modello a colori ma con meno triangoli: la forma resta quella piena, da lì arrivano solo i colori.
+        [dati] = file caricato, oppure [da] = percorso di un modello già qui (un lavoro). [scala_mm] = lato lungo voluto."""
         bid = uuid.uuid4().hex[:12]
         d = self.dove / bid
         d.mkdir()
         est = Path(nome).suffix.lower()
         try:
-            if est not in FORMATI:
+            if est not in FORMATI and est != ".bin":
                 raise RuntimeError(f"Formato {est or '?'} non supportato: {', '.join(x[1:].upper() for x in FORMATI)}")
             src = d / ("origine" + est)
             src.write_bytes(dati) if dati is not None else shutil.copyfile(da, src)
-            m = trimesh.load(src, force="mesh", process=False)
+            tinte, note = None, []
+            if est == ".bin":
+                v, t, tinte = libreria.leggi(src.read_bytes())
+                if fondi:
+                    fuso = None
+                    try:
+                        fuso = unisci(v, t, tinte)
+                    except Exception as e:
+                        print(f"unione delle parti: {e}", flush=True)
+                    if fuso:
+                        v, t, tinte = fuso
+                    else:
+                        note.append("Una delle parti è aperta: restano separate, e il programma di stampa le salda da solo. Non togliere i pezzetti staccati.")
+                m = trimesh.Trimesh(v, t, process=False)
+            else:
+                m = trimesh.load(src, force="mesh", process=False)
             if not len(getattr(m, "faces", [])):
                 raise RuntimeError("Il file non contiene una superficie")
             v = np.asarray(m.vertices, np.float64)
             if est in (".glb", ".gltf"):
                 v = su_z(v)
-            note, lato = [], float(np.ptp(v, axis=0).max())
+            lato = float(np.ptp(v, axis=0).max())
             if scala_mm is None and lato < 5:      # i GLB dei motori IA sono in metri o in unità a caso: 100 mm come fanno i nostri motori
                 scala_mm = 100.0
                 note.append("Il file non dice la misura: portato a 100 mm di lato lungo.")
             if scala_mm:
                 v = v * (scala_mm / lato)
             v = v - [*((v.min(0) + v.max(0)) / 2)[:2], v[:, 2].min()]
-            scrivi_bin(d / "prima.bin", v, m.faces, colori(m))
+            if pelle_da is not None:
+                try:
+                    g = trimesh.load(pelle_da, force="mesh", process=False)
+                    m = trimesh.Trimesh(v, m.faces, process=False)
+                    m.merge_vertices()
+                    v, w = np.asarray(m.vertices), su_z(np.asarray(g.vertices, np.float64))
+                    a, b = np.ptp(v, axis=0), np.ptp(w, axis=0)
+                    k = float(a.max() / b.max())
+                    if np.abs(b * k - a).max() < .03 * a.max():
+                        g.vertices = (w - (w.min(0) + w.max(0)) / 2) * k + (v.min(0) + v.max(0)) / 2
+                        tinte = trasporta(g, m)
+                except Exception as e:
+                    print(f"colori del lavoro: {e}", flush=True)
+            scrivi_bin(d / "prima.bin", v, m.faces, colori(m) if tinte is None else tinte)
             b = {"id": bid, "nome": Path(nome).stem, "stato": "pronto", "passo": "", "avanti": 0, "errore": None, "note_apertura": note,
-                 "misure": [round(float(x), 1) for x in np.ptp(v, axis=0)], "fatto": None, "confronto": None, "foto": None, "grezzo": grezzo}
+                 "misure": [round(float(x), 1) for x in np.ptp(v, axis=0)], "fatto": None, "confronto": None, "foto": None, "grezzo": grezzo, "separati": bool(fondi and note)}
             b["diagnosi"] = esegui(self.cfg, d, "diagnosi")
             b["sciolti"] = b["diagnosi"].get("doppi", 0)
-            if b["sciolti"]:
-                sana(d / "prima.bin")
+            if b["sciolti"] and sana(d / "prima.bin"):
+                b["diagnosi"] = esegui(self.cfg, d, "diagnosi")
             if foto:
                 shutil.copyfile(foto, d / "foto.png")
                 b["foto"] = "foto.png"
@@ -533,8 +591,9 @@ class Banchi:
         return self.fai(b, "confronta", f)
 
 
-def installa(app, cfg, motori, dove: Path, lavoro):
-    """Gli indirizzi per la pagina. [lavoro](jid) → (percorso del modello, mm del lato lungo, nome, foto senza sfondo o None, forma grezza sì/no)."""
+def installa(app, cfg, motori, dove: Path, lavoro, lib=None):
+    """Gli indirizzi per la pagina. [lavoro](jid) → (percorso del modello, mm del lato lungo, nome, foto senza sfondo o None, forma grezza sì/no,
+    lo stesso a colori o None)."""
     from fastapi import File, Form, HTTPException, UploadFile
     from fastapi.responses import FileResponse
     from starlette.concurrency import run_in_threadpool
@@ -556,14 +615,17 @@ def installa(app, cfg, motori, dove: Path, lavoro):
             raise HTTPException(400, str(e) or e.__class__.__name__)
 
     @app.post("/api/officina")
-    async def apri(modello: UploadFile = File(None), da: str = Form(""), mm: str = Form("")):
+    async def apri(modello: UploadFile = File(None), da: str = Form(""), mm: str = Form(""), voce: str = Form(""), fondi: str = Form("")):
         lato = float(mm) if mm.strip() else None
         if da:
-            p, scala, nome, foto, grezzo = await prova(lavoro, da)
-            return await prova(banchi.nuovo, nome + p.suffix, None, p, lato or scala, foto, grezzo)
+            p, scala, nome, foto, grezzo, pelle_da = await prova(lavoro, da)
+            return await prova(banchi.nuovo, nome + p.suffix, None, p, lato or scala, foto, grezzo, False, pelle_da)
+        if voce.isdigit() and lib is not None:      # un modello della Libreria
+            p = await prova(lib.modello, int(voce))
+            return await prova(banchi.nuovo, lib.voce(int(voce))["nome"][:80].replace("/", "-").replace(".", " ") + ".bin", None, p, lato)
         if modello is None:
             raise HTTPException(400, "Scegli un file 3D")
-        return await prova(banchi.nuovo, modello.filename or "modello.stl", await modello.read(), None, lato)
+        return await prova(banchi.nuovo, modello.filename or "modello.stl", await modello.read(), None, lato, None, False, fondi == "si")
 
     @app.get("/api/officina/{bid}")
     def stato(bid: str):
