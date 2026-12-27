@@ -40,12 +40,13 @@ from typing import Optional
 from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse
 
+import mani
 import officina
 import post
 import strumenti
 import teste
 
-VERSIONE = "2026.12.26.2"
+VERSIONE = "2026.12.27.1"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -78,6 +79,12 @@ def build_engines():
         c = CFG.get(eid)
         if isinstance(c, dict) and eid not in out:
             out[eid] = dict(c, kind="worker", worker=script, label=c.get("label", label), legacy=True)
+    if officina.JAR.exists():       # quelli del telefono che non hanno bisogno della scheda video
+        for eid, label, note in (("busto", "Somiglianza – busto", "Un busto dai punti del viso · serve un viso di fronte · un minuto"),
+                                 ("mini", "Somiglianza – mini figura", "Testa somigliante su un corpo da statuina · serve un viso di fronte · un minuto"),
+                                 ("meccanico", "Pezzo meccanico", "Viti, dadi, perni e boccole visti di lato · scrivi la misura vera · pochi secondi")):
+            out[eid] = {"kind": "officina", "label": label, "note": note, "python": sys.executable, "up_axis": "z", "teste_a_parte": False, "del_telefono": True,
+                        **((CFG.get("officina") or {}).get(eid) or {})}
     return out
 
 
@@ -254,11 +261,19 @@ def load_jobs():
 
 
 @app.get("/api/config")
-def config():
+def config(tutti: str = ""):
+    """[tutti]=1: anche i motori che l'app del telefono ha già dentro (la pagina del PC li chiede, l'app no)."""
     return {
         "name": NOME, "version": VERSIONE, "platform": sys.platform,
-        "engines": [{"id": e, "label": ENGINES[e]["label"], "note": engine_note(e)} for e in available()],
+        "engines": [{"id": e, "label": ENGINES[e]["label"], "note": engine_note(e), "teste": teste_di_serie(ENGINES[e]),
+                     "colori": any("motore_trellis2" in str(a) for a in ENGINES[e].get("args", [])), "attrezzo": ENGINES[e]["kind"] == "officina"}
+                    for e in available() if tutti or not ENGINES[e].get("del_telefono")],
     }
+
+
+def teste_di_serie(c):
+    """Le teste a parte si fanno se nessuno dice niente? Lo decide config.json, in alto o motore per motore (TRELLIS.2: no)."""
+    return bool(CFG.get("teste_a_parte", True) and c.get("teste_a_parte", True))
 
 
 @app.get("/api/salute")
@@ -347,6 +362,8 @@ async def create(
     teste_a_parte: str = Form("auto"),
     maschera: Optional[UploadFile] = File(None),
     scontornata: str = Form(""),
+    viste: str = Form(""),          # una per foto: 0 non so, 1 sinistra del soggetto, 2 destra, 3 dietro
+    colori: str = Form("no"),       # «si» = colori dalle foto, se il motore non li dà già (l'app del telefono se li fa da sola)
 ):
     if engine not in available():
         raise HTTPException(400, f"Motore «{engine}» non disponibile su questo {NOME}")
@@ -359,8 +376,9 @@ async def create(
     d.mkdir(parents=True)
     names = []
     for i, f in enumerate(files):
-        p = d / f"input_{i}.jpg"
-        p.write_bytes(await f.read())
+        dati = await f.read()
+        p = d / f"input_{i}.{'png' if dati[:4] == b'\x89PNG' and i else 'jpg'}"     # le foto in più arrivano già ritagliate, con la trasparenza
+        p.write_bytes(dati)
         names.append(p.name)
     if not names:
         shutil.rmtree(d, ignore_errors=True)
@@ -372,9 +390,12 @@ async def create(
         "inputs": names, "main": max(0, min(main, len(names) - 1)),
         "params": post.params(dim_mm, dim_axis, flat_base, base_cut_mm, rotate),
         "scontornata": maschera is not None and scontornata == "si",   # lo sfondo l'ha tolto chi manda la foto: vale la sua sagoma
+        "viste": [int(x) if x.strip() in ("1", "2", "3") else 0 for x in (viste.split(",") + [""] * len(names))[:len(names)]],
+        "colori": colori.strip().lower() not in ("no", "off", "false", "0"),
         "step": "In coda", "progress": 0.0,
         "gpu": "no" if gpu.strip().lower() in ("no", "off", "false", "0") else "auto",
-        "teste": teste_a_parte.strip().lower() not in ("no", "off", "false", "0"),
+        # «si» = chieste apposta, valgono anche dove di serie sono spente; «auto» = come dice config.json
+        "teste": "si" if (t := teste_a_parte.strip().lower()) in ("si", "sì", "on", "true", "1") else t not in ("no", "off", "false", "0"),
     }
     with lock:
         jobs[jid] = j
@@ -384,12 +405,24 @@ async def create(
     return {"id": jid}
 
 
+@app.get("/api/jobs")
+def elenco():
+    """I lavori fatti, dal più recente: per riaprirli."""
+    out = []
+    for j in sorted(jobs.values(), key=lambda j: -j["created"])[:200]:
+        r = j.get("result") or {}
+        out.append({"id": j["id"], "nome": j.get("name") or j["id"], "motore": ENGINES.get(j["engine"], {}).get("label", j["engine"]), "stato": j["status"],
+                    "quando": int(j["created"]), "mm": r.get("dimensioni_mm"), "sagoma": r.get("sagoma"), "colori": "modello_colori.glb" in (r.get("files") or [])})
+    return {"lavori": out}
+
+
 @app.get("/api/jobs/{jid}")
 def status(jid: str):
     j = jobs.get(jid)
     if not j:
         raise HTTPException(404, "Lavoro sconosciuto")
-    out = {k: j.get(k) for k in ("id", "status", "step", "error", "result", "generate_s")}
+    out = {k: j.get(k) for k in ("id", "status", "step", "error", "result", "generate_s", "name", "engine")}
+    out["foto"] = [{"vista": v, "file": n} for v, n in zip(j.get("viste") or [0] * len(j["inputs"]), j["inputs"])]
     with lock:
         out["queue_pos"] = queue.index(jid) if (jid in queue and j["status"] == "queued") else 0
     if j["status"] == "running":
@@ -397,7 +430,7 @@ def status(jid: str):
         out["elapsed_s"] = int(el)
         out["heartbeat_age_s"] = int(time.time() - j.get("beat", j["started"]))
         pr = j.get("progress", 0.0)
-        typ = last_duration(j["engine"])
+        typ = None if j.get("dopo") else last_duration(j["engine"])      # un ritocco non dura quanto il modello intero
         if j.get("eta_until"):            # stima del motore stesso, passo per passo
             eta = max(0, int(j["eta_until"] - time.time()))
         elif typ:                          # durata dell'ultimo lavoro finito con lo stesso motore
@@ -535,6 +568,35 @@ def post_nome(j):
 
 
 banchi = officina.installa(app, CFG, ENGINES, JOBS.parent / "officina", lavoro_per_officina)
+
+
+@app.post("/api/jobs/{jid}/rifai")
+async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), colori: str = Form("no"), viste: str = Form(""), files: list[UploadFile] = File([])):
+    """Sul modello già pronto, che resta se qualcosa va storto: teste a parte, mani a parte, colori dalle foto (con altre foto, se arrivano)."""
+    j = jobs.get(jid)
+    if not j or not j.get("result"):
+        raise HTTPException(404, "Questo lavoro non ha ancora un modello")
+    if j["status"] in ("queued", "running"):
+        raise HTTPException(409, "Sto già lavorando su questo modello")
+    if (bad := env_problem(j["engine"])) and "si" in (teste, mani):
+        raise HTTPException(503, bad)
+    d = jdir(jid)
+    if files:       # le foto in più si sostituiscono tutte insieme
+        j["inputs"], j["viste"] = [j["inputs"][j["main"]]], [0]
+        j["main"] = 0
+        for i, (f, x) in enumerate(zip(files, viste.split(",") + [""] * len(files)), 1):
+            dati = await f.read()
+            p = d / f"altra_{int(time.time())}_{i}.{'png' if dati[:4] == b'\x89PNG' else 'jpg'}"
+            p.write_bytes(dati)
+            j["inputs"].append(p.name)
+            j["viste"].append(int(x) if x.strip() in ("1", "2", "3") else 0)
+    j["azione"] = {"teste": teste == "si", "mani": mani == "si", "colori": colori == "si" or bool(files)}
+    j.update(status="queued", step="In coda", progress=0.0)
+    with lock:
+        save(j)
+        queue.append(jid)
+    wake.set()
+    return {"ok": True}
 
 
 def up_of(eid):
@@ -686,6 +748,8 @@ def run_one(jid):
     j.update(status="running", started=time.time(), beat=time.time(), step="Controllo la foto", progress=0.0,
              eta_until=None, error=None)
     save(j)
+    if j.get("azione"):
+        return dopo_il_modello(j, c, d)
     if c.get("controllo_foto", True):
         try:
             from PIL import Image
@@ -696,18 +760,142 @@ def run_one(jid):
         except ImportError:
             pass
     j["avvisi_teste"] = []
+    if c["kind"] == "officina":
+        attrezzo(j, d)
+        j["step"] = "Rifinitura e misure"
+        j["result"] = rifinisci(j)
+        return
     intera = str((c.get("env") or {}).get("FOTO3D_SCONTORNO", "si")).strip().lower() in ("no", "0", "off")
     mesh = lancia(jid, c, d, con_sagoma(j, d) if completo(c) or (j.get("scontornata") and not intera) else None)
     mesh = senza_lastra(jid, c, d, mesh)
     j["raw"] = mesh.name
     if (nuova := teste_a_parte_su(jid, c, d, mesh)):
         j["raw"] = nuova.name
+    (d / "colorato.glb").unlink(missing_ok=True)
+    if j.get("colori", True):
+        colora(j, c, d)
     j["step"] = "Rifinitura e misure"
     j["progress"] = max(j.get("progress", 0), 0.96)
     j["result"] = rifinisci(j)
     for f in ("campo.f32", "normali.f32", "maschera.f32", "mesh.bin"):   # servivano solo alla rifinitura: 240 MB a lavoro
         for p in d.rglob(f):
             p.unlink(missing_ok=True)
+
+
+def attrezzo(j, d):
+    """Busto, mini figura e pezzo meccanico: li fa il codice dell'app, senza reti né scheda video."""
+    from PIL import Image
+
+    def dillo(t, p):
+        j.update(step=t, progress=round(.02 + .92 * p, 3), beat=time.time(), eta_until=None)
+    quale, b, p = j["engine"], d / "motore", j["params"]
+    b.mkdir(exist_ok=True)
+    dillo("Preparo la foto", 0)
+    im = Image.open(officina.senza_sfondo(ENGINES, [soggetto_del_lavoro(j)], dillo)[0]).convert("RGBA")
+    officina.scrivi_argb(b / "foto_0.argb", im)
+    if quale == "meccanico":
+        r = officina.esegui(CFG, b, "meccanico", dillo, mm=p["dim_mm"], asse=p["dim_axis"])
+    else:
+        import numpy as np
+        if (why := teste.manca()):
+            raise RuntimeError(f"Per la somiglianza {why}")
+        dillo("Cerco il viso", .02)
+        with teste.Visi() as det:
+            visi = det.cerca(np.asarray(prepara_bianco(im)))
+        if not visi:
+            raise RuntimeError("Nella foto non trovo un viso: per il busto serve una persona di fronte, con il viso visibile")
+        max(visi, key=teste.largo).astype("<f4").tofile(b / "viso.f32")
+        r = officina.esegui(CFG, b, "somiglianza", dillo, mini=int(quale == "mini"), testa=officina.testa(),
+                            mm=p["dim_mm"] if p["dim_axis"] == "altezza" else None)
+        if len(visi) > 1:
+            r["note"].insert(0, f"Nella foto ci sono {len(visi)} visi: ho fatto il più grande")
+    v, f, _ = officina.leggi_bin(b / "dopo.bin")
+    import trimesh
+    trimesh.Trimesh(v, f, process=False).export(d / "grezzo.stl")
+    j["raw"] = "grezzo.stl"
+    j["avvisi_teste"] = r["note"]
+    if not p["dim_mm"]:      # ha già la sua misura vera: non si porta a 100 mm
+        j["params"] = dict(p, dim_mm=float(np_ptp(v)), dim_axis="max")
+    (b / "foto_0.argb").unlink(missing_ok=True)
+
+
+def np_ptp(v):
+    return (v.max(0) - v.min(0)).max()
+
+
+def prepara_bianco(im):
+    from PIL import Image
+    b = Image.new("RGBA", im.size, "white")
+    b.alpha_composite(im)
+    return b.convert("RGB")
+
+
+def dopo_il_modello(j, c, d):
+    """Teste, mani e colori chiesti a modello finito. Se non riesce resta il modello di prima, e gli avvisi dicono perché."""
+    a = j.pop("azione")
+    j["dopo"] = True
+    tempo, prima = j.get("generate_s"), j.get("raw", "grezzo.glb")
+    vecchi, j["avvisi_teste"] = [x for x in j.get("avvisi_teste") or [] if "a parte" not in x and "rifatt" not in x and "olori" not in x], []
+    try:
+        for cosa, f in (("teste", teste_a_parte_su), ("mani", mani_a_parte_su)):
+            if a.get(cosa) and (nuova := f(j["id"], c, d, d / j.get("raw", "grezzo.glb"), chieste=True)):
+                j["raw"] = nuova.name
+        if a.get("colori") or j["raw"] != prima:
+            colora(j, c, d, chiesti=bool(a.get("colori")))
+        j.update(step="Rifinitura e misure", progress=.96)
+        j["avvisi_teste"] += vecchi
+        j["result"] = rifinisci(j)
+    finally:
+        j.pop("dopo", None)
+        j["tempo_dopo"] = int(time.time() - j["started"])
+        if tempo:
+            j["tieni_tempo"] = tempo
+
+
+def colora(j, c, d, chiesti=False):
+    """I colori delle foto sul modello: sempre per i motori che fanno solo la forma; per TRELLIS.2 quando ci sono altre foto o teste rifatte."""
+    gia = d / "motore" / "colorato.glb.pronto"
+    ci_sono, nuova_forma = gia.exists(), j.get("raw") not in ("grezzo.glb", None)
+    if ci_sono and not (chiesti or nuova_forma or len(j["inputs"]) > 1):
+        return
+    if (why := officina.manca(CFG)):
+        j["avvisi_teste"].append(f"Colori dalla foto saltati: {why}")
+        return
+
+    def dillo(t, p):
+        j.update(step=f"Colori: {t[:1].lower() + t[1:]}", progress=round(.02 + .95 * p, 3), beat=time.time(), eta_until=None)
+    try:
+        dillo("Preparo le foto", 0)
+        altre = [d / n for k, n in enumerate(j["inputs"]) if k != j["main"]]
+        foto = officina.senza_sfondo(ENGINES, [soggetto_del_lavoro(j), *altre], dillo)
+        viste = [0] + [v for k, v in enumerate(j.get("viste") or [0] * len(j["inputs"])) if k != j["main"]]
+        r = officina.colora(CFG, d / "colori", d / j.get("raw", "grezzo.glb"), up_of(j["engine"]), foto, viste, d / "colorato.glb",
+                            gia if ci_sono else None, dillo)
+        j["sagoma"] = round(100 * r["foto"][0]["combacia"]) if r["foto"][0]["usata"] else None
+        fuori = [x["vista"] for x in r["foto"][1:] if not x["usata"]]
+        if fuori:
+            j["avvisi_teste"].append(f"Colori: {len(fuori)} foto non combaciano con il modello e non sono state usate ({', '.join(fuori)})")
+        elif altre:
+            j["avvisi_teste"].append(f"Colori presi da {r['usate']} foto")
+    except Exception as e:
+        import traceback
+        traceback.print_exc()
+        j["avvisi_teste"].append(f"Colori dalla foto non riusciti: {str(e)[:160]}")
+
+
+def pulita(mesh, d, nome):
+    """Il corpo da cui si toglie il pezzo vecchio dev'essere un solido: via gli spigoli doppi e le briciole. Senza, il 27/12/2026 la testa
+    nuova della sposa, dopo 13 minuti di calcolo, non si è saldata."""
+    p = d / "teste" / f"{nome}.glb"
+    m = post.load(mesh)
+    if m.is_watertight:
+        return mesh
+    post.drop_crumbs(post.sciogli(m), []).export(p)
+    return p
+
+
+def mani_a_parte_su(jid, c, d, mesh, chieste=False):
+    return parti_a_parte(jid, c, d, mesh, mani, "Mani a parte", "grezzo_mani.glb")
 
 
 def senza_lastra(jid, c, d, mesh):
@@ -757,18 +945,27 @@ def senza_lastra(jid, c, d, mesh):
 def rifinisci(j):
     r = post.finish(jdir(j["id"]), j["params"], j.get("raw", "grezzo.glb"), up_of(j["engine"]), post_cfg(j["engine"]))
     r["avvisi"] = list(j.get("avvisi_teste") or []) + r["avvisi"]
+    if j.get("sagoma"):     # quanto la sagoma del modello è quella della foto, su 100: per scegliere fra due motori
+        r["sagoma"] = j["sagoma"]
     return r
 
 
-def teste_a_parte_su(jid, c, d, mesh):
-    """Le teste piccole rifatte da sole con lo stesso motore. Qualunque intoppo: resta il modello di prima, con un avviso."""
-    j = jobs[jid]
-    if not (j.get("teste", True) and CFG.get("teste_a_parte", True) and c.get("teste_a_parte", True)):
+def teste_a_parte_su(jid, c, d, mesh, chieste=False):
+    """Le teste piccole rifatte da sole con lo stesso motore."""
+    t = jobs[jid].get("teste", True)
+    if not (chieste or t == "si" or (t and teste_di_serie(c))):
         return None
-    j.update(step="Teste a parte", progress=0.0, eta_until=None)
+    return parti_a_parte(jid, c, d, mesh, teste, "Teste a parte", "grezzo_teste.glb")
+
+
+def parti_a_parte(jid, c, d, mesh, modulo, titolo, esce):
+    """Teste (teste.py) o mani (mani.py) rifatte dal motore dal loro ritaglio e rimesse al loro posto. Qualunque intoppo: resta il modello
+    di prima, con un avviso."""
+    j = jobs[jid]
+    j.update(step=titolo, progress=0.0, eta_until=None)
     try:
         if (why := teste.manca()):
-            j["avvisi_teste"].append(f"Teste a parte saltate: {why}")
+            j["avvisi_teste"].append(f"{titolo} saltate: {why}")
             return None
 
         def fase(t, p):
@@ -783,19 +980,25 @@ def teste_a_parte_su(jid, c, d, mesh):
                 print(f"{jid} {nome}: {e}", flush=True)
                 return None
         (d / "teste").mkdir(exist_ok=True)
-        nuova, avvisi, rap = teste.rifai(prepare_photo(d / j["inputs"][j["main"]]), mesh, up_of(j["engine"]), d / "teste", genera, fase,
-                                         d / "maschera.png", c.get("fronte"))
-        (d / "teste.json").write_text(json.dumps(rap, ensure_ascii=False, indent=1), encoding="utf-8")
+        foto = soggetto_del_lavoro(j)
+        if modulo is mani:      # la sagoma qui serve sempre: se il motore non l'ha lasciata si rifà
+            foto = officina.senza_sfondo(ENGINES, [foto], lambda t, p: fase(t, 0))[0]
+        nuova, avvisi, rap = modulo.rifai(foto, pulita(mesh, d, esce[7:-4] + "_corpo"), up_of(j["engine"]), d / "teste", genera, fase,
+                                          d / "maschera.png", c.get("fronte"))
+        (d / f"{esce[7:-4]}.json").write_text(json.dumps(rap, ensure_ascii=False, indent=1), encoding="utf-8")
+        if not nuova and not avvisi:
+            perche = "; ".join(dict.fromkeys(r["esito"] for r in rap if r.get("esito")))
+            avvisi = [f"{titolo}: {perche or 'nella foto non ne trovo di piccole da rifare'}"]
         j["avvisi_teste"] += avvisi
         if nuova is None:
             return None
-        dst = d / "grezzo_teste.glb"
+        dst = d / esce
         shutil.copyfile(nuova, dst)
         return dst
     except Exception as e:
         import traceback
         traceback.print_exc()
-        j["avvisi_teste"].append(f"Teste a parte non riuscite ({e.__class__.__name__}: {str(e)[:120]}): resta il modello intero")
+        j["avvisi_teste"].append(f"{titolo} non riuscite ({e.__class__.__name__}: {str(e)[:120]}): resta il modello di prima")
         return None
 
 
@@ -968,9 +1171,13 @@ def loop():
             try:
                 run_one(jid)
                 j.update(status="done", step="Pronto", progress=1.0,
-                         generate_s=int(time.time() - j["started"]), error=None)
+                         generate_s=j.pop("tieni_tempo", None) or int(time.time() - j["started"]), error=None)
             except Exception as e:
-                j.update(status="error", error=str(e) or e.__class__.__name__, step="Errore")
+                if j.pop("tieni_tempo", None) and j.get("result"):      # il modello c'era già: un ritocco andato male non lo toglie
+                    j["result"]["avvisi"] = [f"Non riuscito: {e}"] + j["result"].get("avvisi", [])
+                    j.update(status="done", step="Pronto", progress=1.0, error=None)
+                else:
+                    j.update(status="error", error=str(e) or e.__class__.__name__, step="Errore")
             with lock:
                 if jid in queue:
                     queue.remove(jid)

@@ -84,6 +84,14 @@ def su_y(v):
 
 
 # ------------------------------------------------------------------ il jar
+def testa():
+    """La testa deformabile dell'app (busto e mini figura): sul PC sta in pc/, nel repo è fra i file dell'app."""
+    for p in (ROOT / "pc" / "testa.bin", ROOT.parent / "app" / "src" / "main" / "assets" / "testa" / "testa.bin"):
+        if p.exists():
+            return p
+    raise RuntimeError("manca pc/testa.bin")
+
+
 def manca(cfg):
     if not JAR.exists():
         return "manca pc/rifinitura.jar"
@@ -96,7 +104,7 @@ def esegui(cfg, d: Path, cosa: str, dillo=lambda t, p: None, **opz) -> dict:
     """Un comando dell'Officina nella cartella [d]. [dillo](testo, frazione) = avanzamento."""
     if (why := manca(cfg)):
         raise RuntimeError(why)
-    cmd = [strumenti.java(cfg, lambda t: dillo(t, 0)), "-Xmx5g", "-Xss16m", "-cp", str(JAR), "Officina", str(d), cosa,
+    cmd = [strumenti.java(cfg, lambda t: dillo(t, 0)), "-Xmx3g" if cosa in ("colora", "confronta", "diagnosi") else "-Xmx4500m", "-XX:+UseSerialGC", "-Xss16m", "-cp", str(JAR), "Officina", str(d), cosa,
            *(f"{k}={v}" for k, v in opz.items() if v is not None)]
     with _uno, open(d / f"{cosa}.log", "w", encoding="utf-8") as log:
         p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8", errors="replace", creationflags=NIENTE)
@@ -142,8 +150,100 @@ def senza_sfondo(motori: dict, foto: list, dillo=lambda t, p: None) -> list:
     return out
 
 
+def senza_buchi_di_fondo(im: Image.Image) -> Image.Image:
+    """Soggetto su tinta unita (un disegno, un avatar): lo scontorno spesso lascia dentro i pezzetti di sfondo chiusi fra i capelli e le spalle,
+    e il bianco finiva sul modello. Si riconoscono perché sono lo stesso identico colore del bordo della foto."""
+    from scipy import ndimage
+    a = np.asarray(im.convert("RGBA"))
+    rgb, al = a[..., :3].astype(np.int16), a[..., 3]
+    bordo = np.concatenate([rgb[0], rgb[-1], rgb[:, 0], rgb[:, -1]])
+    tinta = np.median(bordo, axis=0)
+    if (np.abs(bordo - tinta).max(1) <= 3).mean() < .98 or not (al > 127).any():
+        return im
+    lab, n = ndimage.label((np.abs(rgb - tinta).max(2) <= 4) & (al > 127))
+    if not n:
+        return im
+    quanti, sogg = np.bincount(lab.ravel()), int((al > 127).sum())
+    via = np.nonzero((quanti > 2e-4 * a.shape[0] * a.shape[1]) & (quanti < .02 * sogg))[0]
+    via = np.isin(lab, via[via > 0])
+    if not via.any():
+        return im
+    out = a.copy()
+    out[..., 3] = np.where(ndimage.binary_dilation(via, iterations=3), 0, al)
+    return Image.fromarray(out, "RGBA")
+
+
+def aggancia_visi(cfg, d: Path, v, f, foto: Path, viste, dillo) -> bool:
+    """La sagoma mette la foto sul modello al centimetro; sui visi non basta: occhi e bocca cadevano accanto ai loro rilievi. Si trovano gli stessi
+    punti del viso sulla foto e sul modello, e la foto si stira di quel poco che li fa coincidere. Riscrive foto_0.argb; senza visi non fa niente."""
+    import cv2
+    import teste
+    if teste.manca():
+        return False
+    im = np.asarray(leggi_argb(d / "foto_0.argb"))
+    with teste.Visi() as det:
+        nella_foto = det.cerca(teste.su_bianco(im))
+        if not nella_foto:
+            return False
+        dillo("Aggancio i visi", .1)
+        r = esegui(cfg, d, "colora", viste=",".join(map(str, viste)), mappa=1)
+        from scipy.spatial import cKDTree
+        q = np.fromfile(d / "mappa.f32", "<f4").reshape(-1, 6)
+        q = q[q[:, 5] > .02]
+        if len(q) < 100:
+            return False
+        dove, w = cKDTree(q[:, :3]), teste.in_piedi(v, "z")
+        sul_modello = []
+        for g in {round(r["davanti"][0] + 90), round(-r["davanti"][0] - 90)}:
+            for L in teste.guarda(w, f, det, g)[1]:
+                L = L[:468] @ teste.gira(g)
+                sul_modello.append(np.stack([L[:, 0], -L[:, 2], L[:, 1]], 1))     # come la mesh: Z in alto
+    H, W = im.shape[:2]
+    X, Y = np.meshgrid(np.arange(W, dtype=np.float32), np.arange(H, dtype=np.float32))
+    DX, DY, fatti = np.zeros_like(X), np.zeros_like(Y), 0
+    for p in nella_foto:
+        a, lar = p[:468, :2], teste.largo(p)
+        meglio = None
+        for L in sul_modello:
+            k = np.isfinite(L).all(1)
+            if k.sum() < 200:
+                continue
+            dist, i = dove.query(L[k])
+            b = np.full((468, 2), np.nan)
+            b[k] = np.where((dist < .03)[:, None], q[i, 3:5], np.nan)
+            e = float(np.nanmean(np.linalg.norm(b - a, axis=1))) / lar
+            if e < .3 and (meglio is None or e < meglio[0]):
+                meglio = (e, b)
+        if meglio is None:
+            continue
+        b = meglio[1]
+        k = np.isfinite(b).all(1)
+        dd = a[k] - b[k]
+        k2 = np.linalg.norm(dd - np.median(dd, axis=0), axis=1) < .12 * lar       # via i punti finiti altrove
+        pb, dd = b[k][k2], dd[k2]
+        if len(pb) < 150:
+            continue
+        x0, x1 = [int(np.clip(t, 0, W)) for t in (pb[:, 0].min() - .6 * lar, pb[:, 0].max() + .6 * lar)]
+        y0, y1 = [int(np.clip(t, 0, H)) for t in (pb[:, 1].min() - .6 * lar, pb[:, 1].max() + .6 * lar)]
+        passo = max(1, int(lar / 60))
+        gx, gy = np.meshgrid(np.arange(x0, x1, passo), np.arange(y0, y1, passo))
+        d2 = (gx[..., None] - pb[:, 0]) ** 2 + (gy[..., None] - pb[:, 1]) ** 2
+        peso = np.exp(-d2 / (2 * (.05 * lar) ** 2))
+        largo2 = np.exp(-d2 / (2 * (.16 * lar) ** 2))      # lontano dai punti: la media larga, che si spegne ai bordi
+        s1, s2 = peso.sum(-1), largo2.sum(-1)
+        campo = (peso @ dd + .02 * (largo2 @ dd)) / (s1 + .02 * s2 + .05)[..., None]
+        campo = cv2.resize(campo.astype(np.float32), (x1 - x0, y1 - y0), interpolation=cv2.INTER_CUBIC)
+        DX[y0:y1, x0:x1] += campo[..., 0]
+        DY[y0:y1, x0:x1] += campo[..., 1]
+        fatti += 1
+    if not fatti:
+        return False
+    scrivi_argb(d / "foto_0.argb", Image.fromarray(cv2.remap(im, X + DX, Y + DY, cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE), "RGBA"))
+    return True
+
+
 # ------------------------------------------------------------------ colori dalle foto
-def colora(cfg, d: Path, grezzo: Path, su: str, foto: list, viste: list, esce: Path, gia=None, dillo=lambda t, p: None, ombre=True) -> dict:
+def colora(cfg, d: Path, grezzo: Path, su: str, foto: list, viste: list, esce: Path, gia=None, dillo=lambda t, p: None, ombre=False) -> dict:
     """Mette sul modello [grezzo] i colori delle [foto] (soggetti ritagliati; la prima è la principale) e scrive [esce] (GLB, stesse misure di grezzo).
     [viste]: 0 non so, 1 sinistra del soggetto, 2 destra, 3 dietro. [gia] = modello già colorato da cui partire (TRELLIS.2)."""
     d.mkdir(parents=True, exist_ok=True)
@@ -161,7 +261,12 @@ def colora(cfg, d: Path, grezzo: Path, su: str, foto: list, viste: list, esce: P
             col = cg[k]
     scrivi_bin(d / "prima.bin", (z - c) / r, m.faces, col)
     for k, f in enumerate(foto):
-        scrivi_argb(d / f"foto_{k}.argb", Image.open(f))
+        scrivi_argb(d / f"foto_{k}.argb", senza_buchi_di_fondo(Image.open(f)))
+    visi = False
+    try:
+        visi = aggancia_visi(cfg, d, (z - c) / r, np.asarray(m.faces), foto[0], viste, dillo)
+    except Exception as e:      # è un di più: senza, i colori vengono come prima
+        print(f"aggancio dei visi: {e}", flush=True)
     ris = esegui(cfg, d, "colora", dillo, viste=",".join(map(str, viste)), ombre=int(ombre), lato=4096)
     v2, f2, _ = leggi_bin(d / "leggera.bin")
     uv = np.fromfile(d / "uv.f32", "<f4").reshape(-1, 2)
@@ -175,8 +280,9 @@ def colora(cfg, d: Path, grezzo: Path, su: str, foto: list, viste: list, esce: P
     t = trimesh.Trimesh(z2, np.arange(len(z2)).reshape(-1, 3), vertex_normals=normali, process=False,
                         visual=trimesh.visual.TextureVisuals(uv=np.stack([uv[:, 0], 1 - uv[:, 1]], 1), material=mat))
     esce.write_bytes(t.export(file_type="glb", include_normals=True))
-    for n in ("prima.bin", "dopo.bin", "leggera.bin", "uv.f32", "pelle.argb", *(f"foto_{k}.argb" for k in range(len(foto)))):
+    for n in ("prima.bin", "leggera.bin", "uv.f32", "pelle.argb", "mappa.f32", *(f"foto_{k}.argb" for k in range(len(foto)))):
         (d / n).unlink(missing_ok=True)
+    ris["visi"] = visi
     return ris
 
 

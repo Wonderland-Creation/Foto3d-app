@@ -81,6 +81,7 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   Se l'installazione non riesce non riprova: cancella il file `.teste_provate` nella cartella del server.
 - L'app manda anche la sagoma del soggetto (`maschera`): serve a capire da che lato guarda il modello. Con un'app vecchia il
   server cerca i visi sul modello.
+- **Si sceglie** nella pagina del PC (casella «Rifai le teste a parte») e nell'app (Opzioni → Teste a parte); `teste_a_parte` = `si` le fa anche dove di serie sono spente.
 - **Si spegne** nell'app (Opzioni → Teste a parte) o con `"teste_a_parte": false` in `config.json`, in alto per tutti i motori o
   dentro un motore. `"fronte": gradi` dice da che parte guarda un motore se non è il solito (+Z con Y in alto, +X con Z in alto).
 - Nella cartella del lavoro restano `grezzo.glb` (com'era), `grezzo_teste.glb` e `teste.json` con i voti dei visi.
