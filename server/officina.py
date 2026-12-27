@@ -20,6 +20,7 @@ import trimesh
 from PIL import Image, ImageOps
 
 import libreria
+import stampa
 import strumenti
 
 ROOT = Path(__file__).resolve().parent
@@ -348,6 +349,27 @@ def aggancia_visi(cfg, d: Path, v, f, foto: Path, viste, dillo) -> bool:
 
 
 # ------------------------------------------------------------------ colori dalle foto
+def foto_sui_vertici(cfg, d: Path, v, f, foto: Path, dillo=lambda t, p: None):
+    """Dove cade ogni vertice nella foto del soggetto (già scontornata): (foto su bianco, x, y, quanto si vede). None se non combacia."""
+    import teste
+    from scipy.spatial import cKDTree
+    d.mkdir(parents=True, exist_ok=True)
+    v = np.asarray(v, np.float64)
+    z = (v - (v.min(0) + v.max(0)) / 2) / (np.ptp(v, axis=0).max() / 2)
+    scrivi_bin(d / "prima.bin", z, f)
+    im = Image.open(foto).convert("RGBA")
+    im.thumbnail((1024, 1024), Image.LANCZOS)
+    scrivi_argb(d / "foto_0.argb", im)
+    try:
+        esegui(cfg, d, "colora", dillo, viste="0", mappa=1)
+    except RuntimeError:
+        return None
+    q = np.fromfile(d / "mappa.f32", "<f4").reshape(-1, 6)
+    dist, i = cKDTree(q[:, :3]).query(z, workers=-1)
+    shutil.rmtree(d, ignore_errors=True)
+    return teste.su_bianco(np.asarray(im)), q[i, 3], q[i, 4], np.where(dist < .02, q[i, 5], 0)
+
+
 def colora(cfg, d: Path, grezzo: Path, su: str, foto: list, viste: list, esce: Path, gia=None, dillo=lambda t, p: None, ombre=False) -> dict:
     """Mette sul modello [grezzo] i colori delle [foto] (soggetti ritagliati; la prima è la principale) e scrive [esce] (GLB, stesse misure di grezzo).
     [viste]: 0 non so, 1 sinistra del soggetto, 2 destra, 3 dietro. [gia] = modello già colorato da cui partire (TRELLIS.2)."""
@@ -541,15 +563,101 @@ class Banchi:
                 r["note"].insert(0, f"Separati {b['sciolti']:,} spigoli dove due pareti si toccavano.".replace(",", "."))
             dillo("Salvo i file", .96)
             v, t, c = leggi_bin(d / "dopo.bin")
-            r["misure"] = [round(float(x), 1) for x in np.ptp(v, axis=0)]
-            m = trimesh.Trimesh(v, t, process=False)
-            for est in ("stl", "3mf"):
-                m.export(d / f"dopo.{est}")
-            y = trimesh.Trimesh(su_y(v), t, process=False, vertex_colors=None if c is None else (np.c_[c, np.ones(len(c))] * 255).round().clip(0, 255).astype(np.uint8))
-            y.export(d / "dopo.glb")
-            y.export(d / "dopo.obj")
+            self.consegna(d, r, v, t, c, [(b["nome"], v, t, None)])
             b.update(fatto=dict(r, cosa=cosa), confronto=None)
         return self.fai(b, cosa, f)
+
+    @staticmethod
+    def consegna(d, r, v, t, c, pezzi):
+        """I file da scaricare. Il 3MF si scrive quando lo si chiede, col profilo scelto lì: qui restano i pezzi."""
+        r["misure"] = [round(float(x), 1) for x in np.ptp(v, axis=0)]
+        trimesh.Trimesh(v, t, process=False).export(d / "dopo.stl")
+        y = trimesh.Trimesh(su_y(v), t, process=False, vertex_colors=None if c is None else (np.c_[c, np.ones(len(c))] * 255).round().clip(0, 255).astype(np.uint8))
+        y.export(d / "dopo.glb")
+        y.export(d / "dopo.obj")
+        for x in d.glob("dopo*.3mf"):
+            x.unlink()
+        np.savez(d / "pezzi.npz", nomi=np.array([p[0] for p in pezzi]), **{f"{k}{i}": x for i, p in enumerate(pezzi) for k, x in (
+            ("v", np.asarray(p[1], np.float32)), ("t", np.asarray(p[2], np.int32)), ("d", np.zeros(0, bool) if p[3] is None else np.asarray(p[3], bool)))})
+
+    def tremf(self, b, profilo="standard"):
+        d = self.dove / b["id"]
+        if profilo not in ("standard", *stampa.PROFILI):
+            raise RuntimeError("Profilo sconosciuto")
+        p = d / f"dopo_{profilo}.3mf"
+        if not p.exists():
+            z = np.load(d / "pezzi.npz")
+            t = p.with_suffix(".parte")
+            stampa.scrivi_3mf(t, [(str(n), z[f"v{i}"], z[f"t{i}"], z[f"d{i}"] if len(z[f"d{i}"]) else None) for i, n in enumerate(z["nomi"])], profilo)
+            t.replace(p)
+        return p
+
+    def ripara(self, d, v, f):
+        """Chiude i buchi e separa le pareti che si toccano, senza rifare la superficie: serve a tagliare i modelli aperti."""
+        q = d / "ripara"
+        q.mkdir(exist_ok=True)
+        scrivi_bin(q / "prima.bin", v, f)
+        esegui(self.cfg, q, "pulisci", rifai=0, buchi=2, superficie=0, pezzetti=1)
+        sana(q / "dopo.bin")
+        v2, f2, _ = leggi_bin(q / "dopo.bin")
+        shutil.rmtree(q, ignore_errors=True)
+        return v2.astype(np.float64), f2
+
+    def stampa(self, b, che, altezza=.5, basamento=True, quanto=1.7, capelli=False):
+        """Teste staccate col perno, taglio a un'altezza, busto, mini figura, o il modello com'è; con i capelli nel secondo filamento se si vuole."""
+        d = self.dove / b["id"]
+
+        def f(dillo):
+            import teste
+            from scipy.spatial import cKDTree
+            v, t, c = leggi_bin(d / "prima.bin")
+            v = v.astype(np.float64)
+            if che != "intero" or capelli:
+                if (perche := teste.manca()):
+                    raise RuntimeError(f"Non posso: {perche}")
+            giro = lambda x, p: dillo(x, p * .7)
+            tagli = {"teste": lambda: stampa.stacca_teste(v, t, c, giro, rip), "altezza": lambda: stampa.taglia_a(v, t, altezza, giro, rip),
+                     "busto": lambda: stampa.busto(v, t, c, basamento, giro, rip), "mini": lambda: stampa.mini(v, t, c, quanto, giro, rip),
+                     "intero": lambda: ([("modello", v, t, v)], [])}
+            rip = lambda a, q: self.ripara(d, a, q)
+            if che not in tagli:
+                raise RuntimeError("Lavorazione sconosciuta")
+            pezzi, note = tagli[che]()
+            dove = cKDTree(v)
+            lontani, vicini = zip(*(dove.query(p[3], workers=-1) for p in pezzi))
+            chiome = None
+            if capelli:
+                dillo("Cerco i capelli", .72)
+                vista = None
+                if b.get("foto"):
+                    vista = foto_sui_vertici(self.cfg, d / "vista", v, t, senza_sfondo(self.motori, [d / b["foto"]], lambda *_: None)[0])
+                chiome = stampa.capelli(v, t, c, vista, ROOT / "pc" / "capelli.tflite", lambda x, p: dillo(x, .74 + .16 * p))
+                note.append("Capelli: non li riconosco, il 3MF resta di un colore solo." + ("" if vista else " Serve la foto del soggetto: sceglila qui sotto in «Confronto con la foto», poi riprova.") if chiome is None else
+                            f"Capelli: {chiome.mean() * 100:.0f}% della superficie, dipinti per il filamento 2 nel 3MF. Nel programma di stampa dai al filamento 2 il colore dei capelli.")
+            dillo("Salvo i file", .93)
+            due = [None] * len(pezzi)
+            if chiome is not None:
+                lab = np.zeros(len(v), bool)
+                lab[t[chiome].ravel()] = True
+                due = [lab[q][p[2]].sum(1) >= 2 for p, q in zip(pezzi, vicini)]
+            base = np.cumsum([0] + [len(p[1]) for p in pezzi])
+            V, T = np.concatenate([p[1] for p in pezzi]), np.concatenate([p[2] + k for p, k in zip(pezzi, base)])
+            C = None if c is None else np.concatenate([np.where((q > .015 * np.ptp(v, axis=0).max())[:, None], .62, c[k]) for q, k in zip(lontani, vicini)])      # perni e basamento: grigi
+            scrivi_bin(d / "dopo.bin", V, T, C)
+            (d / "filamenti.bin").unlink(missing_ok=True)
+            if chiome is not None:      # come esce dalla stampante, per vederlo: un vertice per angolo, il bordo resta netto
+                D = np.concatenate(due)
+                scrivi_bin(d / "filamenti.bin", V[T].reshape(-1, 3), np.arange(len(T) * 3).reshape(-1, 3), np.repeat(np.where(D[:, None], [[.23, .16, .12]], [[.86, .84, .8]]), 3, 0))
+            r = esegui(self.cfg, d, "diagnosi", file="dopo.bin")
+            if not r["chiusa"] and sana(d / "dopo.bin"):
+                r = esegui(self.cfg, d, "diagnosi", file="dopo.bin")
+            v2, t2, c2 = leggi_bin(d / "dopo.bin")
+            if len(pezzi) > 1:
+                note.append(f"Nel 3MF i {len(pezzi)} pezzi sono oggetti separati, già appoggiati sul piatto.")
+            r.update(note=note, cambio=[], filamenti=chiome is not None, pezzi=[p[0] for p in pezzi])
+            self.consegna(d, r, v2, t2, c2, [(p[0], p[1], p[2], q) for p, q in zip(pezzi, due)])
+            b.update(fatto=dict(r, cosa="stampa", che=che), confronto=None)
+        return self.fai(b, "stampa", f)
 
     def usa(self, b):
         """Il risultato diventa il modello di partenza: così si pulisce e poi si fa la statua."""
@@ -638,12 +746,15 @@ def installa(app, cfg, motori, dove: Path, lavoro, lib=None):
 
     @app.post("/api/officina/{bid}/{cosa}")
     async def fai(bid: str, cosa: str, rifai: str = Form("0"), res: int = Form(256), superficie: int = Form(0), buchi: int = Form(1), triangoli: int = Form(0),
+                  che: str = Form("intero"), altezza: float = Form(.5), basamento: str = Form("1"), quanto: float = Form(1.7), capelli: str = Form("0"),
                   pezzetti: str = Form("1"), definizione: int = Form(1), pulizia: int = Form(1), fine: str = Form("1"), posa: str = Form(""), foto: UploadFile = File(None)):
         b = prendi(bid)
         if cosa == "pulisci":
             return await prova(banchi.modifica, b, cosa, rifai=rifai, res=res, superficie=superficie, buchi=buchi, triangoli=triangoli, pezzetti=pezzetti)
         if cosa == "statua":
             return await prova(banchi.modifica, b, cosa, res=res, definizione=definizione, pulizia=pulizia, triangoli=triangoli, fine=fine)
+        if cosa == "stampa":
+            return await prova(banchi.stampa, b, che, min(.98, max(.02, altezza)), basamento == "1", min(2.4, max(1.1, quanto)), capelli == "1")
         if cosa == "usa":
             return await prova(banchi.usa, b)
         if cosa == "confronta":
@@ -651,10 +762,12 @@ def installa(app, cfg, motori, dove: Path, lavoro, lib=None):
         raise HTTPException(404, "Comando sconosciuto")
 
     @app.get("/api/officina/{bid}/file/{nome}")
-    def scarica(bid: str, nome: str):
-        prendi(bid)
+    def scarica(bid: str, nome: str, profilo: str = "standard"):
+        b = prendi(bid)
+        if nome == "dopo.3mf" and b.get("fatto") and (dove / bid / "pezzi.npz").exists():
+            return FileResponse(banchi.tremf(b, profilo if profilo in stampa.PROFILI else "standard"))
         p = dove / bid / nome
-        if p.parent != dove / bid or not p.is_file() or not (nome.startswith("cfr_") or nome.split(".")[0] in ("prima", "dopo", "differenze")):
+        if p.parent != dove / bid or not p.is_file() or not (nome.startswith("cfr_") or nome.split(".")[0] in ("prima", "dopo", "differenze", "filamenti")):
             raise HTTPException(404, "File non trovato")
         return FileResponse(p)
 

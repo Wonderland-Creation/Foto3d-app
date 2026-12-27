@@ -571,7 +571,7 @@ def post_nome(j):
     return re.sub(r"[^\w -]", "_", j.get("name") or j["id"])[:40] or j["id"]
 
 
-lib = libreria.installa(app, JOBS.parent / "libreria")
+lib = libreria.installa(app, JOBS.parent / "libreria", ENGINES)
 banchi = officina.installa(app, CFG, ENGINES, JOBS.parent / "officina", lavoro_per_officina, lib)
 
 

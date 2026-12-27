@@ -400,6 +400,7 @@ class PhotoColor(
             dep[v] = f.depth(world[v * 3], world[v * 3 + 1])
             if (cell[v] >= 0) { front[cell[v]] = max(front[cell[v]], dep[v]); rear[cell[v]] = min(rear[cell[v]], dep[v]) }
         }
+        cover(ph, f, world, front, g)
         val k = min(1f, maxSide.toFloat() / max(ph.w, ph.h))
         val iw = max(1, (ph.w * k).toInt()); val ih = max(1, (ph.h * k).toInt())
         val full = Bitmap.createBitmap(ph.px, ph.w, ph.h, Bitmap.Config.ARGB_8888)

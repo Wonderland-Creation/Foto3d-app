@@ -112,7 +112,7 @@ ok("ripara: chiusa", not b["errore"] and b["fatto"]["chiusa"], b["errore"] or ""
 fai(B.modifica(b, "pulisci", rifai=1, res=128, triangoli=20000))
 ok("rifà la superficie coi triangoli chiesti", not b["errore"] and b["fatto"]["chiusa"] and abs(b["fatto"]["triangoli"] - 20000) < 600, b["errore"] or str(b["fatto"]["triangoli"]))
 fai(B.modifica(b, "statua", res=128, fine=1))
-ok("statua", not b["errore"] and b["fatto"]["chiusa"] and (tmp / "banchi" / b["id"] / "dopo.3mf").exists(), b["errore"] or "")
+ok("statua", not b["errore"] and b["fatto"]["chiusa"] and B.tremf(b, "dettaglio").exists(), b["errore"] or "")
 fai(B.confronta(b, (tmp / "f0.png").read_bytes(), "f0.png"))
 ok("confronto con la foto", not b["errore"] and b["confronto"]["combacia"] > .9, b["errore"] or str(b["confronto"]["combacia"]))
 try:
