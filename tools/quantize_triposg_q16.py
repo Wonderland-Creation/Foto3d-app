@@ -259,7 +259,7 @@ def main(d: Path):
         done += 1
         del w, q
     del g0.node[:]
-    # i DequantizeLinear per primi: ORT li esegue uno alla volta quando servono (vedi OnnxOrder.kt nell'app)
+    # i DequantizeLinear per primi: ORT li esegue uno alla volta quando servono (vedi OnnxLight.kt nell'app)
     g0.node.extend(sorted(new_nodes, key=lambda nd: nd.op_type != "DequantizeLinear"))
     for t in g0.initializer:
         load_t(t)

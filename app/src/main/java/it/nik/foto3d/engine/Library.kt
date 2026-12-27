@@ -116,7 +116,7 @@ class Library(ctx: Context) {
         val depths = ByteArray(fmt.views * nd)
         val aspects = FloatArray(fmt.views)
         val eng = sg?.takeIf { it.ready }
-        val emb = if (eng != null) ArrayList<FloatArray>(fmt.views) else null
+        val pxs = ArrayList<FloatArray>(fmt.views)
         for (v in 0 until fmt.views) {
             val img = LibMatch.render(norm, fmt.azOf(v), fmt.elOf(v), LibMatch.RENDER)
             if (v == fmt.thumbView) thumbFrom(img).compress(File(d, "thumb.png"))
@@ -124,8 +124,10 @@ class Library(ctx: Context) {
             System.arraycopy(sil, 0, sils, v * n, n)
             System.arraycopy(LibMatch.depthMap(img.depth, img.alpha, img.size, img.size, img.size, fmt.depth), 0, depths, v * nd, nd)
             aspects[v] = asp
-            if (emb != null && eng != null) runCatching { emb.add(eng.embeddings(listOf(eng.pixels(img.whiteRgb(), img.size)))[0]) }
+            if (eng != null) pxs.add(eng.pixels(img.whiteRgb(), img.size))
         }
+        // tutte le viste con il lettore aperto una volta sola (1,2 GB): prima si riapriva per ognuna delle 24
+        val emb = eng?.let { e -> runCatching { e.embeddings(pxs) }.getOrNull() }
         File(d, "sil.bin").writeBytes(sils)
         File(d, "depth.bin").writeBytes(depths)
         val ab = ByteBuffer.allocate(fmt.views * 4).order(ByteOrder.LITTLE_ENDIAN); aspects.forEach { ab.putFloat(it) }

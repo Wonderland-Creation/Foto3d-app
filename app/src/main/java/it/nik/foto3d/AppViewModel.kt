@@ -929,7 +929,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
-        // il 16 bit chiudeva l'app perché srotolava i pesi tutti insieme: corretto (OnnxOrder), quindi si riprova una volta
+        // il 16 bit chiudeva l'app perché srotolava i pesi tutti insieme: corretto (OnnxLight), quindi si riprova una volta
         if (!prefs.contains("sgQ16Ordinato")) {
             prefs.edit().putBoolean("sgQ16Ordinato", true).putBoolean("sgQ16Crashed", false).apply()
             if (sgQ16Crashed) { sgQ16Crashed = false; sgMsg = "Il 16 bit ora usa molta meno memoria: torna disponibile." }

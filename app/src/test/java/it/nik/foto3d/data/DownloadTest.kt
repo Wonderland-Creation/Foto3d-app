@@ -43,7 +43,7 @@ class DownloadTest {
     private fun bytes(n: Int, k: Int) = ByteArray(n) { (it * k + it / 251).toByte() }
 
     private fun interrupted(etag: String? = "\"a\"", then: (Server, File) -> Unit) {
-        val dir = File.createTempFile("dl", "").let { it.delete(); it.mkdirs(); it }
+        val dir = File.createTempFile("scarico", "").let { it.delete(); it.mkdirs(); it }
         try {
             Server(bytes(300_000, 7), etag, cut = 200_000).use { s ->
                 val dest = File(dir, "motore.onnx")
