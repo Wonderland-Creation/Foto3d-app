@@ -12,7 +12,9 @@ echo "In: $DEST"
 mkdir -p "$DEST"
 
 # 1. file del server (config.json e lavori restano)
-for f in server.py post.py teste.py strumenti.py controllo_foto.py requirements.txt requirements-teste.txt config.mac.esempio.json; do
+mkdir -p "$DEST/pc"
+for f in server.py post.py teste.py mani.py officina.py libreria.py strumenti.py controllo_foto.py requirements.txt requirements-teste.txt config.mac.esempio.json \
+         pc/rifinitura.jar pc/scontorna.py pc/parole.json; do
   cp "$SRC/$f" "$DEST/$f" || { echo "Manca $SRC/$f: scarica di nuovo la cartella server"; read -r -p "Invio per chiudere"; exit 1; }
 done
 cp "$SRC/mac/avvia.sh" "$DEST/avvia.sh"
