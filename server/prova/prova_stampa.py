@@ -10,6 +10,8 @@ import trimesh
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import stampa  # noqa: E402
 
+sys.stdout.reconfigure(encoding="utf-8")      # la console di GitHub su Windows non ha le frecce
+
 male, tmp = [], Path(tempfile.mkdtemp(prefix="stampa_"))
 
 

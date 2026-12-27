@@ -47,6 +47,11 @@ import post
 import strumenti
 import teste
 
+for _u in (sys.stdout, sys.stderr):      # con la finestra nascosta Windows scrive in cp1252: un carattere che non ha fermava il lavoro
+    try:
+        _u.reconfigure(errors="replace")
+    except (AttributeError, ValueError):
+        pass
 VERSIONE = "2026.12.27.3"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
