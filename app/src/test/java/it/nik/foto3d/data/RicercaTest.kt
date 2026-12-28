@@ -32,14 +32,22 @@ class RicercaTest {
         io.firma("0123456789abcdef".repeat(2), "192.168.1.30", 8010))
 
     @Test fun findsThePcAmongOthers() {
-        val real = device("127.0.7.93", 0) { "" }
-        val port = real.localPort; real.close()
-        val open = listOf(
-            device("127.0.7.93", port, signed(io, "127.0.7.93", port)),
-            device("127.0.7.20", port, signed(io, "127.0.7.93", port)),              // si fa prestare la firma del PC vero
-            device("127.0.7.30", port, signed(Trova("foto3d", "ALTR0C0D", ""), "127.0.7.30", port)),  // un altro PC con Foto3D
-            device("127.0.7.40", port) { "<html>stampante</html>" },
-            device("127.0.7.50", port) { "{\"detail\":\"Codice mancante o errato\"}" })
+        // la porta libera per il primo può essere presa da un altro programma prima degli altri quattro: se capita se ne prova un'altra
+        fun apri(): Pair<Int, List<ServerSocket>>? {
+            val port = device("127.0.7.93", 0) { "" }.use { it.localPort }
+            val open = ArrayList<ServerSocket>()
+            return try {
+                listOf<Pair<Int, (String) -> String>>(
+                    93 to signed(io, "127.0.7.93", port),
+                    20 to signed(io, "127.0.7.93", port),              // si fa prestare la firma del PC vero
+                    30 to signed(Trova("foto3d", "ALTR0C0D", ""), "127.0.7.30", port),  // un altro PC con Foto3D
+                    40 to { _ -> "<html>stampante</html>" },
+                    50 to { _ -> "{\"detail\":\"Codice mancante o errato\"}" },
+                ).forEach { (n, say) -> open.add(device("127.0.7.$n", port, say)) }
+                port to open
+            } catch (e: java.net.BindException) { open.forEach { it.close() }; null }
+        }
+        val (port, open) = generateSequence { Result.success(apri()) }.take(20).firstNotNullOf { it.getOrNull() }
         try {
             assertEquals(listOf(Esito.LUI, Esito.CODICE, Esito.CODICE, Esito.ALTRO, Esito.VECCHIO, Esito.NESSUNO),
                 listOf(93, 20, 30, 40, 50, 60).map { io.chiE("127.0.7.$it", port) })
