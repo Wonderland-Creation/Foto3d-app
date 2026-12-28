@@ -58,6 +58,15 @@ object LayeredGlb {
             acc.add(mapOf("bufferView" to view(n * 8, 34962) { s -> for (i in 0 until n) { for (c in 0..2) s.u16(at(i * 3 + c)); s.u16(1f) } }, "componentType" to 5123, "normalized" to true, "count" to n, "type" to "VEC4"))
             return acc.size - 1
         }
+        /** Normali lunghe 1, come vuole il formato: i triangoli piatti ne lasciano qualcuna nulla. */
+        fun normals(n: Int, at: (Int, Int) -> Float): Int {
+            acc.add(mapOf("bufferView" to view(n * 12, 34962) { s ->
+                for (i in 0 until n) {
+                    val x = at(i, 0); val y = at(i, 1); val z = at(i, 2); val l = kotlin.math.sqrt(x * x + y * y + z * z)
+                    if (l > 1e-6f && l.isFinite()) { s.f(x / l); s.f(y / l); s.f(z / l) } else { s.f(0f); s.f(0f); s.f(1f) }
+                }
+            }, "componentType" to 5126, "count" to n, "type" to "VEC3")); return acc.size - 1
+        }
         fun index(n: Int, w: (Sink) -> Unit): Int { acc.add(mapOf("bufferView" to view(n * 4, 34963, w), "componentType" to 5125, "count" to n, "type" to "SCALAR")); return acc.size - 1 }
         fun texture(data: ByteArray): Map<String, Any> {
             images.add(mapOf("bufferView" to view(data.size, 0) { it.bytes(data) }, "mimeType" to if (data[0] == 0x89.toByte()) "image/png" else "image/jpeg"))
@@ -86,7 +95,7 @@ object LayeredGlb {
         val nv = if (soup) nt * 3 else m.vCount
         fun vert(i: Int) = if (soup) m.idx[i] else i
         at["POSITION"] = vec(nv, 3, true) { up(m.pos, vert(it / 3), it % 3) / 1000f }
-        at["NORMAL"] = vec(nv, 3) { up(nor, vert(it / 3), it % 3).let { v -> v } }
+        at["NORMAL"] = normals(nv) { i, c -> up(nor, vert(i), c) }
         if (soup) at["TEXCOORD_0"] = vec(nv, 2) { atlas!!.uv[it] } else if (col != null) at["COLOR_0"] = light(nv) { toLight(col[it]) }
         fun part(on: Boolean): Int {
             var n = 0; for (t in 0 until nt) if (r.gone[t] == on) n++
@@ -103,7 +112,7 @@ object LayeredGlb {
         val node = HashMap<EyePiece, Int>()
         for (p in r.pieces) {
             val c = p.center ?: p.on?.center ?: FloatArray(3); val n = p.v.size / 3
-            val a = linkedMapOf<String, Any>("POSITION" to vec(n, 3, true) { (p.v[it] - c[it % 3]) / 1000f }, "NORMAL" to vec(n, 3) { p.nor[it] })
+            val a = linkedMapOf<String, Any>("POSITION" to vec(n, 3, true) { (p.v[it] - c[it % 3]) / 1000f }, "NORMAL" to normals(n) { i, k -> p.nor[i * 3 + k] })
             if (p.uv != null) a["TEXCOORD_0"] = vec(n, 2) { p.uv[it] }
             if (p.col != null) a["COLOR_0"] = light(n) { p.col[it] }
             val pi = index(p.f.size) { s -> for (x in p.f) s.i(x) }

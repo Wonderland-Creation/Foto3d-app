@@ -149,7 +149,9 @@ class Glb:
     def aggiungi(self, nome, V, F, mat, uv=None, ombra=None, centro=None, sotto=None, nor=None) -> int:
         """Un pezzo nuovo. [centro] = attorno a che punto gira (il bulbo); [sotto] = nodo di cui segue i movimenti."""
         c = np.zeros(3) if centro is None else np.asarray(centro, float)
-        at = dict(POSITION=self.accessorio((V - c).astype("<f4"), "VEC3", 5126, 34962, True), NORMAL=self.accessorio((normali(V, F) if nor is None else nor).astype("<f4"), "VEC3", 5126, 34962))
+        nor = normali(V, F) if nor is None else nor
+        nor = np.where(np.linalg.norm(nor, axis=1, keepdims=True) > .5, nor, [0, 0, 1.])                  # i triangoli piatti ne lasciano di nulle: fuori regola
+        at = dict(POSITION=self.accessorio((V - c).astype("<f4"), "VEC3", 5126, 34962, True), NORMAL=self.accessorio(nor.astype("<f4"), "VEC3", 5126, 34962))
         if uv is not None:
             at["TEXCOORD_0"] = self.accessorio(uv.astype("<f4"), "VEC2", 5126, 34962)
         if ombra is not None:
@@ -1344,8 +1346,9 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta):
             nome = f"{lato}" if len(visi) == 1 else f"{lato} {nv + 1}"
             if o["pelle"]:
                 V, F, C = o["pelle"]
+                N = normali(V, F)
                 F, da = F[~nuove[da:da + len(F)]], da + len(F)
-                g.aggiungi(f"Pelle sotto la lente {nome}", V @ R, F, g.materiale("Pelle sotto le lenti", ruvido=.75, doubleSided=True), ombra=lineare(C))
+                g.aggiungi(f"Pelle sotto la lente {nome}", V @ R, F, g.materiale("Pelle sotto le lenti", ruvido=.75, doubleSided=True), ombra=lineare(C), nor=N @ R)
             V, F, U, N, tri = o["taglio"]
             if len(F):
                 g.aggiungi(f"Montatura {nome}", V, F, materiale_di(intero, tri), U, nor=N)
