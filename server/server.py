@@ -56,7 +56,7 @@ for _u in (sys.stdout, sys.stderr):      # con la finestra nascosta Windows scri
         _u.reconfigure(errors="replace")
     except (AttributeError, ValueError):
         pass
-VERSIONE = "2026.12.28.1"
+VERSIONE = "2026.12.28.2"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -1124,7 +1124,7 @@ def parti_a_parte(jid, c, d, mesh, modulo, titolo, esce, chieste=True):
         if modulo is mani:      # la sagoma qui serve sempre: se il motore non l'ha lasciata si rifà
             foto = officina.senza_sfondo(ENGINES, [foto], lambda t, p: fase(t, 0))[0]
         nuova, avvisi, rap = modulo.rifai(foto, pulita(mesh, d, esce[7:-4] + "_corpo"), up_of(j["engine"]), d / "teste", genera, fase,
-                                          d / "maschera.png", c.get("fronte"))
+                                          d / "maschera.png", c.get("fronte"), **({"forza": True} if chieste and modulo is teste else {}))
         (d / f"{esce[7:-4]}.json").write_text(json.dumps(rap, ensure_ascii=False, indent=1), encoding="utf-8")
         if chieste and not nuova and not avvisi:      # se nessuno le ha chieste, una foto senza visi piccoli passa in silenzio
             perche = "; ".join(dict.fromkeys(r["esito"] for r in rap if r.get("esito")))

@@ -120,6 +120,7 @@ con = T.Sagoma(pv, 1000, 1000, [], [], alfa)
 senza = T.Sagoma(pv, 1000, 1000, [], [], np.full((1000, 1000), 255, np.uint8))
 ok(libero.sx == libero.dx == 1. and sorted((con.sx, con.dx)) == [.6, 1.] and senza.sx == senza.dx == 1., "il ritaglio si stringe solo dal lato dell'oggetto")
 ok(con.taglia(np.array([590.]), np.array([400.]))[0] < 0 < con.taglia(np.array([410.]), np.array([400.]))[0], "la cartellina resta fuori dalla testa")
+ok(con.taglia(np.array([585.]), np.array([310.]))[0] > 0 and con.via(np.array([590.]), np.array([310.]))[0], "sopra la fronte il ritaglio resta largo: il cappello non si spacca")
 
 # la testa rimessa non deve uscire dalla sagoma
 niente = lambda x, y: np.zeros(np.shape(x), bool)
@@ -127,6 +128,9 @@ sacco = fig + T.solido(*(lambda b: (b.vertices + [-.35, .95, -.2], b.faces))(tri
 me = sacco.to_mesh()
 g = (np.asarray(me.vert_properties, float)[:, :3], np.asarray(me.tri_verts, np.int64))
 ok(T.fuori((v, f), (v, f), niente, .3) < .02 and T.fuori((v, f), g, niente, .3) > .3, "un sacco accanto alla testa si vede dalla sagoma")
+
+tutto = lambda x, y: np.ones(np.shape(x), bool)
+ok(T.perso(g, (v, f), tutto, .3) > T.MAX_PERSO and T.perso((v, f), (v, f), tutto, .3) < .01 and T.perso(g, (v, f), niente, .3) == 0, "un pezzo di figura che sparisce si vede, un avanzo del motore no")
 
 # si tiene la testa nuova?
 ok(T.accetta(.049, .038) and T.accetta(.036, np.inf) and T.accetta(.075, .09), "teste buone tenute")

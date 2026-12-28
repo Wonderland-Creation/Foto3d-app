@@ -96,8 +96,9 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
 - L'app manda anche la sagoma del soggetto (`maschera`): serve a capire da che lato guarda il modello. Con un'app vecchia il
   server cerca i visi sul modello.
 - **Si sceglie** nella pagina del PC (casella «Rifai le teste a parte») e nell'app (Nuovo → Testa a parte: No, Automatica, Sempre); `teste_a_parte` = `si` le fa anche dove di serie sono spente.
-- **Oggetti accanto al viso** (megafono, cartellina): il ritaglio si stringe per lasciarli fuori, il riempimento di una testa cava resta
-  sempre dietro al viso e, se il viso nuovo finisse coperto, si tiene la testa di prima.
+- **Oggetti accanto al viso** (megafono, cartellina): con «Automatica» la testa resta quella del modello intero, che viene meglio, e un avviso
+  lo dice. Con «Sempre» si prova: il ritaglio si stringe per lasciarli fuori, il riempimento di una testa cava resta dietro al viso e, se il
+  viso nuovo finisse coperto o si perdesse un pezzo della figura, si tiene la testa di prima.
 - **Si spegne** nell'app (Nuovo → Testa a parte → No) o con `"teste_a_parte": false` in `config.json`, in alto per tutti i motori o
   dentro un motore. `"fronte": gradi` dice da che parte guarda un motore se non è il solito (+Z con Y in alto, +X con Z in alto).
 - Nella cartella del lavoro restano `grezzo.glb` (com'era), `grezzo_teste.glb` e `teste.json` con i voti dei visi.

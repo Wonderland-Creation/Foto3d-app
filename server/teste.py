@@ -37,6 +37,7 @@ MARGINE = 0.015                   # quanto può stare sopra quello vecchio
 MAX_ERRORE = 0.09                 # oltre, quello generato non è il viso della foto
 PIENA = 0.72                      # volume della testa / involucro convesso: sotto è una maschera vuota e si riempie
 MAX_FUORI = 0.10                  # quanto la testa rimessa può uscire dalla sagoma, in larghezze di viso al quadrato
+MAX_PERSO = 0.10                  # quanta figura può sparire (un sonaglio, la coda di un cappello), nella stessa misura
 MAX_COPERTO = 0.06                # quanta parte del viso può finire dietro a qualcosa che prima non c'era
 MIGLIORA = 0.92                   # fra BUONO e MAX_ERRORE deve essere più vicino di quello vecchio, in questa misura
 OVALE = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150,
@@ -421,16 +422,17 @@ class Sagoma:
             return bool(q.any() and (alfa[j[q], i[q]] > 127).mean() > .15)
 
         def occupato(lato):
-            """0 libero, 1 la foto finisce, 2 una mano, un altro viso o un oggetto"""
+            """0 libero, 1 la foto finisce, 2 una mano o un altro viso, 3 un oggetto accostato"""
             for q in list(mani) + list(altri):
                 u, z = (q[:, :2] @ self.r - cs) * lato, q[:, :2] @ self.a
                 if ((u > .3 * w) & (u < w) & (z > t0 - .1 * w) & (z < t1 + .9 * w)).any():
                     return 2
             if not all(dentro(lato * w, z) for z in (t0 + .2 * w, (t0 + t1) / 2, t1)):
                 return 1
-            return 2 if accostato(lato) else 0
+            return 3 if accostato(lato) else 0
         sx, dx = occupato(-1), occupato(1)
         self.sx, self.dx = (.6 if sx else 1.), (.6 if dx else 1.)
+        self.oggetto = sx == 3, dx == 3
         # dal lato dove finisce la foto i resti della testa vecchia si tolgono fino al bordo
         self.via_sx, self.via_dx = (99. if sx == 1 else self.sx + .12), (99. if dx == 1 else self.dx + .12)
         su = .95 * w
@@ -443,12 +445,20 @@ class Sagoma:
     def assi(self, x, y):
         return x * self.r[0] + y * self.r[1] - self.cs, x * self.a[0] + y * self.a[1]
 
+    def largo(self, u, z, sx, dx, pieno):
+        """Mezza larghezza a sinistra o a destra. Un oggetto sta accanto al viso, non sopra: dalla fronte in su si torna alla misura [pieno],
+        se no un cappello o i capelli si spaccherebbero in due."""
+        k = np.clip((z - self.t1 + .1 * self.w) / (.3 * self.w), 0, 1)
+        k = k * k * (3 - 2 * k)
+        a, b = (q + k * (pieno - q) if o else q for q, o in zip((sx, dx), self.oggetto))
+        return np.where(u < 0, a, b) * self.w
+
     def ovale(self, x, y):
         """Quanto si è dentro ovale e collo, in pixel (negativo fuori)."""
         u, z = self.assi(x, y)
         w = self.w
         c, h = (self.alto + self.basso) / 2, (self.alto - self.basso) / 2
-        lato = np.where(u < 0, self.sx, self.dx) * w
+        lato = self.largo(u, z, self.sx, self.dx, 1.)
         d = (1 - ((np.abs(u) / lato) ** 2.3 + (np.abs(z - c) / h) ** 2.3) ** (1 / 2.3)) * np.minimum(lato, h)
         giu = self.t0 + .25 * w - z
         collo = np.where(giu > 0, np.minimum(np.minimum(giu, z - (self.t0 - .5 * w)), w * .36 - .05 * giu - np.abs(u)), -1e9)
@@ -468,7 +478,7 @@ class Sagoma:
         u, z = self.assi(x, y)
         w = self.w
         si = self.ovale(x, y) > -.05 * w
-        arriva = np.where(u < 0, self.via_sx, self.via_dx) * w
+        arriva = self.largo(u, z, self.via_sx, self.via_dx, 1.12)
         si |= (np.abs(u) < arriva) & (z > self.t0 + .27 * w)
         for m in self.mani:
             d = np.full(np.shape(x), 1e9)
@@ -799,6 +809,20 @@ def fuori(prima, dopo, dentro, w):
     return float(((riempi(B, o, k, S) > 0) & ~si).sum() / (w * k) ** 2)
 
 
+def perso(prima, dopo, soggetto, w):
+    """Il contrario di [fuori]: quanta parte della figura che c'era [prima], e che nella foto c'è davvero ([soggetto](x, y)), manca [dopo]."""
+    import cv2
+    A, B = sagoma(*prima), sagoma(*dopo)
+    lo, hi = np.minimum(A.min(0), B.min(0))[:2], np.maximum(A.max(0), B.max(0))[:2]
+    S = 700
+    k = S / (float((hi - lo).max()) * 1.02)
+    o = np.array([lo[0], hi[1]])
+    j, i = np.mgrid[0:S, 0:S]
+    b = 2 * max(1, int(round(.06 * w * k))) + 1
+    c_e = cv2.dilate((riempi(B, o, k, S) > 0).astype(np.uint8), np.ones((b, b), np.uint8)) > 0
+    return float(((riempi(A, o, k, S) > 0) & ~c_e & soggetto(o[0] + (i + .5) / k, o[1] - (j + .5) / k)).sum() / (w * k) ** 2)
+
+
 def foto_scontornata(foto, maschera=None):
     """La foto RGBA; se non ha la trasparenza la prende dalla [maschera] (soggetto bianco su nero, stesse proporzioni)."""
     import cv2
@@ -818,9 +842,10 @@ def su_bianco(rgba):
 
 
 # ------------------------------------------------------------------ tutto insieme
-def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t, p: None, maschera: Path | None = None, fronte=None):
+def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t, p: None, maschera: Path | None = None, fronte=None, forza=False):
     """[genera](png, nome) → percorso della mesh fatta dal motore, o None. [maschera] = soggetto bianco su nero, grande come la foto o in
     proporzione. [fronte] = gradi per girare il modello verso chi guarda (di serie: +Z per Y in alto, +X per Z in alto, come TripoSR).
+    [forza] = chiesta apposta: si prova anche se accanto al viso c'è un oggetto (di serie no: viene meglio il modello intero).
     Torna (nuova mesh o None, avvisi, rapporto)."""
     import cv2
     import trimesh
@@ -869,6 +894,11 @@ def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t
             r = {"viso_px": round(largo(p)), "gradi": round(float(gradi), 1), "errore_prima": None if np.isinf(prima) else round(prima, 4)}
             rap.append(r)
             sg = Sagoma(p, W, H, mani, [q for i, q in enumerate(nella_foto) if i != n], rgba[..., 3])
+            r["oggetto"] = any(sg.oggetto)
+            if r["oggetto"] and not forza:
+                r["esito"] = "lasciata com'è: accanto al viso c'è un oggetto"
+                avvisi.append("Testa a parte non fatta: accanto al viso c'è un oggetto e il modello intero viene meglio. Con «Sempre» si prova lo stesso")
+                continue
             rit = ritaglio(rgba, sg)
             if rit is None:
                 r["esito"] = "ritaglio vuoto"
@@ -913,6 +943,15 @@ def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t
             r["fuori"] = round(fuori((v, f), nuovo, nel_ritaglio, s * sg.w), 3)
             if r["fuori"] > MAX_FUORI:
                 r["esito"] = "tenuta quella di prima: la testa rimessa esce dalla sagoma"
+                continue
+
+            def nella_foto_c_e(x, y):
+                X, Y = indietro(x, y)
+                i, j = np.clip(X, 0, W - 1).astype(int), np.clip(Y, 0, H - 1).astype(int)
+                return (rgba[j, i, 3] > 127) & (X >= 0) & (Y >= 0) & (X < W) & (Y < H)
+            r["perso"] = round(perso((v, f), nuovo, nella_foto_c_e, s * sg.w), 3) if rgba[..., 3].min() < 250 else 0.
+            if r["perso"] > MAX_PERSO:
+                r["esito"] = "tenuta quella di prima: con la testa nuova si perderebbe un pezzo della figura"
                 continue
             r["coperto"] = round(coperto((v, f), nuovo, (tv, tf), q3, s * sg.w), 3)
             if r["coperto"] > MAX_COPERTO:
