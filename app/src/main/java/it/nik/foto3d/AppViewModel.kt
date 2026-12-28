@@ -60,7 +60,10 @@ import it.nik.foto3d.engine.Parts
 import it.nik.foto3d.engine.Preprocess
 import it.nik.foto3d.engine.PromptTranslator
 import it.nik.foto3d.engine.PromptParser
+import it.nik.foto3d.mesh.LayeredEyes
+import it.nik.foto3d.mesh.LayeredGlb
 import it.nik.foto3d.mesh.Light
+import it.nik.foto3d.mesh.Pixels
 import it.nik.foto3d.mesh.Textured
 import it.nik.foto3d.engine.Segmenter
 import it.nik.foto3d.engine.Stop
@@ -2935,7 +2938,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var headsPick by mutableStateOf(prefs.getString("heads", null) ?: if (prefs.getBoolean("sgHeads", true)) "auto" else "no")
         private set
     fun updateHeads(v: String) { headsPick = v; prefs.edit().putString("heads", v).apply() }
-    /** Occhi a strati (iride incassata, cornea, ciglia) nel modello a colori dei motori del computer. */
+    /** Occhi a strati (iride incassata, cornea, ciglia, sopracciglia, occhiali di vetro) nei modelli a colori, del computer e del telefono. */
     var layeredEyes by mutableStateOf(prefs.getBoolean("layeredEyes", true))
         private set
     fun updateLayeredEyes(v: Boolean) { layeredEyes = v; prefs.edit().putBoolean("layeredEyes", v).apply() }
@@ -3924,6 +3927,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val dir = store.dir(id)
         res.mesh.save(File(dir, "preview.bin"))
         MeshIO.writeStl(res.mesh, File(dir, "modello.stl"))
+        // occhi veri, ciglia e sopracciglia: in un GLB a parte, il modello da stampare non cambia
+        File(dir, EYES).delete()
+        if (layeredEyes) runCatching { makeEyes(id, res.mesh) { s -> showP(s, 0.95f) } }.onFailure {
+            if (it is CancellationException || it is Stop.Stopped) throw it
+            report.put("errore_occhi", it.message ?: it.javaClass.simpleName)
+        }.getOrNull()?.let { notesExtra.add("$it. Li vedi in Esporta → «Con occhi, ciglia e sopracciglia».") }
         // capelli a parte: triangoli dei capelli dipinti per il filamento 2 nel 3MF (serve il segmentatore dei capelli)
         val hair = if (pc != null && HairSegmenter.available(ctx)) runCatching {
             showP("Capelli a parte…", 0.97f)
@@ -4356,6 +4365,70 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 colorAsked.remove(id)   // computer spento o rete assente: si riprova riaprendo il modello
                 say(if (e is MacClient.Locked) "Per i colori il $rn chiede il codice: scrivilo in Opzioni → $rn → Codice, poi riapri il modello."
                     else "I colori di questo modello sono sul $rn, che adesso non risponde: accendilo e riapri il modello.")
+            }
+        }
+    }
+
+    // ------------------------------------------------------------------ occhi a strati fatti dal telefono
+    private fun pixels(b: Bitmap): Pixels {
+        val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
+        // la trasparenza diventa bianco, come sul PC
+        for (i in px.indices) { val a = px[i] ushr 24; if (a < 255) { var o = 255; for (s in intArrayOf(16, 8, 0)) o = (o shl 8) or ((((px[i] shr s) and 255) * a + 255 * (255 - a)) / 255); px[i] = o } }
+        return Pixels(b.width, b.height, px)
+    }
+    private fun jpeg(p: Pixels): ByteArray = java.io.ByteArrayOutputStream().also { o ->
+        Bitmap.createBitmap(p.argb, p.w, p.h, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 95, o) }.toByteArray()
+
+    /** [m] con gli occhi veri, o null se non si può: senza colori, senza gli aiuti (i punti del viso), nessun viso con gli occhi aperti. */
+    private fun layered(m: Mesh, photo: Bitmap?, sharp: ((FloatArray, FloatArray) -> FloatArray)? = null, show: (String) -> Unit): LayeredEyes.Result? {
+        if (m.col == null || !depthEng.hasLandmarks) return null
+        return Landmarks(ctx, depthEng.faceTask, depthEng.handTask).facesMany(6) { faces ->
+            LayeredEyes.build(m, photo?.let(::pixels), { p -> val b = Bitmap.createBitmap(p.argb, p.w, p.h, Bitmap.Config.ARGB_8888); faces(b).also { b.recycle() } }, sharp) { s, _ -> show(s) }
+        }?.takeIf { it.changed }
+    }
+    private fun mainPhotoOf(id: String): Bitmap? = store.file(id, "input_0.jpg").takeIf { it.exists() }?.let { runCatching { Segmenter.decode(it, 2048) }.getOrNull() }
+
+    /** Scrive il modello con gli occhi veri nella cartella del lavoro. Ritorna cosa ha fatto, null se non c'era niente da fare. */
+    private fun makeEyes(id: String, m: Mesh, show: (String) -> Unit): String? {
+        val r = layered(m, mainPhotoOf(id), show = show) ?: return null
+        LayeredGlb.write(r, store.file(id, EYES), jobs[id]?.name ?: "Modello", encode = ::jpeg)
+        return r.note
+    }
+
+    /** Il modello del computer ha già gli occhi a strati? Lo dice l'intestazione, senza leggere tutto il file. */
+    private fun skinHasEyes(f: File) = runCatching {
+        java.io.DataInputStream(f.inputStream().buffered()).use { i ->
+            val h = ByteArray(20); i.readFully(h); val n = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(12)
+            val js = ByteArray(n.coerceIn(0, 8_000_000)); i.readFully(js); "\"foto3d\":\"occhi\"" in String(js, Charsets.UTF_8)
+        }
+    }.getOrDefault(false)
+
+    /** Si possono fare qui gli occhi di questo modello? No se li ha già fatti il computer, o se il modello è senza colori. */
+    fun canEyes(id: String): Boolean {
+        val f = store.file(id, "preview.bin")
+        if (!layeredEyes || !depthEng.hasLandmarks || !f.exists() || jobs[id]?.status != "done") return false
+        if (store.file(id, SKIN).let { it.exists() && skinHasEyes(it) }) return false
+        return runCatching { java.io.RandomAccessFile(f, "r").use { it.seek(12); it.read() == 1 } }.getOrDefault(false)      // Mesh.save: 1 = coi colori
+    }
+    /** Apre nel visore (o invia, con [share]) il modello con gli occhi veri; se manca o il modello è cambiato, prima lo fa. */
+    fun openEyes(id: String, share: ((Intent) -> Unit)? = null) {
+        if (exportBusy) return
+        exportBusy = true
+        viewModelScope.launch(Dispatchers.Default) {
+            val out = store.file(id, EYES); val src = store.file(id, "preview.bin")
+            val err = try {
+                if (!out.exists() || out.lastModified() < src.lastModified()) {
+                    out.delete()
+                    makeEyes(id, Mesh.load(src)) { s -> viewModelScope.launch(Dispatchers.Main) { toast = s } }
+                }
+                if (out.exists()) null else "Su questo modello non trovo un viso con gli occhi aperti: resta com'è."
+            } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+                if (e is OutOfMemoryError) "Memoria del telefono piena: chiudi qualche app e riprova." else "Occhi non riusciti: ${e.message}"
+            }
+            val intent = if (err == null && share != null) runCatching { shareFile(id, out, "model/gltf-binary", "Invia GLB con gli occhi a…") }.getOrNull() else null
+            withContext(Dispatchers.Main) {
+                exportBusy = false
+                if (err != null) toast = err else if (share != null) intent?.let(share) else openViewerFile(out, "${jobs[id]?.let { safeName(it) } ?: "modello"}_occhi.glb")
             }
         }
     }
@@ -5015,7 +5088,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         Bitmap.createBitmap(at.argb, size, size, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, bo)
                     }.toByteArray()
                     val f = store.file(id, "modello${if (faces != null) "_${faces / 1000}k" else ""}${if (whiteFinish) "_bianco" else ""}.glb")
-                    Textured.writeGlb(m, at, png, f, j.name)
+                    // occhi veri anche qui: la pelle nuova prende i colori dalla foto, come la texture
+                    val eyes = if (layeredEyes && !whiteFinish) runCatching { layered(m, mainPhotoOf(id), fromPhoto) { s -> viewModelScope.launch(Dispatchers.Main) { toast = s } } }.getOrNull() else null
+                    if (eyes != null) LayeredGlb.write(eyes, f, j.name, at, png, ::jpeg) else Textured.writeGlb(m, at, png, f, j.name)
                     val intent = shareFile(id, f, "model/gltf-binary", "Invia GLB con texture (${m.tCount / 1000}k facce) a…")
                     withContext(Dispatchers.Main) { exportBusy = false; intent?.let(open) }
                     return@launch
@@ -5204,12 +5279,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val m = res.mesh
                 MeshIO.writeStl(m, File(dir, "$base.stl"))
                 runCatching { MeshIO.write3mf(m, File(dir, "$base.3mf"), base) }
-                runCatching { ScanExport.writeGlb(m, File(dir, "$base.glb")) }
+                val eyes = colorGlb(m, File(dir, "$base.glb"), base, cmpPhoto) { st -> viewModelScope.launch(Dispatchers.Main) { fixStep = st } }
                 runCatching { ScanExport.writeObj(m, File(dir, "$base.obj")) }
                 val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
                 withContext(Dispatchers.Main) {
                     fixOut = dir; fixBusy = null
-                    fixNotes = res.notes
+                    fixNotes = res.notes + listOfNotNull(eyes)
                     fixInMesh = input; fixOutMesh = m; fixHeat = heat
                     fixCheckOut = check.lines(); fixDevLines = dev.lines()
                     fixView = 1; fixMeshVersion++
@@ -5223,6 +5298,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
             }
         }
+    }
+
+    /** Il GLB del modello pulito: se c'è un viso, gli occhi veri si rimettono sulla superficie nuova. Ritorna cosa ha fatto. */
+    private fun colorGlb(m: Mesh, f: File, name: String, photo: Uri?, show: (String) -> Unit): String? {
+        val r = if (layeredEyes) runCatching { layered(m, photo?.let { runCatching { Segmenter.decode(ctx, it, 2048) }.getOrNull() }, show = show) }.getOrNull() else null
+        if (r != null && runCatching { LayeredGlb.write(r, f, name, encode = ::jpeg) }.isSuccess) return "Nel GLB: ${r.note!!.replaceFirstChar { it.lowercase() }}."
+        runCatching { ScanExport.writeGlb(m, f) }
+        return null
     }
 
     // ------------------------------------------------------------------ Statua: forma pulita e definita
@@ -5269,8 +5352,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    private fun stLoad(uri: Uri, name: String) {
-        stSrc = uri; stName = name; stOut = null; stNotes = emptyList(); stDevLines = emptyList()
+    private var stPhoto: Uri? = null      // la foto del lavoro da cui viene il modello, per gli occhi
+    private fun stLoad(uri: Uri, name: String, photo: Uri? = null) {
+        stPhoto = photo; stSrc = uri; stName = name; stOut = null; stNotes = emptyList(); stDevLines = emptyList()
         stInMesh = null; stOutMesh = null; stHeat = null; stView = 0; stMeshVersion++
         stStep = "Leggo il file…"
         viewModelScope.launch(Dispatchers.Default) {
@@ -5305,7 +5389,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             toast = "Questo lavoro non ha ancora un modello"; return
         }
         screen = Screen.Statue
-        stLoad(Uri.fromFile(f), "${safeName(j)}.${if (f.extension == "bin") "stl" else f.extension}")
+        stLoad(Uri.fromFile(f), "${safeName(j)}.${if (f.extension == "bin") "stl" else f.extension}", store.file(id, "input_0.jpg").takeIf { it.exists() }?.let { Uri.fromFile(it) })
     }
 
     fun stRun() {
@@ -5332,11 +5416,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 val m = res.mesh
                 MeshIO.writeStl(m, File(dir, "$fileBase.stl"))
                 runCatching { MeshIO.write3mf(m, File(dir, "$fileBase.3mf"), fileBase) }
-                runCatching { ScanExport.writeGlb(m, File(dir, "$fileBase.glb")) }
+                val eyes = colorGlb(m, File(dir, "$fileBase.glb"), fileBase, stPhoto) { st -> viewModelScope.launch(Dispatchers.Main) { stStep = st } }
                 runCatching { ScanExport.writeObj(m, File(dir, "$fileBase.obj")) }
                 val secs = ((System.currentTimeMillis() - t0) / 1000).toInt()
                 withContext(Dispatchers.Main) {
-                    stOut = dir; stBusy = null; stNotes = res.notes
+                    stOut = dir; stBusy = null; stNotes = res.notes + listOfNotNull(eyes)
                     stInMesh = input; stOutMesh = m; stHeat = heat; stDevLines = dev.lines()
                     stView = 1; stMeshVersion++
                     stStep = "Fatto in ${fmtTime(secs)}" + if (!res.watertight) " · attenzione: superficie non chiusa" else ""
@@ -5556,6 +5640,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val HEAD_RES = 193
         /** Il modello a colori nel risultato del server (post.finish). */
         private const val SKIN = "modello_colori.glb"
+        /** Modello a colori con gli occhi veri, fatto dal telefono. */
+        private const val EYES = "modello_occhi.glb"
         /** Bianco PLA: non 1.0, altrimenti in luce piena il modello «brucia» e non si leggono i dettagli. */
         const val WHITE = 0.93f
         /** Prefisso del formato originale nella descrizione EXIF della copia JPEG. */

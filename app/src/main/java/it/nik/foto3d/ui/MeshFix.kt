@@ -164,6 +164,7 @@ fun MeshFixScreen(vm: AppViewModel) {
             vm.fixFile("stl")?.let { f ->
                 Button({ vm.openViewerFile(f, f.name) }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Apri nel visore (misure, scalpello)") }
             }
+            vm.fixFile("glb")?.let { f -> OutlinedButton({ vm.openViewerFile(f, f.name) }, Modifier.fillMaxWidth()) { Text("Apri a colori nel visore (GLB)") } }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("stl", "3mf", "glb", "obj").filter { vm.fixFile(it) != null }.forEach { ext ->
                     OutlinedButton({ vm.fixShare(ext)?.let { ctx.startActivity(it) } }, Modifier.weight(1f)) { Text(ext.uppercase()) }

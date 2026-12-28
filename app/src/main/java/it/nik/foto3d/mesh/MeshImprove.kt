@@ -115,10 +115,13 @@ object MeshImprove {
 
         // ---- dentro/fuori: raggi lungo x, y, z (parità degli attraversamenti), a maggioranza
         val votes = ByteArray(nn)
+        val ends = Array(3) { FloatArray(0) }
         for (axis in 0..2) {
             progress("Capisco cosa è dentro…", 0.4f + 0.2f * axis / 3)
-            rayVotes(gp, idx, n, axis, votes)
+            ends[axis] = rayVotes(gp, idx, n, axis, votes)
         }
+        val shell = solidShell(g, votes, n, ends)
+        if (shell) notes.add("Era un guscio vuoto con le pareti sottilissime: l'ho fatto pieno, sennò si bucava dappertutto.")
         var inside = 0
         for (q in 0 until nn) {
             val d = g[q]
@@ -144,6 +147,7 @@ object MeshImprove {
         val col = if (input.col != null && m.col != null) FloatArray(sm.pos.size) else null
         val mc = m.col
         val got = BooleanArray(sm.vCount)
+        val smn = if (shell) sm.normals() else null
         for (v in 0 until sm.vCount) {
             val px = sm.pos[v * 3]; val py = sm.pos[v * 3 + 1]; val pz = sm.pos[v * 3 + 2]
             val t = hash.nearest(px, py, pz, 2.5f, cp)
@@ -151,6 +155,8 @@ object MeshImprove {
             got[v] = true
             if (o.smooth == 0) { sm.pos[v * 3] = cp[0]; sm.pos[v * 3 + 1] = cp[1]; sm.pos[v * 3 + 2] = cp[2] }
             triNormal(gp, idx, t, nor, v)
+            // in un guscio la parete più vicina può essere quella interna, che guarda dalla parte opposta
+            if (smn != null && nor[v * 3] * smn[v * 3] + nor[v * 3 + 1] * smn[v * 3 + 1] + nor[v * 3 + 2] * smn[v * 3 + 2] < 0f) for (a in 0..2) nor[v * 3 + a] = -nor[v * 3 + a]
             if (col != null && mc != null) {
                 val a = idx[t * 3]; val b = idx[t * 3 + 1]; val c = idx[t * 3 + 2]
                 for (ch in 0..2) col[v * 3 + ch] = cp[3] * mc[a * 3 + ch] + cp[4] * mc[b * 3 + ch] + cp[5] * mc[c * 3 + ch]
@@ -161,6 +167,7 @@ object MeshImprove {
             // punti nati in un buco chiuso: normale della mesh nuova, posizione com'è
             val nn2 = sm.normals()
             for (v in 0 until sm.vCount) if (!got[v]) for (a in 0..2) nor[v * 3 + a] = nn2[v * 3 + a]
+            if (col != null) spread(col, got, sm.idx)
             notes.add("Chiusi i buchi della mesh originale.")
         }
         if (o.denoise > 0) {
@@ -247,9 +254,10 @@ object MeshImprove {
     /**
      * Per ogni colonna della griglia lungo [axis], i punti in cui il raggio attraversa la mesh; un punto è dentro se
      * prima di lui ci sono attraversamenti dispari. Il raggio è spostato di una frazione irrazionale di cella: niente
-     * casi limite su spigoli e vertici che cadono esattamente sulla griglia.
+     * casi limite su spigoli e vertici che cadono esattamente sulla griglia. Ritorna il primo e l'ultimo incontro di ogni colonna;
+     * in fondo, quante pareti sono più sottili di una cella, quante del 3% della misura, e quante sono in tutto.
      */
-    private fun rayVotes(gp: FloatArray, idx: IntArray, n: Int, axis: Int, votes: ByteArray) {
+    private fun rayVotes(gp: FloatArray, idx: IntArray, n: Int, axis: Int, votes: ByteArray): FloatArray {
         val ua = (axis + 1) % 3; val va = (axis + 2) % 3
         val stride = intArrayOf(1, n, n * n)
         val du = 0.0001237f; val dv = 0.0002713f
@@ -283,10 +291,13 @@ object MeshImprove {
         val fill = start.copyOf()
         val d = FloatArray(colId.size)
         for (i in 0 until colId.size) d[fill[colId[i]]++] = depth[i]
+        val ends = FloatArray(cols * 2 + 3) { if (it >= cols * 2) 0f else if (it % 2 == 0) Float.MAX_VALUE else -Float.MAX_VALUE }
         for (col in 0 until cols) {
             val s = start[col]; val e = start[col + 1]
             if (e == s) continue
             java.util.Arrays.sort(d, s, e)
+            ends[col * 2] = d[s]; ends[col * 2 + 1] = d[e - 1]
+            for (i in s until e - 1 step 2) { val w = d[i + 1] - d[i]; if (w < 1f) ends[cols * 2]++; if (w < 0.03f * n) ends[cols * 2 + 1]++; ends[cols * 2 + 2]++ }
             val iu = col % n; val iv = col / n
             val base = iu * stride[ua] + iv * stride[va]
             val sw = stride[axis]
@@ -298,6 +309,79 @@ object MeshImprove {
                     votes[q] = (votes[q] + 1).toByte()
                 }
             }
+        }
+        return ends
+    }
+
+    /**
+     * I modelli a colori di TRELLIS.2 sono gusci vuoti con le pareti più sottili della griglia (0,2 mm fra fuori e dentro su 200 mm di busto): coi raggi
+     * risultano quasi tutti «fuori», e rifatti uscivano a brandelli. Non sono nemmeno chiusi: sotto il busto è tagliato, e dal colletto si passa nella giacca
+     * vuota e da lì nella testa. Quindi è pieno ogni punto che, guardando in 26 direzioni, non vede quasi mai l'esterno; il taglio sotto non conta
+     * ([ends] = primo e ultimo incontro di ogni colonna). [g] = distanza dalla superficie, [votes] si riscrive (3 = dentro). Non tocca niente, e ritorna
+     * false, se le pareti hanno uno spessore vero o se dentro non c'è un vuoto.
+     */
+    private fun solidShell(g: FloatArray, votes: ByteArray, n: Int, ends: Array<FloatArray>): Boolean {
+        val nn = g.size; val sl = n * n; var ins = 0
+        for (q in 0 until nn) if (votes[q] >= 2) ins++
+        // pareti attraversate dai raggi (28/12/2026): nei busti TRELLIS.2 metà sono sotto l'1% della misura e una su dieci è più sottile di una cella, e lì si
+        // buca; in un modello pieno la metà passa il 14%. Un vaso con le pareti regolari non ha punti più sottili di una cella, e resta un vaso
+        val (thin, slim, all) = List(3) { c -> ends.sumOf { it[2 * sl + c].toDouble() } }
+        if (ins == 0 || thin < all * 0.08 || slim < all * 0.5) return false
+        fun cut(i: Int, j: Int, k: Int): Boolean {      // sotto il taglio del busto: sopra e sui quattro lati c'è il modello, sotto niente
+            val x = 2 * (j + n * k); val y = 2 * (k + n * i); val z = 2 * (i + n * j)
+            return ends[2][z + 1] > -1f && k < ends[2][z] && i > ends[0][x] && i < ends[0][x + 1] && j > ends[1][y] && j < ends[1][y + 1]
+        }
+        val free = ByteArray(nn)                        // in quante direzioni si vede l'esterno
+        for (dz in -1..1) for (dy in -1..1) for (dx in -1..1) {
+            if (dx == 0 && dy == 0 && dz == 0) continue
+            // da un punto si vede fuori se il vicino da quella parte non è un muro e vede fuori anche lui: basta una passata
+            fun row(k: Int, j: Int, from: BooleanArray, to: BooleanArray) {
+                val jj = j + dy; val kk = k + dz; val b = n * (j + n * k)
+                for (x in 0 until n) {
+                    val i = if (dx > 0) n - 1 - x else x; val ii = i + dx
+                    val sees = if (ii < 0 || jj < 0 || kk < 0 || ii >= n || jj >= n || kk >= n) true else from[ii + n * jj] && g[ii + n * (jj + n * kk)] > 0.87f
+                    to[i + n * j] = sees
+                    if (sees && !(dz < 0 && cut(i, j, k))) free[b + i]++
+                }
+            }
+            if (dz == 0) java.util.stream.IntStream.range(0, n).parallel().forEach { k ->
+                val s = BooleanArray(sl); for (y in 0 until n) row(k, if (dy > 0) n - 1 - y else y, s, s)
+            } else {
+                var a = BooleanArray(sl); var b = BooleanArray(sl)
+                for (z in 0 until n) { val k = if (dz > 0) n - 1 - z else z
+                    java.util.stream.IntStream.range(0, n).parallel().forEach { j -> row(k, j, a, b) }
+                    val t = a; a = b; b = t }
+            }
+        }
+        var full = 0
+        for (q in 0 until nn) if (free[q] <= 1 || free[q] <= SEES && !cut(q % n, q / n % n, q / sl) || votes[q] >= 2) { free[q] = 0; full++ } else free[q] = 1
+        if (full < ins * 2) return false
+        // le bolle d'aria rimaste chiuse dentro si riempiono: è fuori solo quello che si raggiunge dal bordo
+        val todo = IntList(1 shl 16); var at = 0
+        todo.add(0); free[0] = 2
+        while (at < todo.size) {
+            val q = todo[at++]; val i = q % n; val j = q / n % n; val k = q / sl
+            fun go(r: Int) { if (free[r] == 1.toByte()) { free[r] = 2; todo.add(r) } }
+            if (i > 0) go(q - 1); if (i < n - 1) go(q + 1); if (j > 0) go(q - n); if (j < n - 1) go(q + n); if (k > 0) go(q - sl); if (k < n - 1) go(q + sl)
+        }
+        for (q in 0 until nn) votes[q] = if (free[q] == 2.toByte()) 0 else 3
+        return true
+    }
+
+    private const val SEES = 3        // sotto il taglio, dove in giù non si guarda, 1
+
+    /** I punti senza colore (non [has]) lo prendono da quelli accanto, un giro alla volta: restavano neri. */
+    private fun spread(col: FloatArray, has: BooleanArray, idx: IntArray) {
+        val ok = has.copyOf(); val sum = FloatArray(col.size); val cnt = IntArray(has.size)
+        while (true) {
+            var any = false
+            for (e in idx.indices) {
+                val a = idx[e]; val b = idx[if (e % 3 == 2) e - 2 else e + 1]
+                for (s in 0..1) { val from = if (s == 0) a else b; val to = if (s == 0) b else a
+                    if (ok[from] && !ok[to]) { for (c in 0..2) sum[to * 3 + c] += col[from * 3 + c]; cnt[to]++; any = true } }
+            }
+            if (!any) return
+            for (v in ok.indices) if (!ok[v] && cnt[v] > 0) { for (c in 0..2) col[v * 3 + c] = sum[v * 3 + c] / cnt[v]; ok[v] = true }
         }
     }
 

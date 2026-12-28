@@ -121,8 +121,9 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   TripoSG ha già sul PC e, se TripoSG non c'è, solo la sagoma (meno preciso). La prima volta scarica 55 MB di impronte.
 - `occhi.py`: **occhi a strati** nel modello a colori (`modello_colori.glb`), da 20 a 25 secondi in più. MediaPipe trova i visi sul modello visto da più lati; la forma
   delle palpebre, lo sguardo e il colore dell'iride vengono dalla foto. La pelle attorno si rifà e dentro ci vanno pezzi separati: bulbo con l'iride incassata, pupilla,
-  cornea trasparente (rifrazione 1,376), lacrima, ciglia; le sopracciglia diventano peli dove il motore le ha dipinte. Occhi chiusi, coperti (occhiali da sole) o
-  troppo piccoli restano com'erano. STL e 3MF non cambiano. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
+  cornea trasparente (rifrazione 1,376), lacrima, ciglia; le sopracciglia diventano peli dove il motore le ha dipinte. Con gli occhiali la lente diventa
+  vetro con la tinta della foto e l'occhio si fa sotto. Occhi chiusi, coperti da altro o troppo piccoli restano com'erano. L'app fa lo stesso da sola
+  sui modelli del telefono (`LayeredEyes.kt`). STL e 3MF non cambiano. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
   `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `occhi=si` o `no`. La pelle tolta resta nel file in una mesh che nessun nodo usa
   (`extras.foto3d = "prima"`): Clean Studio e l'app la rimettono al suo posto quando serve una superficie sola, e dopo la pulizia gli occhi tornano nel GLB.
 - `facce.py`: via i puntini scuri dalla pelle di TRELLIS.2. Il motore fa un guscio a due pareti distanti pochi decimi e dove si toccano la normale è quella della parete

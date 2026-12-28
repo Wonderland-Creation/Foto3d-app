@@ -4,6 +4,7 @@ import it.nik.foto3d.mesh.FloatList
 import it.nik.foto3d.mesh.IntList
 import it.nik.foto3d.mesh.Mesh
 import it.nik.foto3d.mesh.Skin
+import it.nik.foto3d.mesh.toScreen
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -135,6 +136,9 @@ object Gltf {
             }
         }
         val materials = json.optJSONArray("materials") ?: JSONArray()
+        // colori dei punti e del materiale sono luce (lineari): qui servono come si vedono. I GLB scritti dall'app fino al 28/12/2026 li avevano già così
+        val old = json.optJSONObject("asset")?.optString("generator") == "Foto3D scanner"
+        fun seen(v: Float) = if (old) v else toScreen(v)
 
         val pos = FloatList(1 shl 14); val col = FloatList(1 shl 14); val idx = IntList(1 shl 14)
         val meshes = json.optJSONArray("meshes") ?: JSONArray()
@@ -181,7 +185,8 @@ object Gltf {
                         // i colori dei punti sono luce (lineari), quelli della texture sono già dello schermo
                         fun shade(k: Int) = if (vc == null) fac[k] else fac[k] * (vc[v * 3 + k] / max(fac[k], 1e-6f)).coerceIn(0f, 1f).pow(1f / 2.2f)
                         col.add(((c shr 16) and 255) / 255f * shade(0)); col.add(((c shr 8) and 255) / 255f * shade(1)); col.add((c and 255) / 255f * shade(2))
-                    } else if (vc != null) { col.add(vc[v * 3]); col.add(vc[v * 3 + 1]); col.add(vc[v * 3 + 2]) }
+                    } else if (vc != null) { for (c in 0..2) col.add(seen(vc[v * 3 + c])) }
+                    else if (mat?.has("baseColorFactor") == true) { for (c in 0..2) col.add(seen(fac[c])) }
                     else { col.add(fac[0]); col.add(fac[1]); col.add(fac[2]) }
                 }
                 val ii = if (p.has("indices")) ints(p.getInt("indices")) else IntArray(nv) { it }

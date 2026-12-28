@@ -58,18 +58,19 @@ for l in O.CIGLIO:
 dove = Path(tempfile.mkdtemp())
 O.scrivi_colorato(dove / "testa.glb", V, F, col)
 largo = float(np.ptp(p[[234, 454], 0]))
-visi = [(np.eye(3), p, largo, {"destro": 0., "sinistro": 0.})]
+visi = [(np.eye(3), p, largo, {"destro": 0., "sinistro": 0.}, p)]
 
 
 class Finto:
     def cerca(self, *a):
         return []
+    __call__ = cerca
 
 
-def rifai(v, **k):
+def rifai(v, da="testa.glb", **k):
     O.visi_del_modello = lambda M, det: v
     (dove / "esce.glb").unlink(missing_ok=True)
-    return O.rifai(dove / "testa.glb", dove / "esce.glb", det=Finto(), **k)
+    return O.rifai(dove / da, dove / "esce.glb", det=Finto(), **k)
 
 
 # ---- il giro normale
@@ -109,14 +110,56 @@ ok(O.gia_fatti(dati) and not O.rifai(dove / "testa2.glb", dove / "no.glb")[0], "
 usati = {x["bufferView"] for x in O.Glb(dati).j["accessors"]} | {x["bufferView"] for x in O.Glb(dati).j["images"]}
 ok(usati == set(range(len(O.Glb(dati).j["bufferViews"]))), "nel file non restano dati morti")
 
+# ---- gli occhiali: lastre nere staccate dal viso (sotto c'è la pelle) o tutt'uno col viso (sotto non c'è niente)
+via_occhi = {"destro": .24, "sinistro": .21}
+Ld = np.linalg.norm(p[33, :2] - p[133, :2])
+lastra = lambda x, y, c: c[2] + .42 * Ld - .10 * Ld * (((x - c[0]) / Ld) ** 2 + ((y - c[1]) / Ld) ** 2)
+testa_nuda = len(m.vertices) - 2 * len(trimesh.creation.icosphere(4, 1).vertices)
+staccati, tinte = [m], [col]
+for c in centri.values():
+    s = trimesh.creation.icosphere(5)
+    v = np.asarray(s.vertices).copy()
+    d = np.sign(v[:, 2]) * (1 - np.hypot(v[:, 0], v[:, 1]) ** 6)
+    v[:, 0], v[:, 1] = c[0] + v[:, 0] * .84 * Ld, c[1] - .12 * Ld + v[:, 1] * .74 * Ld
+    v[:, 2] = lastra(v[:, 0], v[:, 1], c) - .015 * Ld + .015 * Ld * d
+    staccati.append(trimesh.Trimesh(v, s.faces, process=False))
+    tinte.append(np.tile([.02, .02, .02], (len(v), 1)))
+x = trimesh.util.concatenate(staccati)
+O.scrivi_colorato(dove / "staccati.glb", x.vertices, x.faces, np.concatenate(tinte))
+fv, fc = m.vertices.copy(), col.copy()
+for c in centri.values():
+    r = np.hypot((fv[:, 0] - c[0]) / (.84 * Ld), (fv[:, 1] - c[1] + .12 * Ld) / (.74 * Ld))
+    q = (r < 1) & (fv[:, 2] > 60)
+    fv[q, 2] = lastra(fv[q, 0], fv[q, 1], c)
+    fc[q] = .02
+O.scrivi_colorato(dove / "pieni.glb", fv, m.faces[(m.faces < testa_nuda).all(1)], fc)
+for nome, sotto in (("staccati", "del motore"), ("pieni", "rifatta")):
+    si, note, rap = rifai([(np.eye(3), p, largo, via_occhi, p)], f"{nome}.glb")
+    ok(si and "lenti sono di vetro" in note[0] and "2" in note[0] and rap[1]["lente destro"]["pelle"] == sotto, f"occhiali {nome}: {rap[1]}")
+    g = O.Glb((dove / "esce.glb").read_bytes())
+    pz = {}
+    for q, v, f, uv, mat in g.pezzi():
+        pz.setdefault(mat["name"], []).append(v[np.unique(f)])
+    ok(all(len(pz.get(k, ())) == 2 for k in ("Vetro degli occhiali", "Cerchio", "Bulbo", "Ciglia")), "lenti, cerchi, occhi e ciglia ci sono tutti e due")
+    for c in centri.values():
+        le = lambda k: min(pz[k], key=lambda v: abs(v[:, 0].mean() - c[0]))
+        ok(le("Vetro degli occhiali")[:, 2].min() > le("Cornea")[:, 2].max(), "l'occhio sta dietro la lente senza toccarla")
+        # niente di nero e opaco davanti all'occhio
+        v = np.concatenate([v for v in pz["Pelle"]])
+        davanti_ = (np.hypot(v[:, 0] - c[0], v[:, 1] - c[1]) < .35 * Ld) & (v[:, 2] > le("Cornea")[:, 2].max() + .02 * Ld)
+        ok(not davanti_.any(), "la lastra opaca non c'è più")
+    q = O.Modello(g, a_strati=False)
+    pr = O.Modello(O.Glb((dove / f"{nome}.glb").read_bytes()))
+    ok(len(q.f) == len(pr.f) and np.allclose(np.sort(q.v[q.f].sum(1), 0), np.sort(pr.v[pr.f].sum(1), 0), atol=1e-3), "e il modello del motore si ritrova com'era")
+
 # ---- quando non si deve
-r = rifai([(np.eye(3), p, largo, {"destro": .24, "sinistro": .21})])
-ok(not r[1] and r[2][1]["destro"] == "coperto", "con gli occhiali da sole restano com'erano")
+r = rifai([(np.eye(3), p, largo, {"destro": .24, "sinistro": .21}, p)])
+ok(not r[1] and r[2][1]["destro"].startswith("coperto"), "coperti da qualcosa che non è una lente: restano com'erano")
 chiusi = p.copy()
 for l in O.SU:
     c = (p[O.SU[l]] + p[O.GIU[l]]) / 2
     chiusi[O.SU[l]], chiusi[O.GIU[l]] = c + (p[O.SU[l]] - c) * .25, c + (p[O.GIU[l]] - c) * .25
-r = rifai([(np.eye(3), chiusi, largo, visi[0][3])])
+r = rifai([(np.eye(3), chiusi, largo, visi[0][3], chiusi)])
 ok(not r[1] and r[2][1]["sinistro"] == "chiuso", "gli occhi chiusi restano chiusi")
 ok(not rifai([])[1] and rifai([])[2][-1]["esito"] == "nessun viso sul modello", "senza visi non si fa niente")
 ok(not rifai(visi, strati=False)[1], "si può spegnere")

@@ -235,7 +235,7 @@ object ScanExport {
         val tmp = FloatArray(3)
         fun toM(i: Int) { tmp[0] = m.pos[i * 3] / 1000f; tmp[1] = m.pos[i * 3 + 2] / 1000f; tmp[2] = -m.pos[i * 3 + 1] / 1000f }
         for (i in 0 until nv) { toM(i); for (k in 0..2) { val v = tmp[k]; if (v < lo[k]) lo[k] = v; if (v > hi[k]) hi[k] = v } }
-        val posB = nv * 12; val norB = nv * 12; val colB = if (c != null) nv * 4 else 0; val idxB = nt * 12
+        val posB = nv * 12; val norB = nv * 12; val colB = if (c != null) nv * 8 else 0; val idxB = nt * 12
         val binLen = posB + norB + colB + idxB  // tutti multipli di 4
         fun r(v: Float) = "%.6f".format(java.util.Locale.ROOT, v)
         val views = StringBuilder()
@@ -245,17 +245,17 @@ object ScanExport {
             off += len; return s
         }
         val vList = mutableListOf(view(posB, 34962, 12), view(norB, 34962, 12))
-        if (c != null) vList.add(view(colB, 34962, 4))
+        if (c != null) vList.add(view(colB, 34962, 8))
         vList.add(view(idxB, 34963))
         views.append(vList.joinToString(","))
         val acc = mutableListOf(
             "{\"bufferView\":0,\"componentType\":5126,\"count\":$nv,\"type\":\"VEC3\",\"min\":[${r(lo[0])},${r(lo[1])},${r(lo[2])}],\"max\":[${r(hi[0])},${r(hi[1])},${r(hi[2])}]}",
             "{\"bufferView\":1,\"componentType\":5126,\"count\":$nv,\"type\":\"VEC3\"}")
-        if (c != null) acc.add("{\"bufferView\":2,\"componentType\":5121,\"normalized\":true,\"count\":$nv,\"type\":\"VEC4\"}")
+        if (c != null) acc.add("{\"bufferView\":2,\"componentType\":5123,\"normalized\":true,\"count\":$nv,\"type\":\"VEC4\"}")
         val iAcc = acc.size
         acc.add("{\"bufferView\":${vList.size - 1},\"componentType\":5125,\"count\":${nt * 3},\"type\":\"SCALAR\"}")
         val attrs = "\"POSITION\":0,\"NORMAL\":1" + (if (c != null) ",\"COLOR_0\":2" else "")
-        val json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Foto3D scanner\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}]," +
+        val json = "{\"asset\":{\"version\":\"2.0\",\"generator\":\"Foto3D\"},\"scene\":0,\"scenes\":[{\"nodes\":[0]}]," +
             "\"nodes\":[{\"mesh\":0,\"name\":\"Scansione\"}]," +
             "\"meshes\":[{\"primitives\":[{\"attributes\":{$attrs},\"indices\":$iAcc,\"material\":0,\"mode\":4}]}]," +
             "\"materials\":[{\"pbrMetallicRoughness\":{\"baseColorFactor\":[1,1,1,1],\"metallicFactor\":0,\"roughnessFactor\":0.9},\"doubleSided\":true}]," +
@@ -280,8 +280,9 @@ object ScanExport {
                 room(12); b.putFloat(a / l); b.putFloat(bb / l); b.putFloat(d / l)
             }
             if (c != null) for (i in 0 until nv) {
-                room(4)
-                for (a in 0..2) b.put((c[i * 3 + a] * 255f + 0.5f).toInt().coerceIn(0, 255).toByte()); b.put(255.toByte())
+                // lo standard vuole luce, non colore dello schermo: scritti com'erano, nei visori uscivano sbiaditi. In 16 bit, sennò le ombre vengono a gradini
+                room(8)
+                for (a in 0..2) b.putShort((it.nik.foto3d.mesh.toLight(c[i * 3 + a].coerceIn(0f, 1f)) * 65535f + 0.5f).toInt().toShort()); b.putShort(-1)
             }
             for (v in m.idx) { room(4); b.putInt(v) }
             o.write(b.array(), 0, b.position())

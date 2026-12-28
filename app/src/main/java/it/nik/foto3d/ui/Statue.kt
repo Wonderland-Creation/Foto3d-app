@@ -111,6 +111,7 @@ fun StatueScreen(vm: AppViewModel) {
             vm.stFile("stl")?.let { f ->
                 Button({ vm.openViewerFile(f, f.name) }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Apri nel visore (misure, scalpello)") }
             }
+            vm.stFile("glb")?.let { f -> OutlinedButton({ vm.openViewerFile(f, f.name) }, Modifier.fillMaxWidth()) { Text("Apri a colori nel visore (GLB)") } }
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("stl", "3mf", "glb", "obj").filter { vm.stFile(it) != null }.forEach { ext ->
                     OutlinedButton({ vm.stShare(ext)?.let { ctx.startActivity(it) } }, Modifier.weight(1f)) { Text(ext.uppercase()) }

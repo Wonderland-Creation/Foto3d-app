@@ -5,7 +5,9 @@
   3. la pelle attorno all'occhio si rifà (bordo della palpebra, piega, angolo interno) coi colori che c'erano, e la vecchia si toglie;
   4. dentro ci vanno pezzi separati: bulbo con l'iride incassata, pupilla, cornea trasparente, velo di lacrima, ciglia.
 
-Il resto del modello non si tocca, e nemmeno l'STL. Occhi chiusi, coperti da occhiali o troppo piccoli restano com'erano. Misure in larghezze d'occhio
+Con gli occhiali la lente diventa vetro, con la tinta che ha nella foto, e l'occhio si fa sotto: sulla pelle che il motore ha lasciato dietro la lente, o su
+una rifatta se occhiali e viso sono un pezzo solo. Il resto del modello non si tocca, e nemmeno l'STL. Occhi chiusi, coperti da altro (capelli, una mano) o
+troppo piccoli restano com'erano. Sul telefono lo stesso lavoro lo fa LayeredEyes.kt: chi cambia una misura qui la cambia anche là. Misure in larghezze d'occhio
 [L]: un occhio vero è largo 30 mm, col bulbo da 12 mm di raggio, l'iride da 5,85 e la cornea da 7,8.
 """
 from __future__ import annotations
@@ -258,6 +260,20 @@ class Modello:
         if (self.tinta == 1).all():
             self.tinta = None
 
+    def senza(self, via, pelle=()):
+        """Una copia senza i triangoli [via] e con le pelli in più [(vertici nel mondo, triangoli, colori)]. [quali] = i triangoli rimasti, nella numerazione
+        dell'originale (quelli delle pelli nuove vengono dopo)."""
+        import copy
+        m, resta = copy.copy(self), np.flatnonzero(~via)
+        m.quali, m.f, m.t = np.r_[resta, len(self.f) + np.arange(sum(len(f) for _, f, _ in pelle))], self.f[resta], self.t[resta]
+        for v, f, col in pelle:
+            if m.tinta is None:
+                m.tinta = np.ones((len(m.v), 3), np.float32)
+            m.f, m.t = np.r_[m.f, f + len(m.v)], np.r_[m.t, np.full(len(f), len(m.tex))]
+            m.tex, m.ruvide = [*m.tex, (None, np.ones(3))], [*m.ruvide, (None, .75)]
+            m.v, m.uv, m.n, m.tinta = np.r_[m.v, v], np.r_[m.uv, np.zeros((len(v), 2))], np.r_[m.n, normali(v, f)], np.r_[m.tinta, lineare(col).astype(np.float32)]
+        return m
+
     def ruvido(self, tri, pesi) -> float:
         """Quanto è opaca la pelle in questi punti: la pelle nuova deve prendere la luce come quella accanto."""
         mr, fac = self.ruvide[int(np.bincount(self.t[tri]).argmax())]
@@ -389,19 +405,24 @@ def raddrizza(p):
     return np.stack([x, y, np.cross(x, y)])
 
 
+def attesi(foto, q):
+    """Dove starebbero i 468 punti [q] secondo la forma del viso che MediaPipe ha riconosciuto ([foto], in pixel): vale anche sotto gli occhiali."""
+    from teste import simile
+    a = np.stack([foto[:, 0], -foto[:, 1], -foto[:, 2]], 1)
+    s, R, t = simile(a[:468], q[:468], 6)
+    return s * a @ R.T + t
+
+
 def stacco(foto, q) -> dict:
     """Per ogni occhio, quanto quello che c'è lì sta più avanti di dove dovrebbe, in larghezze d'occhio. [foto] = i punti come li vede MediaPipe, che
     del viso sa la forma anche sotto gli occhiali; [q] = gli stessi punti sulla superficie."""
-    from teste import simile
-    a = np.stack([foto[:468, 0], -foto[:468, 1], -foto[:468, 2]], 1)
-    s, R, t = simile(a, q[:468], 6)
-    e = (q[:468] - (s * a @ R.T + t))[:, 2]
+    e = q[:468, 2] - attesi(foto, q)[:468, 2]
     e -= np.nanmedian(e)
     return {l: float(np.nanmedian(e[SU[l][1:-1] + GIU[l][1:-1]]) / np.linalg.norm(q[SU[l][0], :2] - q[SU[l][-1], :2])) for l in SU}
 
 
 def visi_del_modello(M: Modello, det) -> list:
-    """[(rotazione, punti 3D nella testa raddrizzata, larghezza, stacco)] di ogni viso, visto di fronte e da vicino."""
+    """[(rotazione, punti 3D nella testa raddrizzata, larghezza, stacco, punti attesi)] di ogni viso, visto di fronte e da vicino."""
     from teste import gira, largo
     trovati = []
     for g in range(0, 360, 45):
@@ -434,7 +455,7 @@ def visi_del_modello(M: Modello, det) -> list:
                 break
             p = min(f, key=lambda p: np.hypot(*(p[:, :2].mean(0) - 550)))
             q = nel_modello(p, z, o, k)
-            buono = (R, q, largo(p) / k, stacco(p, q))
+            buono = (R, q, largo(p) / k, stacco(p, q), attesi(p, q))
             R2 = raddrizza(q @ R)
             if not np.isfinite(R2).all() or np.trace(R2 @ R.T) > 2.996:
                 break
@@ -472,6 +493,241 @@ def punti_occhio(p, foto, lato):
                 return np.stack([w.real + A[0], w.imag + A[1]], 1)
             su, giu, i = porta(q[SU[lato], :2]), porta(q[GIU[lato], :2]), porta(q[IRIDE[lato]:IRIDE[lato] + 5, :2])
     return su, giu, i
+
+
+# ------------------------------------------------------------------ gli occhiali
+ASTINA = .045         # raggio del cerchio della montatura, in larghezze d'occhio
+ALFA = .30            # quanto la lente copre il vetro della cornea che ha dietro: di più sparisce il riflesso dell'occhio, di meno quello della lente
+VETRO_MIN = .42       # quanta luce passa almeno: dietro lenti nerissime gli occhi ci sono lo stesso, e si devono vedere
+
+
+def tinta_lenti(rgb, f, lato):
+    """Quanta luce passa dalla lente nella foto, per colore: la pelle sotto l'occhio (dietro la lente) rispetto a quella della guancia. None = non si sa."""
+    if rgb is None:
+        return None
+    H, W = rgb.shape[:2]
+
+    def leggi(k):
+        r, q = max(1, int(.012 * np.ptp(f[:468, 0]))), []
+        for x, y in f[list(k), :2].astype(int):
+            if r <= x < W - r and r <= y < H - r:
+                q.append(np.median(rgb[y - r:y + r + 1, x - r:x + r + 1].reshape(-1, 3), 0) / 255)
+        return lineare(np.median(q, 0)) if len(q) > 1 else None
+    dentro, fuori = (leggi(k) for k in (((230, 229, 228, 119, 118), (205, 187, 50, 36, 207)) if lato == "destro" else ((450, 449, 448, 348, 347), (425, 411, 280, 266, 427))))
+    return None if dentro is None or fuori is None else np.clip(dentro / np.maximum(fuori, .01), .02, 1)
+
+
+def occhiali(M: Modello, w, atteso, lato, L, fv, rgb):
+    """Le lenti che coprono un occhio diventano vetro, la montatura resta. Dove il motore dietro ha fatto la pelle si usa quella, sennò si rifà dalla
+    forma del viso. [atteso] = i 468 punti dove dovrebbe stare la pelle. Torna un dizionario coi pezzi, o (None, perché no)."""
+    from scipy import ndimage as nd
+    occ = atteso[SU[lato] + GIU[lato]]
+    cen, n = occ[:, :2].mean(0), 280
+    semi = 1.75 * L
+    lo, passo = cen - semi, 2 * semi / (n - 1)
+    c = w[M.f]
+    q = np.flatnonzero((c[..., 0].max(1) > lo[0]) & (c[..., 0].min(1) < lo[0] + 2 * semi) & (c[..., 1].max(1) > lo[1]) & (c[..., 1].min(1) < lo[1] + 2 * semi) &
+                       (c[..., 2].max(1) > occ[:, 2].min() - 1.2 * L))
+    su = q[np.cross(c[q, 1] - c[q, 0], c[q, 2] - c[q, 0])[:, 2] > 0]             # solo la parte che guarda avanti
+    X, Y = np.meshgrid(lo[0] + passo * np.arange(n), lo[1] + passo * np.arange(n))
+    viso = piano_viso(atteso, X, Y, L)
+    zf, qt, pe = davanti(M, w, su, lo, passo, n)
+    c0 = c[su].mean(1)
+    ij = ((c0[:, :2] - lo) / passo).round().astype(int).clip(0, n - 1)
+    dietro = c0[:, 2] < zf[ij[:, 1], ij[:, 0]] - .055 * L
+    zs, qs, ps = davanti(M, w, su[dietro], lo, passo, n)
+    c_e = np.isfinite(zs) & (np.abs(zs - viso) < .75 * L)
+    salto = np.where(c_e, zf, 0) - np.where(c_e, zs, 0)
+    ap = np.hypot((X - cen[0]) / (.62 * L), (Y - cen[1]) / (.42 * L)) < 1
+    if (c_e & (salto > .055 * L))[ap].mean() > .6:       # due strati: la lente davanti e la pelle sotto
+        copre, sotto = c_e & (salto > .055 * L), True
+    else:                                                # un pezzo solo: la lente è quello che sporge dal viso
+        copre, sotto = np.isfinite(zf) & (zf - viso > .10 * L), False
+        # in alto la fronte sporge quanto la lente: lì la dice il colore, se è diverso da quello della pelle
+        col = np.full((n, n, 3), 9.)
+        col[qt >= 0] = M.colore(qt[qt >= 0], pe[qt >= 0])
+        lente_, pelle_ = copre & ap, np.isfinite(zf) & (np.abs(zf - viso) < .08 * L) & (np.hypot(X - cen[0], Y - cen[1]) > 1.1 * L)
+        if lente_.sum() > .15 * ap.sum() and pelle_.sum() > 200:
+            tono, pelle_ = np.median(col[lente_], 0), np.median(col[pelle_], 0)
+            if np.abs(tono - pelle_).max() > .25:
+                copre |= (np.abs(col - tono).max(2) < .13) & (zf - viso > -.20 * L)
+    # la lente è la parte larga: ponte, cerniere e stanghette sono strisce
+    tutto = copre.copy()
+    mezzo = (atteso[133, 0] + atteso[362, 0]) / 2
+    copre &= np.abs(X - mezzo) > .30 * L
+    copre &= (X > mezzo) == (cen[0] > mezzo)
+    d1 = nd.distance_transform_edt(np.pad(copre, 1))[1:-1, 1:-1]
+    r = min(.42 * L / passo, .8 * d1[ap].max())
+    aperta = nd.distance_transform_edt(d1 <= r) <= r
+    l, _ = nd.label(aperta)
+    k = np.bincount(l[ap & aperta], minlength=1)
+    if not (ap & aperta).any() or aperta[ap].mean() < .6:
+        return None, "coperto, ma non da una lente"
+    aperta = l == k.argmax()
+    if (aperta[0].any() or aperta[-1].any() or aperta[:, 0].any() or aperta[:, -1].any()):
+        return None, "coperto, ma non da una lente"
+    s = (nd.distance_transform_edt(aperta) - nd.distance_transform_edt(~aperta)) * passo
+    s = nd.gaussian_filter(s, .05 * L / passo) - ASTINA * L                      # > 0 dentro il vetro
+    # il contorno: dal centro della lente verso fuori, un raggio alla volta
+    m = s > 0
+    if m.mean() < .02:
+        return None, "coperto, ma non da una lente"
+    ce = np.array([X[m].mean(), Y[m].mean()])
+    a = np.linspace(0, 2 * np.pi, 160, endpoint=False)
+    rr = np.arange(0, 2.2 * L, .25 * passo)
+    G = [(ce[0] + rr[:, None] * np.cos(a) - lo[0]) / passo, (ce[1] + rr[:, None] * np.sin(a) - lo[1]) / passo]
+    v = nd.map_coordinates(s, [G[1], G[0]], order=1, mode="nearest")
+    esce = np.argmax(v <= 0, 0)
+    if (v[0] <= 0).any() or (esce == 0).any():
+        return None, "coperto, ma non da una lente"
+    esce = esce - 1 + v[esce - 1, range(160)] / (v[esce - 1, range(160)] - v[esce, range(160)])
+    onde = np.fft.rfft(esce * .25 * passo)                                        # una curva sola, senza bozzi
+    raggio = np.fft.irfft(onde * np.exp(-(np.arange(len(onde)) / 5.) ** 4), 160)
+    # la lente è liscia: il paraboloide che passa per il davanti
+    base = lambda x, y: np.stack([np.ones_like(x), x, y, x * x, x * y, y * y], -1)
+    x, y = (X[m] - ce[0]) / L, (Y[m] - ce[1]) / L
+    A, z = base(x, y), zf[m]
+    bene = np.isfinite(z)
+    for _ in range(4):
+        co = np.linalg.solve(A[bene].T @ A[bene] + 1e-9 * np.eye(6), A[bene].T @ z[bene])
+        e = np.abs(A @ co - z)
+        bene = np.isfinite(z) & (e <= max(np.nanquantile(e, .85), 1e-3 * L))
+    lente = lambda x, y: base((x - ce[0]) / L, (y - ce[1]) / L) @ co
+    cont = ce + raggio[:, None] * np.stack([np.cos(a), np.sin(a)], 1)
+    zc = lente(cont[:, 0], cont[:, 1])
+    # quanto è spessa: dalla parete di dietro, se c'è
+    spesso = .030 * L
+    # i triangoli della lente, tagliati di netto sul contorno
+    ang = lambda P: np.interp((np.arctan2(P[..., 1] - ce[1], P[..., 0] - ce[0]) % (2 * np.pi)), np.r_[a, 2 * np.pi], np.r_[raggio, raggio[0]]) - np.hypot(P[..., 0] - ce[0], P[..., 1] - ce[1])
+    d = ang(c[q])                                                                # > 0 dentro il contorno
+    zp = np.where(np.isfinite(zs) & c_e, zs, viso) if sotto else viso
+    g = np.clip((c[q][..., :2] - lo) / passo, 0, n - 1)
+    pelle_z = nd.map_coordinates(nd.gaussian_filter(np.where(np.isfinite(zp), zp, viso), 1.), [g[..., 1], g[..., 0]], order=1)
+    vetro = c[q][..., 2] > (pelle_z + .5 * np.minimum(lente(c[q][..., 0], c[q][..., 1]) - pelle_z, .30 * L)) if sotto else c[q][..., 2] > pelle_z - .5 * L
+    tocca = (d > 0).any(1) & (vetro.sum(1) >= 2)
+    misti = q[tocca & (d <= 0).any(1)]
+    # tutto quello che è occhiali, anche ponte e cerniere: la pelle si legge senza
+    pc = c[q].mean(1)
+    ij = ((pc[:, :2] - lo) / passo).round().astype(int).clip(0, n - 1)
+    ij = ij[:, 1], ij[:, 0]
+    occ_ = nd.maximum_filter(tutto, 5)[ij] & (pc[:, 2] > nd.minimum_filter(np.where(tutto, (zs if sotto else viso) + .5 * np.where(tutto, salto if sotto else .10 * L, 0), np.inf), 5)[ij])
+    V, F, U, N = taglia_fuori(M, misti, d[tocca & (d <= 0).any(1)])
+    # montatura: un filo tondo sul bordo del taglio, del colore che aveva lì
+    bordo = (s <= 0) & (s > -1.6 * ASTINA * L) & (qt >= 0) & aperta
+    tono = np.median(M.colore(qt[bordo], pe[bordo]), 0) if bordo.any() else np.array([.03, .03, .03])
+    T = np.roll(cont, -1, 0) - np.roll(cont, 1, 0)
+    T = np.c_[T, np.roll(zc, -1) - np.roll(zc, 1)]
+    T /= np.linalg.norm(T, axis=1, keepdims=True)
+    N1 = np.cross(T, [0, 0, 1.])
+    N1 /= np.linalg.norm(N1, axis=1, keepdims=True)
+    N2 = np.cross(T, N1)
+    t = np.linspace(0, 2 * np.pi, 12, endpoint=False)
+    Vr = (np.c_[cont, zc - .5 * spesso][:, None] + ASTINA * L * (np.cos(t)[None, :, None] * N1[:, None] + 1.1 * np.sin(t)[None, :, None] * N2[:, None])).reshape(-1, 3)
+    i, j = np.meshgrid(np.arange(160), np.arange(12), indexing="ij")
+    num = lambda i, j: ((i % 160) * 12 + j % 12).ravel()
+    Fr = np.r_[np.c_[num(i, j), num(i, j + 1), num(i + 1, j)], np.c_[num(i, j + 1), num(i + 1, j + 1), num(i + 1, j)]]
+    # il vetro: anelli dal centro al bordo
+    K = 14
+    k = np.linspace(0, 1, K + 1)[1:]
+    Pv = np.r_[ce[None], (ce + k[:, None, None] * (cont - ce)[None]).reshape(-1, 2)]
+    Vv = np.c_[Pv, lente(Pv[:, 0], Pv[:, 1]) - .5 * spesso]
+    i, j = np.meshgrid(np.arange(K - 1), np.arange(160), indexing="ij")
+    num = lambda i, j: (1 + i * 160 + j % 160).ravel()
+    Fv = np.r_[np.c_[np.zeros(160, int), 1 + np.arange(160), 1 + (np.arange(160) + 1) % 160], np.c_[num(i, j), num(i + 1, j), num(i + 1, j + 1)], np.c_[num(i, j), num(i + 1, j + 1), num(i, j + 1)]]
+    x, y = (Pv[:, 0] - ce[0]) / L, (Pv[:, 1] - ce[1]) / L
+    Nv = np.stack([-(co[1] + 2 * co[3] * x + co[4] * y) / L, -(co[2] + co[4] * x + 2 * co[5] * y) / L, np.ones(len(x))], 1)
+    o = dict(L=L, via=q[tocca], occhiali=q[occ_], taglio=(V, F, U, N, misti), cerchio=(Vr, Fr), tono=tono, vetro=(Vv, Fv, Nv / np.linalg.norm(Nv, axis=1, keepdims=True)), luce=tinta_lenti(rgb, fv[1], lato) if fv else None,
+             sotto=sotto, cen=ce, pelle=None)
+    fuori = nd.distance_transform_edt(~aperta) * passo / L
+    if sotto:      # quella del motore c'è, ma essendo nascosta è rigata: si rifà uguale e pulita, e la sua si toglie
+        o["pelle"] = pelle_sotto(M, X, Y, zs, np.where(c_e, qs, -1), ps, None, fuori)
+        ij = np.round((c0[dietro][:, :2] - lo) / passo).astype(int).clip(0, n - 1)
+        ij = ij[:, 1], ij[:, 0]
+        o["via"] = np.r_[o["via"], su[dietro][(fuori[ij] <= .02) & (np.abs(c0[dietro][:, 2] - np.where(c_e, zs, np.inf)[ij]) < .15 * L)]]
+    else:
+        o["pelle"] = pelle_sotto(M, X, Y, zf, qt, pe, viso, fuori)
+    if o["pelle"] is None:
+        return None, "coperto, ma non da una lente"
+    return o, None
+
+
+def piano_viso(P, X, Y, L):
+    """La superficie liscia che passa per i punti [P] (x, y, z): media dei piani tangenti attorno, coi vicini che contano di più."""
+    P = P[:468][np.isfinite(P[:468]).all(1)]
+    P = P[(P[:, 0] > X.min() - L) & (P[:, 0] < X.max() + L) & (P[:, 1] > Y.min() - L) & (P[:, 1] < Y.max() + L)]
+    passo = 8
+    x, y = X[::passo, ::passo], Y[::passo, ::passo]
+    z = np.zeros(x.shape)
+    for i in np.ndindex(x.shape):
+        d = P[:, :2] - (x[i], y[i])
+        q = np.exp(-(d ** 2).sum(1) / (2 * (.22 * L) ** 2)) + 1e-9
+        A = np.c_[np.ones(len(P)), d / L]
+        z[i] = np.linalg.solve((A * q[:, None]).T @ A + np.diag([0, 1e-3, 1e-3]) * q.sum() + 1e-15 * np.eye(3), (A * q[:, None]).T @ P[:, 2])[0]
+    from scipy import ndimage as nd
+    n = X.shape[0]
+    J, I = np.mgrid[0:n, 0:n] / passo
+    return nd.map_coordinates(z, [J, I], order=1, mode="nearest")
+
+
+def taglia_fuori(M, tri, d):
+    """La parte dei triangoli [tri] che sta fuori dal contorno ([d] <= 0 ai vertici): vertici, triangoli, uv, normali."""
+    P, U, N, n = [], [], [], 0
+    F = []
+    for t, dd in zip(tri, d):
+        k = M.f[t]
+        poli = []
+        for a in range(3):
+            b = (a + 1) % 3
+            if dd[a] <= 0:
+                poli.append(np.eye(3)[a])
+            if (dd[a] <= 0) != (dd[b] <= 0):
+                u = dd[a] / (dd[a] - dd[b])
+                poli.append(np.eye(3)[a] * (1 - u) + np.eye(3)[b] * u)
+        W = np.array(poli)
+        P.append(W @ M.v[k]), U.append(W @ M.uv[k]), N.append(W @ M.n[k])
+        F += [(n, n + i, n + i + 1) for i in range(1, len(W) - 1)]
+        n += len(W)
+    if not F:
+        return np.zeros((0, 3)), np.zeros((0, 3), int), np.zeros((0, 2)), np.zeros((0, 3))
+    N = np.concatenate(N)
+    return np.concatenate(P), np.array(F), np.concatenate(U), N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-20)
+
+
+def pelle_sotto(M, X, Y, zf, qt, pe, viso, fuori):
+    """La pelle dietro una lente, (V, F, colori). [viso] = la forma del viso, quando dietro il motore non ha fatto niente ([zf] è il davanti): si raccorda
+    alla pelle che si vede attorno. None = [zf] è già la pelle di dietro: resta com'è, senza le righe."""
+    from scipy import ndimage as nd
+    n, visto = X.shape[0], qt >= 0
+    L = (X[0, -1] - X[0, 0]) / 3.5
+    col = np.zeros((n, n, 3))
+    col[visto] = M.colore(qt[visto], pe[visto])
+    if viso is None:
+        z = membrana(np.where(visto, zf, 0), visto)
+        H = nd.gaussian_filter(nd.median_filter(z, 7), 2.0)
+        C = membrana(col, visto)
+        C = nd.gaussian_filter(np.stack([nd.median_filter(C[..., k], 9) for k in range(3)], -1), (1.2, 1.2, 0))
+        return maglia(X, Y, H, C, fuori < .04)
+    intorno = visto & (fuori > .16) & (fuori < .60) & (np.abs(zf - viso) < .30 * L)
+    if intorno.sum() < 200:
+        return None
+    tinta = np.median(col[intorno], 0)
+    chiara = intorno & (np.abs(col - tinta).max(2) < .16)                         # via montatura, sopracciglia e capelli
+    scarto = np.where(chiara, zf - viso, 0)
+    giu = float(np.median(scarto[chiara]))
+    zona = fuori < .24
+    H = viso + membrana(np.where(chiara, np.minimum(scarto, giu + .05 * L), giu), chiara) - .03 * L
+    C = membrana(np.where(chiara[..., None], col, tinta), chiara)
+    return maglia(X, Y, H, nd.gaussian_filter(C, (3, 3, 0)), zona)
+
+
+def maglia(X, Y, H, C, zona):
+    """Una griglia come superficie: i nodi [zona], coi colori."""
+    n = X.shape[0]
+    num = np.full((n, n), -1)
+    num[zona] = np.arange(zona.sum())
+    J, I = np.nonzero(zona[:-1, :-1] & zona[1:, :-1] & zona[:-1, 1:] & zona[1:, 1:])
+    a, b, d, e = num[J, I], num[J, I + 1], num[J + 1, I + 1], num[J + 1, I]
+    return np.c_[X[zona], Y[zona], H[zona]], np.r_[np.c_[a, b, d], np.c_[a, d, e]], np.clip(C[zona], 0, 1)
 
 
 # ------------------------------------------------------------------ la pelle attorno all'occhio
@@ -648,7 +904,7 @@ def tornio(prof, ru, n=128):
     return V, np.r_[np.c_[p, p + 1, q], np.c_[p + 1, q + 1, q]], U
 
 
-VERSIONE = 1          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
+VERSIONE = 2          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
 PUPILLA = .36         # raggio della pupilla / raggio dell'iride
 
 
@@ -876,6 +1132,9 @@ def tinte(foto_rgb, f, lato):
             k &= (lum < np.percentile(lum[k], 88)) & (lum > np.percentile(lum[k], 12))       # via i riflessi e l'ombra delle ciglia
             if k.sum() >= 5:
                 ir = np.median(a[k], 0)
+                b = den & (q < .30)
+                velo = np.percentile(a[b], 10, 0) if b.sum() > 3 else np.zeros(3)      # la pupilla è nera: quello che si vede lì è luce sulla lente o sulla cornea
+                ir = None if velo.mean() > .35 else np.clip(ir - np.clip(velo - .035, 0, None), .02, 1)
         k = den & (q > 1.25)
         if k.sum() >= 8:
             bianco = float(np.percentile(lum[k], 70))
@@ -959,15 +1218,13 @@ def gia_fatti(dati: bytes) -> bool:
 def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia=True, det=None, strati=True) -> tuple[bool, list, list]:
     """Mette gli occhi a strati nel GLB a colori [entra] e scrive [esce]. [foto] = la foto principale (percorso), facoltativa. [strati]=False: solo le
     normali sbagliate della pelle (facce.py). Torna (cambiato qualcosa, avvisi, rapporto); se non è cambiato niente [esce] non si scrive."""
-    from PIL import Image, ImageOps
-
     import facce
     import teste
     dati = Path(entra).read_bytes()
     if gia_fatti(dati):
         return False, [], [{"esito": "già fatti"}]
     g = Glb(dati)
-    rap, avvisi, fatti = [{"normali_rifatte": facce.nel_glb(g)}], [], 0
+    rap, avvisi = [{"normali_rifatte": facce.nel_glb(g)}], []
 
     def basta(perche=None):
         if perche:
@@ -977,36 +1234,72 @@ def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia
         return bool(rap[0]["normali_rifatte"]), avvisi, rap
     if not strati:
         return basta()
-    M = Modello(g)
     aperto = det or teste.Visi()
     try:
-        fase("Occhi: cerco i visi sul modello", .05)
-        visi = visi_del_modello(M, aperto)
-        if not visi:
-            return basta("nessun viso sul modello")
-        fase("Occhi: guardo la foto", .35)
-        rgb, nella_foto = None, []
-        if foto is not None:
-            im = ImageOps.exif_transpose(Image.open(foto))
-            if im.mode != "RGB":
-                b = Image.new("RGBA", im.size, "white")
-                b.alpha_composite(im.convert("RGBA"))
-                im = b.convert("RGB")
-            rgb = np.asarray(im)
-            nella_foto = aperto.cerca(rgb)
+        return _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta)
     finally:
         if det is None:
             aperto.det.close()
-    via = np.zeros(len(M.f), bool)
-    mat, peli = {}, 0
-    for nv, (R, p, larga, avanti) in enumerate(visi):
+
+
+def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta):
+    from PIL import Image, ImageOps
+    M = Modello(g)
+    fatti = 0
+    fase("Occhi: cerco i visi sul modello", .05)
+    visi = visi_del_modello(M, aperto)
+    if not visi:
+        return basta("nessun viso sul modello")
+    fase("Occhi: guardo la foto", .35)
+    rgb, nella_foto = None, []
+    if foto is not None:
+        im = ImageOps.exif_transpose(Image.open(foto))
+        if im.mode != "RGB":
+            b = Image.new("RGBA", im.size, "white")
+            b.alpha_composite(im.convert("RGBA"))
+            im = b.convert("RGB")
+        rgb = np.asarray(im)
+        nella_foto = aperto.cerca(rgb)
+    via, intero = np.zeros(len(M.f), bool), M
+    vetro = lambda ior: {"KHR_materials_transmission": {"transmissionFactor": 1.0}, "KHR_materials_ior": {"ior": ior}}
+    materiale_di = lambda m, tri: next(p.get("material") for p, base, n in m.parti if base <= tri[0] < base + n)
+    mat, peli, con_lenti = {}, 0, 0
+    for nv, (R, p, larga, avanti, atteso) in enumerate(visi):
         fase(f"Occhi: viso {nv + 1} di {len(visi)}", .45 + .5 * nv / len(visi))
         fv = dalla_foto(p, nella_foto)
-        w = M.v @ R.T
-        c = w[M.f]
         r = {"viso": nv + 1, "dalla_foto": fv is not None}
         rap.append(r)
-        colori = {l: tinte(rgb, fv[1], l) if fv else (None, None, None) for l in SU}
+        # ---- occhiali: si toglie la lente, sotto si lavora come su un viso scoperto, poi si rimette di vetro
+        lenti, coperti, M = {}, {}, intero
+        for lato in SU:
+            if avanti[lato] > OSTACOLO:
+                L = float(np.linalg.norm(atteso[SU[lato][0], :2] - atteso[SU[lato][-1], :2]))
+                o, perche = occhiali(M, M.v @ R.T, atteso, lato, L, fv, rgb)
+                if o is None:
+                    coperti[lato] = perche
+                else:
+                    lenti[lato] = o
+        if lenti:
+            tolti = np.zeros(len(M.f), bool)
+            for o in lenti.values():
+                tolti[o["via"]] = True
+            via |= tolti
+            M = M.senza(tolti, [(o["pelle"][0] @ R, *o["pelle"][1:]) for o in lenti.values() if o["pelle"]])
+            p = p.copy()
+            im, z, o_, k = M.vista(R, np.nanmedian(p, 0)[:2], 1.7 * larga, 1100, 2_500_000)
+            sotto = min(aperto(im), key=lambda f: np.hypot(*(f[:, :2].mean(0) - 550)), default=None)
+            q = None if sotto is None else nel_modello(sotto, z, o_, k)
+            for lato, o in lenti.items():      # gli occhi che il motore ha fatto sotto; se non ce ne sono, dove li mette la forma del viso
+                k = SU[lato] + GIU[lato] + list(range(IRIDE[lato], IRIDE[lato] + 5)) + list(CIGLIO[lato] + SOTTO[lato])
+                p[k] = atteso[k]
+                if o["sotto"] and q is not None and np.isfinite(q[k]).all() and np.linalg.norm(q[k, :2].mean(0) - atteso[k, :2].mean(0)) < .4 * o["L"]:
+                    p[k] = q[k]
+                buio = o["luce"] is not None and o["luce"].mean() < .35
+                o["foto"] = fv is not None and not buio                      # dietro una lente scura dalla foto non si legge né il colore né la forma
+        w = M.v @ R.T
+        c = w[M.f]
+        nascosti = np.isin(M.quali, np.concatenate([o["occhiali"] for o in lenti.values()])) if lenti else np.zeros(len(M.f), bool)
+        colori = {l: tinte(rgb, fv[1], l) if fv and lenti.get(l, {}).get("foto", True) else (None, None, None) for l in SU}
         # i due occhi hanno lo stesso colore: quello che si vede meglio vale per tutti e due
         ir = [x[0] for x in colori.values() if x[0] is not None]
         cig = [x[2] for x in colori.values() if x[2] is not None]
@@ -1014,9 +1307,9 @@ def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia
         # nella foto l'occhio è all'ombra: quanto, lo dice il bianco lì accanto
         iride = np.median(ir, 0) * np.clip(.62 / np.median(chiari), 1, 1.4) if ir and chiari else ir[0] if ir else np.array([.24, .16, .11])
         r["iride"] = [round(float(x), 3) for x in iride] if ir else None
-        occhi = {}
+        occhi, nuove = {}, np.zeros(sum(len(o["pelle"][1]) for o in lenti.values() if o["pelle"]), bool)
         for lato in SU:
-            su, giu, ii = punti_occhio(p, fv, lato)
+            su, giu, ii = punti_occhio(p, fv if lenti.get(lato, {}).get("foto", True) else None, lato)
             L = float(np.linalg.norm(su[0] - su[-1]))
             if not (np.isfinite(su).all() and np.isfinite(giu).all() and L > .08 * larga):
                 r[lato] = "non si vede"
@@ -1024,11 +1317,11 @@ def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia
             cen = (su.mean(0) + giu.mean(0)) / 2
             z = p[SU[lato] + GIU[lato], 2]
             zm = np.nanmedian(z)
-            if avanti[lato] > OSTACOLO:
-                r[lato] = "coperto"
+            if lato in coperti:
+                r[lato] = coperti[lato]
                 continue
             q = (c[..., 0].max(1) > cen[0] - 1.1 * L) & (c[..., 0].min(1) < cen[0] + 1.1 * L) & (c[..., 1].max(1) > cen[1] - 1.1 * L) & (c[..., 1].min(1) < cen[1] + 1.1 * L) & (c[..., 2].max(1) > zm - 2.5 * L)
-            tri = np.flatnonzero(q)
+            tri = np.flatnonzero(q & ~nascosti)
             o, perche = palpebre(M, w, tri, lato, su, giu, ii, z[np.isfinite(z)])
             if o is None:
                 r[lato] = perche
@@ -1037,13 +1330,32 @@ def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia
             ce = c[tri].mean(1)
             ij = np.clip((ce[:, :2] - o["lo"]) / o["passo"], 0, o["n"] - 1).round().astype(int)
             sotto = (o["s"][ij[:, 1], ij[:, 0]] < .27) & (np.abs(ce[:, 2] - o["z"][ij[:, 1], ij[:, 0]]) < .55 * L) & (np.abs(ce[:, 0] - cen[0]) < .95 * L) & (np.abs(ce[:, 1] - cen[1]) < .95 * L)
-            via[tri[sotto]] = True
+            q = M.quali[tri[sotto]] if lenti else tri[sotto]
+            via[q[q < len(via)]] = True
+            nuove[q[q >= len(via)] - len(via)] = True
             occhi[lato] = o
         if len(occhi) == 2:      # guardano tutti e due dalla stessa parte: misurati uno alla volta uscivano un po' divergenti
             d = {l: (o["c"] - o["o"][:2]) / o["R"] for l, o in occhi.items()}
             m = (d["destro"] + d["sinistro"]) / 2
             for l, o in occhi.items():
                 o["c"] = o["o"][:2] + o["R"] * (d[l] * .15 + m * .85)
+        da = 0
+        for lato, o in lenti.items():
+            nome = f"{lato}" if len(visi) == 1 else f"{lato} {nv + 1}"
+            if o["pelle"]:
+                V, F, C = o["pelle"]
+                F, da = F[~nuove[da:da + len(F)]], da + len(F)
+                g.aggiungi(f"Pelle sotto la lente {nome}", V @ R, F, g.materiale("Pelle sotto le lenti", ruvido=.75, doubleSided=True), ombra=lineare(C))
+            V, F, U, N, tri = o["taglio"]
+            if len(F):
+                g.aggiungi(f"Montatura {nome}", V, F, materiale_di(intero, tri), U, nor=N)
+            g.aggiungi(f"Cerchio {nome}", o["cerchio"][0] @ R, o["cerchio"][1], g.materiale("Cerchio", lineare(o["tono"]), .35))
+            luce = np.maximum(o["luce"] if o["luce"] is not None else [.5, .5, .5], .06)
+            luce = luce * max(1, VETRO_MIN / luce.mean())
+            V, F, N = o["vetro"]
+            g.aggiungi(f"Lente {nome}", V @ R, F, g.materiale("Vetro degli occhiali", np.clip(luce, 0, 1), .02, extensions={**vetro(1.5), "KHR_materials_specular": {"specularFactor": .35}}, alphaMode="BLEND"), nor=N @ R)
+            g.j["materials"][-1]["pbrMetallicRoughness"]["baseColorFactor"][3] = ALFA
+            r[f"lente {lato}"] = {"luce": [round(float(x), 2) for x in luce], "pelle": "del motore" if o["sotto"] else "rifatta"}
         for lato, o in occhi.items():
             # ---- i pezzi
             mondo = lambda V: V @ R
@@ -1059,7 +1371,6 @@ def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia
                 scure = np.clip((np.median(cig, 0) if cig else np.array([.12, .09, .07])) * .60, .012, .16)
                 mat["ciglia", nv] = g.materiale("Ciglia", lineare(scure), .55)
             if "cornea" not in mat:
-                vetro = lambda ior: {"KHR_materials_transmission": {"transmissionFactor": 1.0}, "KHR_materials_ior": {"ior": ior}}
                 mat["cornea"] = g.materiale("Cornea", ruvido=.03, extensions=vetro(1.376))
                 mat["lacrima"] = g.materiale("Lacrima", ruvido=.05, extensions=vetro(1.336))
                 mat["pupilla"] = g.materiale("Pupilla", (.002,) * 3, 1.0, extensions={"KHR_materials_unlit": {}})
@@ -1072,6 +1383,7 @@ def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia
                 g.aggiungi(f"Lacrima {nome}", mondo(P["lacrima"][0]), P["lacrima"][1], mat["lacrima"])
             if con_ciglia:
                 c2 = tri_attorno(c, p[list(CIGLIO[lato] + SOTTO[lato]), :2], .6 * o["L"], zm=np.nanmedian(p[list(CIGLIO[lato]), 2]), L=o["L"])
+                c2 = c2[~nascosti[c2]]
                 x = sopracciglia(M, w, c2, p, lato, o["L"], o["C"], nv * 2 + (lato == "sinistro"))
                 if x[0] is None:
                     r[f"sopracciglio {lato}"] = x[1]
@@ -1084,14 +1396,16 @@ def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia
                 g.aggiungi(f"Ciglia {nome}", *(lambda V, F: (mondo(V), F))(*ciglia(o, nv * 2 + (lato == "sinistro"))), mat["ciglia", nv])
             r[lato] = {"apertura": round(o["ap"], 3), "sguardo": [round(float(x), 2) for x in (o["c"] - o["o"][:2]) / o["R"]]}
             fatti += 1
-    if not fatti:
+        con_lenti += len(lenti)
+    if not fatti and not con_lenti:
         return basta()
-    for p, base, n in M.parti:
+    for p, base, n in intero.parti:
         q = via[base:base + n]
         if q.any():
             f = g.leggi(p["indices"]).astype(np.int64).reshape(-1, 3) if "indices" in p else np.arange(n * 3).reshape(-1, 3)
             g.togli(p, q, f)
     fase("Occhi: scrivo il modello", .97)
     Path(esce).write_bytes(g.dati())
-    avvisi.append(f"Occhi rifatti a strati ({fatti}): iride, cornea" + (", ciglia" if con_ciglia else "") + (", sopracciglia a peli" if peli else ""))
+    avvisi.append(f"Occhi rifatti a strati ({fatti}): iride, cornea" + (", ciglia" if con_ciglia else "") + (", sopracciglia a peli" if peli else "") +
+                  (". Occhiali: le lenti sono di vetro e sotto ci sono gli occhi" if con_lenti else ""))
     return True, avvisi, rap
