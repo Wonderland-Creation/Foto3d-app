@@ -656,8 +656,13 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
             OutlinedButton({ vm.export(j.id, "glb", faces, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text(if (vm.whiteFinish) "GLB bianco" else "GLB con texture") }
             OutlinedButton({ vm.shareReport(j.id, ctx::startActivity) }, Modifier.weight(1f)) { Text("Rapporto di prova") }
         }
-        if (remember(j.id, vm.meshVersion) { vm.hasSkin(j.id) }) OutlinedButton({ vm.shareSkin(j.id, ctx::startActivity) }, Modifier.fillMaxWidth().padding(top = 6.dp)) {
-            Text("GLB a colori originale (texture intera)")
+        if (remember(j.id, vm.meshVersion) { vm.hasSkin(j.id) }) {
+            Text("Modello a colori originale (GLB, texture intera)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
+                Button({ vm.openSkin(j.id) }, Modifier.weight(1f)) { Text("Apri nel visore") }
+                OutlinedButton({ vm.shareSkin(j.id, ctx::startActivity) }, Modifier.weight(1f)) { Text("Invia GLB") }
+            }
+            Hint("Il più bello da guardare: con gli occhi a strati (iride, cornea, ciglia) se il computer li ha fatti. L'anteprima e i file da stampare hanno la forma sola.")
         }
         var reportPreview by remember(j.id) { mutableStateOf<String?>(null) }
         Button({ reportPreview = vm.reportText(j.id) }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Copia rapporto (da incollare in chat)") }
@@ -1321,6 +1326,14 @@ private fun SettingsScreen(vm: AppViewModel) {
             }
             Hint("Da una foto sola il motore si inventa quanto è profondo il soggetto. Con una foto nel riquadro Sinistra o Destra la forma " +
                 "si allunga o si accorcia finché la sagoma di lato combacia; se non combacia bene resta com'è.")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.layeredEyes, { vm.updateLayeredEyes(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Occhi a strati nei modelli a colori")
+            }
+            Hint("Per i motori del PC e del Mac, con il server aggiornato. Il motore dipinge gli occhi su una superficie impastata: così diventano veri, con l'iride " +
+                "incassata sotto la cornea trasparente, la pupilla, le palpebre e le ciglia; forma, colore e sguardo vengono dalla foto. Occhi chiusi, coperti dagli occhiali o " +
+                "troppo piccoli restano com'erano. Si vedono aprendo il modello a colori originale (GLB); il modello da stampare non cambia.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.headsPick != "no", { vm.updateHeads(if (it) "auto" else "no") })
                 Spacer(Modifier.width(10.dp))

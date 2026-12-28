@@ -77,6 +77,7 @@ dependencies {
 
     // test JVM (senza telefono): catena di ripiego della memoria, superficie chiusa, soglie
     testImplementation("junit:junit:4.13.2")
+    testImplementation("org.json:json:20240303")   // sul telefono c'è già; nelle prove senza telefono è solo un guscio vuoto
     // prova del Banco su un Android vero (emulatore, .github/workflows/banco2d.yml)
     androidTestImplementation("androidx.test:runner:1.6.2")
     androidTestImplementation("androidx.test.ext:junit:1.2.1")

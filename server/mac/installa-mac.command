@@ -13,7 +13,7 @@ mkdir -p "$DEST"
 
 # 1. file del server (config.json e lavori restano)
 mkdir -p "$DEST/pc"
-for f in server.py identita.py post.py teste.py mani.py officina.py stampa.py libreria.py strumenti.py controllo_foto.py requirements.txt requirements-teste.txt config.mac.esempio.json \
+for f in server.py identita.py post.py teste.py mani.py occhi.py facce.py officina.py stampa.py libreria.py strumenti.py controllo_foto.py requirements.txt requirements-teste.txt config.mac.esempio.json \
          pc/rifinitura.jar pc/scontorna.py pc/parole.json pc/impronta.py pc/capelli.tflite; do
   cp "$SRC/$f" "$DEST/$f" || { echo "Manca $SRC/$f: scarica di nuovo la cartella server"; read -r -p "Invio per chiudere"; exit 1; }
 done

@@ -20,6 +20,7 @@ import trimesh
 from PIL import Image, ImageOps
 
 import libreria
+import occhi
 import stampa
 import strumenti
 
@@ -77,10 +78,12 @@ def colori(m: trimesh.Trimesh):
         return None
 
 
-def trasporta(g: trimesh.Trimesh, m: trimesh.Trimesh):
-    """Il colore di [g] su ogni vertice di [m]. Con la texture si legge DENTRO i triangoli: sui vertici, che stanno sui tagli della pelle, si pescava
+def trasporta(g, m: trimesh.Trimesh):
+    """Il colore di [g] (una mesh, oppure punti già pronti: posizioni, normali, colori) su ogni vertice di [m]. Con la texture si legge DENTRO i triangoli: sui vertici, che stanno sui tagli della pelle, si pescava
     il pezzo accanto e uscivano macchie. Fra i punti vicini vince chi guarda dalla stessa parte (dentro e fuori di una parete sottile)."""
     from scipy.spatial import cKDTree
+    if isinstance(g, tuple):
+        return _vicini(*g, m)
     try:
         im = getattr(g.visual.material, "baseColorTexture", None) or getattr(g.visual.material, "image", None) if g.visual.kind == "texture" else None
     except Exception:
@@ -99,7 +102,11 @@ def trasporta(g: trimesh.Trimesh, m: trimesh.Trimesh):
     if np.ptp(C) <= .02:
         return None
     N = np.cross(t[:, 1] - t[:, 0], t[:, 2] - t[:, 0])
-    N = np.repeat(N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-20), len(pesi), 0)
+    return _vicini(P, np.repeat(N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-20), len(pesi), 0), C, m)
+
+
+def _vicini(P, N, C, m: trimesh.Trimesh):
+    from scipy.spatial import cKDTree
     dist, k = cKDTree(P).query(m.vertices, k=8, workers=-1)
     verso = np.einsum("vkx,vx->vk", N[k], np.asarray(m.vertex_normals))
     passo = float(np.ptp(np.asarray(m.vertices), axis=0).max()) / 200
@@ -486,7 +493,7 @@ class Banchi:
                 raise RuntimeError(f"Formato {est or '?'} non supportato: {', '.join(x[1:].upper() for x in FORMATI)}")
             src = d / ("origine" + est)
             src.write_bytes(dati) if dati is not None else shutil.copyfile(da, src)
-            tinte, note = None, []
+            tinte, note, a_strati = None, [], False
             if est == ".bin":
                 v, t, tinte = libreria.leggi(src.read_bytes())
                 if fondi:
@@ -500,6 +507,10 @@ class Banchi:
                     else:
                         note.append("Una delle parti è aperta: restano separate, e il programma di stampa le salda da solo. Non togliere i pezzetti staccati.")
                 m = trimesh.Trimesh(v, t, process=False)
+            elif est == ".glb" and (a_strati := occhi.gia_fatti(src.read_bytes())):
+                # in una superficie sola cornea e ciglia coprirebbero l'iride: si lavora sul modello com'era, e gli occhi tornano sul risultato
+                M = occhi.Modello(occhi.Glb(src.read_bytes()), a_strati=False)
+                m, tinte = trimesh.Trimesh(M.v, M.f, process=False), M.colori_vertici()
             else:
                 m = trimesh.load(src, force="mesh", process=False)
             if not len(getattr(m, "faces", [])):
@@ -516,20 +527,21 @@ class Banchi:
             v = v - [*((v.min(0) + v.max(0)) / 2)[:2], v[:, 2].min()]
             if pelle_da is not None:
                 try:
-                    g = trimesh.load(pelle_da, force="mesh", process=False)
+                    a_strati = occhi.gia_fatti(Path(pelle_da).read_bytes())
+                    M = occhi.Modello(occhi.Glb(Path(pelle_da).read_bytes()), a_strati=False)
+                    P, N, C = M.punti()
                     m = trimesh.Trimesh(v, m.faces, process=False)
                     m.merge_vertices()
-                    v, w = np.asarray(m.vertices), su_z(np.asarray(g.vertices, np.float64))
+                    v, w = np.asarray(m.vertices), su_z(M.v)
                     a, b = np.ptp(v, axis=0), np.ptp(w, axis=0)
                     k = float(a.max() / b.max())
                     if np.abs(b * k - a).max() < .03 * a.max():
-                        g.vertices = (w - (w.min(0) + w.max(0)) / 2) * k + (v.min(0) + v.max(0)) / 2
-                        tinte = trasporta(g, m)
+                        tinte = trasporta(((su_z(P) - (w.min(0) + w.max(0)) / 2) * k + (v.min(0) + v.max(0)) / 2, su_z(N), C), m)
                 except Exception as e:
                     print(f"colori del lavoro: {e}", flush=True)
             scrivi_bin(d / "prima.bin", v, m.faces, colori(m) if tinte is None else tinte)
             b = {"id": bid, "nome": Path(nome).stem, "stato": "pronto", "passo": "", "avanti": 0, "errore": None, "note_apertura": note,
-                 "misure": [round(float(x), 1) for x in np.ptp(v, axis=0)], "fatto": None, "confronto": None, "foto": None, "grezzo": grezzo, "separati": bool(fondi and note)}
+                 "misure": [round(float(x), 1) for x in np.ptp(v, axis=0)], "fatto": None, "confronto": None, "foto": None, "grezzo": grezzo, "separati": bool(fondi and note), "occhi": a_strati}
             b["diagnosi"] = esegui(self.cfg, d, "diagnosi")
             b["sciolti"] = b["diagnosi"].get("doppi", 0)
             if b["sciolti"] and sana(d / "prima.bin"):
@@ -580,8 +592,26 @@ class Banchi:
             dillo("Salvo i file", .96)
             v, t, c = leggi_bin(d / "dopo.bin")
             self.consegna(d, r, v, t, c, [(b["nome"], v, t, None)])
+            if c is not None and self.occhi_veri(b, d, dillo):
+                r["note"].append("Occhi a strati (iride, cornea, ciglia, sopracciglia) rimessi nel GLB. STL e 3MF hanno la forma sola.")
             b.update(fatto=dict(r, cosa=cosa), confronto=None)
         return self.fai(b, cosa, f)
+
+    def occhi_veri(self, b, d, dillo) -> bool:
+        """Rimette gli occhi a strati nel GLB del risultato, se il modello li aveva. La pulizia lavora su una superficie sola e non li può portare con sé."""
+        import teste
+        if not b.get("occhi") or not self.cfg.get("occhi_a_strati", True) or teste.manca():
+            return False
+        try:
+            fatto, note, _ = occhi.rifai(d / "dopo.glb", d / "occhi.parte", d / b["foto"] if b.get("foto") else None, lambda x, p: dillo(x, .96 + .03 * p))
+            if note:
+                (d / "occhi.parte").replace(d / "dopo.glb")
+            (d / "occhi.parte").unlink(missing_ok=True)
+            return bool(note)
+        except Exception as e:      # è un di più: il risultato della pulizia c'è già
+            print(f"occhi sul risultato: {e}", flush=True)
+            (d / "occhi.parte").unlink(missing_ok=True)
+            return False
 
     @staticmethod
     def consegna(d, r, v, t, c, pezzi):
@@ -589,7 +619,7 @@ class Banchi:
         r["misure"] = [round(float(x), 1) for x in np.ptp(v, axis=0)]
         trimesh.Trimesh(v, t, process=False).export(d / "dopo.stl")
         y = trimesh.Trimesh(su_y(v), t, process=False, vertex_colors=None if c is None else (np.c_[c, np.ones(len(c))] * 255).round().clip(0, 255).astype(np.uint8))
-        y.export(d / "dopo.glb")
+        occhi.scrivi_colorato(d / "dopo.glb", su_y(v), t, c)
         y.export(d / "dopo.obj")
         for x in d.glob("dopo*.3mf"):
             x.unlink()

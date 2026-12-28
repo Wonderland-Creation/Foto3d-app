@@ -990,7 +990,7 @@ function applyMaterial() {
     if (!o.isMesh || o.userData.scMask) return;   // il velo della protezione tiene il suo materiale
     if (state.origColors && originalMats.get(o)) {
       o.material = originalMats.get(o);
-      for (const m of [].concat(o.material)) { m.side = THREE.DoubleSide; m.clippingPlanes = [clip]; m.wireframe = state.wire; m.needsUpdate = true }
+      for (const m of [].concat(o.material)) { m.side = m.transmission > 0 ? THREE.FrontSide : THREE.DoubleSide; m.clippingPlanes = [clip]; m.wireframe = state.wire; m.needsUpdate = true }
     } else o.material = material;
   });
   setRoomLight(state.origColors && state.hasOrig);

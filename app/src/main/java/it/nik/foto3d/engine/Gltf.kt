@@ -11,6 +11,7 @@ import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import java.util.Base64
 import java.util.zip.ZipInputStream
+import kotlin.math.pow
 
 /**
  * Lettore glTF 2.0: .glb, oppure .gltf con i suoi file in uno .zip (come li dà Sketchfab).
@@ -139,17 +140,23 @@ object Gltf {
         val meshes = json.optJSONArray("meshes") ?: JSONArray()
         val nodes = json.optJSONArray("nodes") ?: JSONArray()
 
+        // qui tutto diventa una superficie sola e opaca: un vetro coprirebbe quello che ha dietro
+        fun glass(p: JSONObject) = (materials.optJSONObject(p.optInt("material", -1))?.optJSONObject("extensions")
+            ?.optJSONObject("KHR_materials_transmission")?.optDouble("transmissionFactor", 0.0) ?: 0.0) > 0.5
+        val solid = (0 until meshes.length()).any { i ->
+            meshes.getJSONObject(i).optJSONArray("primitives")?.let { ps -> (0 until ps.length()).any { !glass(ps.getJSONObject(it)) } } == true }
+
         fun addMesh(mi: Int, m: FloatArray) {
             val prims = meshes.getJSONObject(mi).optJSONArray("primitives") ?: return
             for (pi in 0 until prims.length()) {
                 val p = prims.getJSONObject(pi)
                 if (p.optInt("mode", 4) != 4) continue
                 val at = p.getJSONObject("attributes")
-                if (!at.has("POSITION")) continue
+                if (!at.has("POSITION") || (solid && glass(p))) continue
                 val (pp, _) = floats(at.getInt("POSITION"))
                 val nv = pp.size / 3
                 val base = pos.size / 3
-                // colore: COLOR_0 → texture → fattore del materiale
+                // colore: texture × COLOR_0 × fattore del materiale, quello che c'è
                 val mat = materials.optJSONObject(p.optInt("material", -1))?.optJSONObject("pbrMetallicRoughness")
                 // senza fattore lo standard dice 1; il grigio chiaro è solo per chi non ha né colori né texture
                 val bare = if (at.has("COLOR_0") || mat?.has("baseColorTexture") == true) 1f else 0.78f
@@ -157,7 +164,7 @@ object Gltf {
                 val vc: FloatArray? = if (at.has("COLOR_0")) floats(at.getInt("COLOR_0")).let { (c, k) -> FloatArray(nv * 3) { c[(it / 3) * k + it % 3] * fac[it % 3] } } else null
                 val tex = mat?.optJSONObject("baseColorTexture")
                 val uvSet = tex?.optInt("texCoord", 0) ?: 0
-                val img = if (vc == null && tex != null && at.has("TEXCOORD_$uvSet")) image(tex.getInt("index")) else null
+                val img = if (tex != null && at.has("TEXCOORD_$uvSet")) image(tex.getInt("index")) else null
                 val uv = if (img != null) floats(at.getInt("TEXCOORD_$uvSet")).first else null
                 val skinTex = if (skin != null && img != null && uv != null) { skin.tex.add(Skin.Tex(img.first, img.second, img.third, fac)); skin.tex.size - 1 } else -1
                 if (skin != null) for (v in 0 until nv * 2) skin.uv.add(uv?.get(v) ?: 0f)
@@ -167,13 +174,15 @@ object Gltf {
                     val ty = m[1] * x + m[5] * y + m[9] * z + m[13]
                     val tz = m[2] * x + m[6] * y + m[10] * z + m[14]
                     pos.add(tx); pos.add(-tz); pos.add(ty)  // Y su → Z su, davanti +Z → −Y
-                    if (vc != null) { col.add(vc[v * 3]); col.add(vc[v * 3 + 1]); col.add(vc[v * 3 + 2]) }
-                    else if (img != null && uv != null) {
+                    if (img != null && uv != null) {
                         val (w, h, px) = img
                         val u = uv[v * 2] - kotlin.math.floor(uv[v * 2]); val vv = uv[v * 2 + 1] - kotlin.math.floor(uv[v * 2 + 1])
                         val c = px[((vv * h).toInt().coerceIn(0, h - 1)) * w + (u * w).toInt().coerceIn(0, w - 1)]
-                        col.add(((c shr 16) and 255) / 255f * fac[0]); col.add(((c shr 8) and 255) / 255f * fac[1]); col.add((c and 255) / 255f * fac[2])
-                    } else { col.add(fac[0]); col.add(fac[1]); col.add(fac[2]) }
+                        // i colori dei punti sono luce (lineari), quelli della texture sono già dello schermo
+                        fun shade(k: Int) = if (vc == null) fac[k] else fac[k] * (vc[v * 3 + k] / max(fac[k], 1e-6f)).coerceIn(0f, 1f).pow(1f / 2.2f)
+                        col.add(((c shr 16) and 255) / 255f * shade(0)); col.add(((c shr 8) and 255) / 255f * shade(1)); col.add((c and 255) / 255f * shade(2))
+                    } else if (vc != null) { col.add(vc[v * 3]); col.add(vc[v * 3 + 1]); col.add(vc[v * 3 + 2]) }
+                    else { col.add(fac[0]); col.add(fac[1]); col.add(fac[2]) }
                 }
                 val ii = if (p.has("indices")) ints(p.getInt("indices")) else IntArray(nv) { it }
                 // trasformazione con determinante negativo: si inverte l'ordine per tenere le facce verso fuori
@@ -208,6 +217,8 @@ object Gltf {
         fun visit(ni: Int, parent: FloatArray, depth: Int) {
             if (depth > 64) return
             val n = nodes.getJSONObject(ni)
+            // occhi a strati (server/occhi.py): in una superficie sola non possono stare, al loro posto torna la pelle di prima (qui sotto)
+            if (n.optJSONObject("extras")?.optString("foto3d") == "occhi") return
             val m = mul(parent, local(n))
             if (n.has("mesh")) addMesh(n.getInt("mesh"), m)
             n.optJSONArray("children")?.let { c -> for (i in 0 until c.length()) visit(c.getInt(i), m, depth + 1) }
@@ -222,6 +233,10 @@ object Gltf {
             for (i in 0 until nodes.length()) nodes.getJSONObject(i).optJSONArray("children")?.let { c -> for (k in 0 until c.length()) child.add(c.getInt(k)) }
             for (i in 0 until nodes.length()) if (i !in child) visit(i, id, 0)
         } else for (mi in 0 until meshes.length()) addMesh(mi, id)
+        for (mi in 0 until meshes.length()) {
+            val x = meshes.getJSONObject(mi).optJSONObject("extras") ?: continue
+            if (x.optString("foto3d") == "prima") addMesh(mi, x.optJSONArray("matrice")?.let { a -> FloatArray(16) { a.getDouble(it).toFloat() } } ?: id)
+        }
         require(idx.size > 0) { "glTF senza triangoli" }
         return Mesh(pos.toArray(), idx.toArray(), col.toArray())
     }

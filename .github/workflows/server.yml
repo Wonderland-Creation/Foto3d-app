@@ -47,6 +47,11 @@ jobs:
         run: |
           python -m pip install -q -r requirements-teste.txt
           python prova/prova_teste.py 2>&1 | tee teste.txt || { echo "::error title=Prova teste ${{ matrix.os }} ${{ matrix.python }}::$(tail -n 12 teste.txt | sed -e "s/%/%25/g" | tr "\n" "~")"; exit 1; }
+      - name: Prova degli occhi a strati, delle ciglia e delle sopracciglia
+        working-directory: server
+        shell: bash
+        run: |
+          python prova/prova_occhi.py 2>&1 | tee occhi.txt || { echo "::error title=Prova occhi ${{ matrix.os }} ${{ matrix.python }}::$(tail -n 14 occhi.txt | sed -e "s/%/%25/g" | tr "\n" "~")"; exit 1; }
       - name: Prova di Clean Studio, colori, Componi e mani
         working-directory: server
         shell: bash

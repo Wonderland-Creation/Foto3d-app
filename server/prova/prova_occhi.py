@@ -1,0 +1,142 @@
+"""Occhi a strati, ciglia e sopracciglia (occhi.py) e normali sbagliate (facce.py), senza motori e senza MediaPipe: la testa è quella dell'app, i punti del
+viso sono i suoi. python prova/prova_occhi.py"""
+import json
+import struct
+import sys
+import tempfile
+from pathlib import Path
+
+import numpy as np
+
+sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
+import facce  # noqa: E402
+import occhi as O  # noqa: E402
+import trimesh  # noqa: E402
+
+errori = []
+
+
+def ok(c, m):
+    print(("OK   " if c else "ERRORE ") + m, flush=True)
+    if not c:
+        errori.append(m)
+
+
+# ---- la testa dell'app, con gli occhi impastati (due sfere) e le sopracciglia dipinte
+b = (Path(__file__).resolve().parents[2] / "app/src/main/assets/testa/testa.bin").read_bytes()
+n = struct.unpack_from("<i", b, 4)[0]
+h = json.loads(b[8:8 + n])
+P = np.frombuffer(b, "<f4", h["n"] * 3, 8 + n).reshape(-1, 3).astype(float)
+F = np.frombuffer(b, "<i4", h["t"] * 3, 8 + n + h["n"] * 12).reshape(-1, 3)
+V = np.stack([P[:, 0], P[:, 2], -P[:, 1]], 1)
+p = np.full((478, 3), np.nan)
+for a, i, *_ in h["landmarks"]:
+    p[a] = V[i]
+for tav in (O.SU, O.GIU, O.CIGLIO, O.SOTTO):          # il lato sinistro ha meno punti: si specchia; quelli che mancano stanno a metà fra i vicini
+    for x, y in zip(tav["destro"], tav["sinistro"]):
+        if np.isfinite(p[x, 0]):
+            p[y] = p[x] * [-1, 1, 1]
+    for l in tav:
+        q = p[list(tav[l])]
+        k = np.isfinite(q[:, 0])
+        p[list(tav[l])] = np.stack([np.interp(np.arange(len(q)), np.arange(len(q))[k], q[k, c]) for c in range(3)], 1)
+centri = {}
+for l, i in O.IRIDE.items():
+    c = (p[O.SU[l]].mean(0) + p[O.GIU[l]].mean(0)) / 2
+    centri[l] = c
+    p[i] = c
+    p[i + 1:i + 5] = c + 5.6 * np.array([[1, 0, 0], [0, 1, 0], [-1, 0, 0], [0, -1, 0]])
+m = trimesh.Trimesh(V, F, process=False).subdivide().subdivide()
+m = trimesh.util.concatenate([m] + [trimesh.creation.icosphere(4, 12.3).apply_translation([c[0], c[1], 126.5]) for c in centri.values()])
+V, F = np.asarray(m.vertices), np.asarray(m.faces)
+col = np.tile([.78, .58, .48], (len(V), 1))
+from scipy.spatial import cKDTree  # noqa: E402
+for l in O.CIGLIO:
+    asse = (p[list(O.CIGLIO[l])] + p[list(O.SOTTO[l])]) / 2
+    asse = np.stack([np.interp(np.linspace(0, 4, 60), range(5), asse[:, c]) for c in range(3)], 1)
+    col[(cKDTree(asse[:, :2]).query(V[:, :2])[0] < 4.5) & (V[:, 2] > 60)] = [.16, .11, .08]
+dove = Path(tempfile.mkdtemp())
+O.scrivi_colorato(dove / "testa.glb", V, F, col)
+largo = float(np.ptp(p[[234, 454], 0]))
+visi = [(np.eye(3), p, largo, {"destro": 0., "sinistro": 0.})]
+
+
+class Finto:
+    def cerca(self, *a):
+        return []
+
+
+def rifai(v, **k):
+    O.visi_del_modello = lambda M, det: v
+    (dove / "esce.glb").unlink(missing_ok=True)
+    return O.rifai(dove / "testa.glb", dove / "esce.glb", det=Finto(), **k)
+
+
+# ---- il giro normale
+si, note, rap = rifai(visi)
+ok(si and "2" in note[0] and "sopracciglia" in note[0], f"due occhi rifatti: {note}")
+dati = (dove / "esce.glb").read_bytes()
+g = O.Glb(dati)
+nomi = {k["name"] for k in g.j["nodes"]}
+ok({f"{x} {l}" for l in O.SU for x in ("Palpebre", "Occhio", "Pupilla", "Cornea", "Lacrima", "Ciglia", "Sopracciglio")} <= nomi, "ci sono tutti i pezzi")
+M = O.Modello(g)
+ok(np.isfinite(M.v).all() and M.f.max() < len(M.v), "nessun numero sbagliato")
+per = {k["name"]: k for k in g.j["nodes"]}
+pz = {}
+for q, v, f, uv, mat in g.pezzi():
+    pz.setdefault(mat["name"], []).append((v, f))
+for l, c in centri.items():
+    L = np.linalg.norm(p[O.SU[l][0], :2] - p[O.SU[l][-1], :2])
+    bulbo = min((v for v, _ in pz["Bulbo"]), key=lambda v: abs(v[:, 0].mean() - c[0]))
+    pelle = min(pz["Pelle occhi"], key=lambda x: abs(x[0][:, 0].mean() - c[0]))
+    r = trimesh.Trimesh(*pelle, process=False)
+    # il bulbo sta dietro la pelle dappertutto tranne che nell'apertura
+    d, i = cKDTree(pelle[0][:, :2]).query(bulbo[:, :2])
+    fuori = (d < .02 * L) & (bulbo[:, 2] > pelle[0][i, 2] + .002 * L)
+    C = O.contorno(p[O.SU[l], :2], p[O.GIU[l], :2])
+    male = fuori & ~O.dentro_a(C, bulbo[:, 0], bulbo[:, 1]) & (cKDTree(C).query(bulbo[:, :2])[0] > .03 * L)
+    ok(fuori.sum() > 50 and not male.any(), f"occhio {l}: il bulbo si vede solo dall'apertura ({int(fuori.sum())} punti)")
+    so = min((v for v, _ in pz["Sopracciglia"]), key=lambda v: abs(v[:, 0].mean() - c[0]))
+    ok(not O.dentro_a(C, so[:, 0], so[:, 1]).any() and so[:, 1].mean() > c[1] + .25 * L, f"sopracciglio {l}: sta sopra l'occhio ({len(so) // 28} peli)")
+
+# ---- chi vuole una superficie sola ritrova il modello di prima
+q = O.Modello(O.Glb(dati), a_strati=False)
+ok(len(q.f) == len(F) and np.allclose(np.sort(q.v[q.f].sum(1), 0), np.sort(V[F].sum(1), 0), atol=1e-3), "senza occhi a strati si ritrova il modello com'era")
+ok(np.abs(np.sort(q.colori_vertici().mean(1))[[0, -1]] - [.1167, .6133]).max() < .01, "coi suoi colori")
+(dove / "testa2.glb").write_bytes(dati)
+ok(O.gia_fatti(dati) and not O.rifai(dove / "testa2.glb", dove / "no.glb")[0], "su un modello già fatto non si ripete")
+
+usati = {x["bufferView"] for x in O.Glb(dati).j["accessors"]} | {x["bufferView"] for x in O.Glb(dati).j["images"]}
+ok(usati == set(range(len(O.Glb(dati).j["bufferViews"]))), "nel file non restano dati morti")
+
+# ---- quando non si deve
+r = rifai([(np.eye(3), p, largo, {"destro": .24, "sinistro": .21})])
+ok(not r[1] and r[2][1]["destro"] == "coperto", "con gli occhiali da sole restano com'erano")
+chiusi = p.copy()
+for l in O.SU:
+    c = (p[O.SU[l]] + p[O.GIU[l]]) / 2
+    chiusi[O.SU[l]], chiusi[O.GIU[l]] = c + (p[O.SU[l]] - c) * .25, c + (p[O.GIU[l]] - c) * .25
+r = rifai([(np.eye(3), chiusi, largo, visi[0][3])])
+ok(not r[1] and r[2][1]["sinistro"] == "chiuso", "gli occhi chiusi restano chiusi")
+ok(not rifai([])[1] and rifai([])[2][-1]["esito"] == "nessun viso sul modello", "senza visi non si fa niente")
+ok(not rifai(visi, strati=False)[1], "si può spegnere")
+
+# ---- le normali sbagliate dove due pareti si toccano
+s = trimesh.creation.icosphere(5)
+v, f = np.asarray(s.vertices), np.asarray(s.faces)
+N = v / np.linalg.norm(v, axis=1, keepdims=True)
+ok(not facce.angoli_storti(v, f, N)[0].any(), "su una pelle sana non cambia niente")
+G = np.random.default_rng(0)
+rotte = G.random(len(v)) < .05
+N2 = np.where(rotte[:, None], -N, N)
+male, giuste = facce.angoli_storti(v, f, N2)
+ok(male.sum() == rotte[f].sum() and ((giuste * N[f.ravel()[male]]).sum(1) > .99).all(), f"{int(male.sum())} normali girate ritrovate e rifatte")
+O.scrivi_colorato(dove / "s.glb", v, f, None)
+g = O.Glb((dove / "s.glb").read_bytes())
+x = g.j["meshes"][0]["primitives"][0]
+x["attributes"]["NORMAL"] = g.accessorio(N2.astype("<f4"), "VEC3", 5126, 34962)
+ok(facce.nel_glb(g) == male.sum(), "anche dentro a un GLB")
+_, v3, f3, _, _ = next(g.pezzi())
+ok(np.allclose(v3[f3], v[f], atol=1e-6), "e la forma non si sposta")
+print("TUTTO OK" if not errori else f"{len(errori)} ERRORI")
+sys.exit(bool(errori))

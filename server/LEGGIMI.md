@@ -119,6 +119,14 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   `/api/libreria/{n}/modello.bin` scarica solo quello. Indice e anteprime (16 MB) arrivano in `libreria/` alla prima ricerca.
   `POST /api/libreria/foto` (campo `foto`) cerca i modelli che somigliano a una foto: confronta il contenuto con la rete DINOv2 che
   TripoSG ha già sul PC e, se TripoSG non c'è, solo la sagoma (meno preciso). La prima volta scarica 55 MB di impronte.
+- `occhi.py`: **occhi a strati** nel modello a colori (`modello_colori.glb`), da 20 a 25 secondi in più. MediaPipe trova i visi sul modello visto da più lati; la forma
+  delle palpebre, lo sguardo e il colore dell'iride vengono dalla foto. La pelle attorno si rifà e dentro ci vanno pezzi separati: bulbo con l'iride incassata, pupilla,
+  cornea trasparente (rifrazione 1,376), lacrima, ciglia; le sopracciglia diventano peli dove il motore le ha dipinte. Occhi chiusi, coperti (occhiali da sole) o
+  troppo piccoli restano com'erano. STL e 3MF non cambiano. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
+  `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `occhi=si` o `no`. La pelle tolta resta nel file in una mesh che nessun nodo usa
+  (`extras.foto3d = "prima"`): Clean Studio e l'app la rimettono al suo posto quando serve una superficie sola, e dopo la pulizia gli occhi tornano nel GLB.
+- `facce.py`: via i puntini scuri dalla pelle di TRELLIS.2. Il motore fa un guscio a due pareti distanti pochi decimi e dove si toccano la normale è quella della parete
+  interna; si rifanno solo quelle sbagliate, senza spostare niente.
 - `stampa.py`: preparazione alla stampa, `POST /api/officina/{id}/stampa` con `che` = `teste` (staccate col perno, gioco 0,2 mm),
   `altezza` (taglio in due a una quota, col perno), `busto`, `mini`, `intero`; `capelli=1` mette i capelli nel secondo filamento
   (riconosciuti sulla foto da `pc/capelli.tflite`, Google MediaPipe, Apache 2.0: serve la foto o un modello a colori).
@@ -161,5 +169,5 @@ Motori «a comando» nella sezione `engines` (il formato del vecchio server del 
 Il resto: `nome`, `porta` (Mac 8000, PC 8010), `lavori`, `mobile_dir`, `postprocess.default_max_mm`.
 
 ## Prova
-`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_stampa.py`: perni, tagli, busto, 3MF. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
+`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_occhi.py`: gli occhi a strati sulla testa dell'app. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_stampa.py`: perni, tagli, busto, 3MF. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
 macOS, Windows e Linux a ogni modifica della cartella `server`.

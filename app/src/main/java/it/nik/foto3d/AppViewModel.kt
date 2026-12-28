@@ -2935,6 +2935,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var headsPick by mutableStateOf(prefs.getString("heads", null) ?: if (prefs.getBoolean("sgHeads", true)) "auto" else "no")
         private set
     fun updateHeads(v: String) { headsPick = v; prefs.edit().putString("heads", v).apply() }
+    /** Occhi a strati (iride incassata, cornea, ciglia) nel modello a colori dei motori del computer. */
+    var layeredEyes by mutableStateOf(prefs.getBoolean("layeredEyes", true))
+        private set
+    fun updateLayeredEyes(v: Boolean) { layeredEyes = v; prefs.edit().putBoolean("layeredEyes", v).apply() }
     /** Vale la scelta fatta quando il lavoro è partito: cambiarla dopo non tocca i lavori in coda né quelli finiti. */
     private fun headsMode(id: String) = jobs[id]?.heads ?: headsPick
     private fun headsOn(id: String) = headsMode(id) != "no"
@@ -4077,7 +4081,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     setMac(id) { macStage(it, 0) }
                 }
                 val extra = (if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()) +
-                    ("teste_a_parte" to headsMode(id))
+                    ("teste_a_parte" to headsMode(id)) + ("occhi" to if (layeredEyes) "si" else "no")
                 if (attempt > 1 && j.engine.startsWith("pc:")) findPc(false)
                 rid = remote(j.engine).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask, key) { p ->
                     Stop.check()
@@ -4358,6 +4362,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Il modello a colori così come l'ha fatto il computer, con la texture intera. */
     fun hasSkin(id: String) = store.file(id, SKIN).exists()
+    fun openSkin(id: String) = openViewerFile(store.file(id, SKIN), "${jobs[id]?.let { safeName(it) } ?: "modello"}_colori.glb")
     fun shareSkin(id: String, open: (Intent) -> Unit) {
         viewModelScope.launch {
             withContext(Dispatchers.IO) { runCatching { shareFile(id, store.file(id, SKIN), "model/gltf-binary", "Invia GLB a colori originale a…") }.getOrNull() }
