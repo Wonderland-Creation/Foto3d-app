@@ -407,6 +407,8 @@ private fun HomeScreen(vm: AppViewModel) {
                 }
             }
             if (vm.macEngines == null) TextButton({ vm.checkMac() }) { Text("Riprova collegamento al Mac") }
+            val remote = engineKey.startsWith("pc:") || engineKey.startsWith("mac:")
+            if (remote || engineKey == "phone" || engineKey == "phone-sg") HeadsChoice(vm, remote)
         }
 
         Section("Stampa", Ico.Printer) {
@@ -438,6 +440,23 @@ private fun HomeScreen(vm: AppViewModel) {
         }
         Spacer(Modifier.height(24.dp))
     }
+}
+
+/** Testa a parte, lavoro per lavoro. Sul telefono «sempre» e «automatica» sono la stessa cosa. */
+@Composable
+private fun HeadsChoice(vm: AppViewModel, remote: Boolean) {
+    Text("Testa a parte", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        listOf("no" to "No", "auto" to "Automatica", "si" to "Sempre").filter { remote || it.first != "si" }.forEach { (k, l) ->
+            FilterChip(vm.headsPick == k || (!remote && k == "auto" && vm.headsPick == "si"), { vm.updateHeads(k) }, label = { Text(l) })
+        }
+    }
+    Hint(when {
+        vm.headsPick == "no" -> "Il modello resta come lo fa il motore, tutto in una volta. Va bene quando accanto al viso ci sono oggetti, o se il viso è già grande."
+        remote && vm.headsPick == "si" -> "Se nella foto il viso è piccolo la testa si rigenera da sola e si rimette sul corpo, anche con TRELLIS.2. Una generazione in più per testa."
+        else -> "Se nella foto il viso è piccolo la testa si rigenera da sola e si rimette sul corpo: più dettaglio, una generazione in più." +
+            if (remote) " Con TRELLIS.2 di serie non si fa." else ""
+    })
 }
 
 class ParamsState(p: Params) {
@@ -1303,11 +1322,11 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint("Da una foto sola il motore si inventa quanto è profondo il soggetto. Con una foto nel riquadro Sinistra o Destra la forma " +
                 "si allunga o si accorcia finché la sagoma di lato combacia; se non combacia bene resta com'è.")
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(vm.sgHeadsOn, { vm.updateSgHeads(it) })
+                Switch(vm.headsPick != "no", { vm.updateHeads(if (it) "auto" else "no") })
                 Spacer(Modifier.width(10.dp))
                 Text("Teste a parte (visi piccoli nella foto)")
             }
-            Hint("In una foto con il corpo o con più persone ogni viso è piccolo per il motore, e TripoSR lo fa piatto. Così ogni testa piccola " +
+            Hint("Si sceglie anche nella schermata Nuovo, sotto il motore, lavoro per lavoro. In una foto con il corpo o con più persone ogni viso è piccolo per il motore, e TripoSR lo fa piatto. Così ogni testa piccola " +
                 "si ritaglia dalla foto a piena risoluzione, il motore la genera da sola e l'app la rimette al suo posto: viso " +
                 "molto più fedele. Vale per TripoSG e per TripoSR. Costa una generazione in più per persona. Con TripoSR la griglia " +
                 "si infittisce da sola e le teste di profilo si rifanno con la testa deformabile. Vale anche per i motori del PC e del Mac, con il " +

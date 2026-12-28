@@ -37,6 +37,7 @@ MARGINE = 0.015                   # quanto può stare sopra quello vecchio
 MAX_ERRORE = 0.09                 # oltre, quello generato non è il viso della foto
 PIENA = 0.72                      # volume della testa / involucro convesso: sotto è una maschera vuota e si riempie
 MAX_FUORI = 0.10                  # quanto la testa rimessa può uscire dalla sagoma, in larghezze di viso al quadrato
+MAX_COPERTO = 0.06                # quanta parte del viso può finire dietro a qualcosa che prima non c'era
 MIGLIORA = 0.92                   # fra BUONO e MAX_ERRORE deve essere più vicino di quello vecchio, in questa misura
 OVALE = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150,
          136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
@@ -393,10 +394,11 @@ def dal_segmento(x, y, a, b):
 
 class Sagoma:
     """La forma della testa nella foto (come HeadPatch.Shape nell'app): ovale di viso e capelli, nel verso in cui è inclinata, più il
-    collo. Dove la foto finisce o c'è una mano o un altro viso l'ovale si stringe: con un taglio dritto i motori fanno una
-    cartolina con il viso in rilievo. Misure in larghezze di viso [w]."""
+    collo. Dove la foto finisce o c'è una mano, un altro viso o un oggetto accostato l'ovale si stringe: con un taglio dritto i motori
+    fanno una cartolina con il viso in rilievo, e un megafono preso a metà torna sul corpo storpiato. Misure in larghezze di viso [w].
+    [alfa] = la trasparenza della foto scontornata, se c'è."""
 
-    def __init__(self, p, W, H, mani, altri):
+    def __init__(self, p, W, H, mani, altri, alfa=None):
         a = p[10, :2] - p[152, :2]
         self.a = a / np.linalg.norm(a)
         self.r = np.array([-self.a[1], self.a[0]])
@@ -408,13 +410,25 @@ class Sagoma:
             x, y = (cs + u) * self.r + z * self.a
             return .004 * W <= x <= .996 * W and .004 * H <= y <= .996 * H
 
+        def accostato(lato):
+            """All'altezza del viso, dove di fianco dovrebbe esserci lo sfondo, la figura continua: un oggetto tenuto accanto alla testa."""
+            if alfa is None or alfa.min() > 250:
+                return False
+            u, z = np.meshgrid(np.linspace(.8, 1., 9) * w * lato, np.linspace(t0, t1, 25))
+            x, y = (cs + u) * self.r[0] + z * self.a[0], (cs + u) * self.r[1] + z * self.a[1]
+            i, j = np.round(x).astype(int), np.round(y).astype(int)
+            q = (i >= 0) & (j >= 0) & (i < W) & (j < H)
+            return bool(q.any() and (alfa[j[q], i[q]] > 127).mean() > .15)
+
         def occupato(lato):
-            """0 libero, 1 la foto finisce, 2 una mano o un altro viso"""
+            """0 libero, 1 la foto finisce, 2 una mano, un altro viso o un oggetto"""
             for q in list(mani) + list(altri):
                 u, z = (q[:, :2] @ self.r - cs) * lato, q[:, :2] @ self.a
                 if ((u > .3 * w) & (u < w) & (z > t0 - .1 * w) & (z < t1 + .9 * w)).any():
                     return 2
-            return 0 if all(dentro(lato * w, z) for z in (t0 + .2 * w, (t0 + t1) / 2, t1)) else 1
+            if not all(dentro(lato * w, z) for z in (t0 + .2 * w, (t0 + t1) / 2, t1)):
+                return 1
+            return 2 if accostato(lato) else 0
         sx, dx = occupato(-1), occupato(1)
         self.sx, self.dx = (.6 if sx else 1.), (.6 if dx else 1.)
         # dal lato dove finisce la foto i resti della testa vecchia si tolgono fino al bordo
@@ -549,7 +563,86 @@ def dietro(testa, a, mento, w, u0):
     cz = (b[2] + b[5]) / 2
     k = .93
     tappo = tappo.translate((-float(c[0]), -float(c[1]), -float(cz))).scale((k, k, k)).translate((float(c[0]), float(c[1]), float(cz - .1 * w)))
+    tappo = dietro_al_viso(tappo, testa, w)
+    if tappo is None or tappo.is_empty():
+        return testa, 1.
     return testa + tappo, pieno
+
+
+def davanti(v, f, o, passo, nx, ny, n=600_000):
+    """La superficie vista dalla foto: per ogni cella la quota più vicina a chi guarda, -inf dove non c'è niente. [o] = angolo in basso a sinistra."""
+    P = punti(v, f, n)[0]
+    i, j = np.floor((P[:, 0] - o[0]) / passo).astype(int), np.floor((P[:, 1] - o[1]) / passo).astype(int)
+    q = (i >= 0) & (j >= 0) & (i < nx) & (j < ny)
+    Z = np.full((ny, nx), -np.inf)
+    np.maximum.at(Z, (j[q], i[q]), P[q, 2])
+    return Z
+
+
+def dietro_al_viso(tappo, testa, w):
+    """Toglie da [tappo] tutto quello che starebbe davanti alla testa o fuori dalla sua sagoma, viste dalla foto. Il 28/12/2026 un elfo con
+    il megafono accanto alla guancia: l'involucro convesso arrivava dal cappello al megafono e copriva il viso."""
+    import cv2
+    import manifold3d as M
+    me = testa.to_mesh()
+    V, F = np.asarray(me.vert_properties, np.float64)[:, :3], np.asarray(me.tri_verts, np.int64)
+    b = tappo.bounding_box()
+    passo = .025 * w
+    o = np.array([b[0] - 2 * passo, b[1] - 2 * passo])
+    nx, ny = int(np.ceil((b[3] - o[0]) / passo)) + 2, int(np.ceil((b[4] - o[1]) / passo)) + 2
+    Z = davanti(V, F, o, passo, nx, ny)
+    c = np.isfinite(Z)
+    chiusa = cv2.morphologyEx(c.astype(np.uint8), cv2.MORPH_CLOSE, np.ones((3, 3), np.uint8)) > 0
+    basso = b[2] - w
+    # il punto più arretrato fra i vicini, meno un margine: anche fra una cella e l'altra il tappo resta sotto la pelle
+    alta = np.where(c, Z, np.inf)
+    alta = np.where(np.isfinite(alta), alta, np.where(chiusa, 1e9, basso + .08 * w))
+    limite = np.maximum(cv2.erode(alta.astype(np.float32), np.ones((3, 3), np.uint8)).astype(np.float64) - .08 * w, basso)
+    limite[limite > 1e8] = basso
+    # ai bordi della testa la quota scende a picco: si addolcisce, sempre verso il basso, così il riempimento non esce dentellato
+    dolce = cv2.erode(limite.astype(np.float32), cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (9, 9)))
+    limite = np.maximum(np.minimum(limite, cv2.GaussianBlur(dolce, (0, 0), 2.5).astype(np.float64)), basso)
+    # il volume davanti a [limite], come prisma sulla griglia dei centri delle celle
+    cima = max(b[5], float(V[:, 2].max())) + w
+    gx, gy = np.meshgrid(o[0] + (np.arange(nx) + .5) * passo, o[1] + (np.arange(ny) + .5) * passo)
+    sotto = np.stack([gx.ravel(), gy.ravel(), limite.ravel()], 1)
+    sopra = np.stack([gx.ravel(), gy.ravel(), np.full(nx * ny, cima)], 1)
+    N = nx * ny
+    q = (np.arange(ny - 1)[:, None] * nx + np.arange(nx - 1)[None]).ravel()
+    su = np.concatenate([np.stack([q, q + 1, q + nx + 1], 1), np.stack([q, q + nx + 1, q + nx], 1)])
+    giro = np.concatenate([np.arange(nx), nx * np.arange(1, ny) + nx - 1, N - 2 - np.arange(nx - 1), nx * np.arange(ny - 2, 0, -1)])
+    g2 = np.roll(giro, -1)
+    lati = np.concatenate([np.stack([giro, g2, g2 + N], 1), np.stack([giro, g2 + N, giro + N], 1)])
+    prisma = M.Manifold(M.Mesh(vert_properties=np.concatenate([sotto, sopra]).astype(np.float32),
+                               tri_verts=np.concatenate([su[:, ::-1], su + N, lati]).astype(np.uint32)))
+    if prisma.status() != M.Error.NoError or prisma.is_empty():
+        return None
+    return tappo - prisma
+
+
+def coperto(prima, dopo, testa, p3, w):
+    """Quanta parte del viso (da 0 a 1) nel modello finito ha davanti qualcosa che non c'era: né sulla testa nuova né sul corpo di prima."""
+    import cv2
+    ov = p3[OVALE, :2]
+    ov = ov[np.isfinite(ov).all(1)]
+    lo, hi = ov.min(0), ov.max(0)
+    passo = .03 * w
+    nx, ny = (np.ceil((hi - lo) / passo).astype(int) + 1).tolist()
+    dentro = np.zeros((ny, nx), np.uint8)
+    cv2.fillPoly(dentro, [np.round((ov - lo) / passo).astype(np.int32)], 1)
+    dentro = cv2.erode(dentro, np.ones((3, 3), np.uint8)) > 0
+    zc = float(np.nanmedian(p3[OVALE, 2]))
+
+    def vista(v, f):
+        # solo i triangoli attorno al viso: così i punti sono fitti
+        c = v[f].mean(1)
+        q = (np.abs(c[:, :2] - (lo + hi) / 2) < (hi - lo) / 2 + .3 * w).all(1) & (c[:, 2] > zc - .6 * w)
+        return davanti(v, f[q], lo, passo, nx, ny, 300_000) if q.sum() > 20 else np.full((ny, nx), -np.inf)
+    A, B, C = vista(*prima), vista(*dopo), vista(*testa)
+    vedo = dentro & np.isfinite(B)
+    if not vedo.any():
+        return 1.
+    return float((vedo & (B > np.maximum(A, C) + .05 * w)).sum() / vedo.sum())
 
 
 def raccorda(v, f, tv, tf, a, mento, taglio, w, u0):
@@ -775,7 +868,7 @@ def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t
             prima = min((errore(p, zona.nel_modello(x)) for x in q), default=np.inf)
             r = {"viso_px": round(largo(p)), "gradi": round(float(gradi), 1), "errore_prima": None if np.isinf(prima) else round(prima, 4)}
             rap.append(r)
-            sg = Sagoma(p, W, H, mani, [q for i, q in enumerate(nella_foto) if i != n])
+            sg = Sagoma(p, W, H, mani, [q for i, q in enumerate(nella_foto) if i != n], rgba[..., 3])
             rit = ritaglio(rgba, sg)
             if rit is None:
                 r["esito"] = "ritaglio vuoto"
@@ -820,6 +913,10 @@ def rifai(foto: Path, mesh: Path, su: str, cartella: Path, genera, fase=lambda t
             r["fuori"] = round(fuori((v, f), nuovo, nel_ritaglio, s * sg.w), 3)
             if r["fuori"] > MAX_FUORI:
                 r["esito"] = "tenuta quella di prima: la testa rimessa esce dalla sagoma"
+                continue
+            r["coperto"] = round(coperto((v, f), nuovo, (tv, tf), q3, s * sg.w), 3)
+            if r["coperto"] > MAX_COPERTO:
+                r["esito"] = "tenuta quella di prima: il viso nuovo resterebbe coperto"
                 continue
             v, f = nuovo
             r["esito"] = "rifatta"

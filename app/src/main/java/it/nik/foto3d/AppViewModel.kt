@@ -1836,7 +1836,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val id = store.newId()
         val label = engineOptions().firstOrNull { it.key == engineKey }?.label ?: engineKey
         val job = Job(id, name.trim().ifBlank { SimpleDateFormat("'Modello' dd/MM HH:mm", Locale.ITALY).format(Date()) },
-            System.currentTimeMillis(), engineKey, label, "running", "Preparazione…", params = params)
+            System.currentTimeMillis(), engineKey, label, "running", "Preparazione…", params = params, heads = headsPick)
         val dir = store.dir(id).apply { mkdirs() }
         // la foto principale diventa input_0
         val order = listOf(picked[mainPhoto]) + picked.filterIndexed { i, _ -> i != mainPhoto }
@@ -1871,7 +1871,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val params = src.params.copy(up = if (engineKey.startsWith("phone")) defaultUp(engineKey) else src.params.up)
         val short = opt.label.substringAfter("· ").substringBefore(" (")
         val job = Job(nid, "${src.name.substringBefore(" · ")} · $short", System.currentTimeMillis(), engineKey, opt.label,
-            "running", "In coda…", params = params, parent = id)
+            "running", "In coda…", params = params, parent = id, heads = src.heads)
         update(job)
         screen = Screen.Detail(nid)
         viewModelScope.launch(Dispatchers.Main) {
@@ -2931,8 +2931,13 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Una testa generata da sola: ritaglio (x0, y0, x1, y1) e riquadro del soggetto (u0, u1, v0, v1), in pixel della foto. */
     private class HeadShape(val crop: IntArray, val subject: FloatArray, val latent: FloatArray)
 
-    var sgHeadsOn by mutableStateOf(prefs.getBoolean("sgHeads", true))
-    fun updateSgHeads(v: Boolean) { sgHeadsOn = v; prefs.edit().putBoolean("sgHeads", v).apply() }
+    /** Testa a parte per i prossimi lavori: "no", "auto" (come fa di serie il motore) o "si" (anche dove di serie è spenta, come TRELLIS.2). */
+    var headsPick by mutableStateOf(prefs.getString("heads", null) ?: if (prefs.getBoolean("sgHeads", true)) "auto" else "no")
+        private set
+    fun updateHeads(v: String) { headsPick = v; prefs.edit().putString("heads", v).apply() }
+    /** Vale la scelta fatta quando il lavoro è partito: cambiarla dopo non tocca i lavori in coda né quelli finiti. */
+    private fun headsMode(id: String) = jobs[id]?.heads ?: headsPick
+    private fun headsOn(id: String) = headsMode(id) != "no"
 
     /**
      * Foto di gruppo (vedi HeadGraft): trova i visi piccoli, ritaglia la testa di ognuno dalla foto a piena risoluzione
@@ -2952,7 +2957,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
         }
         if (done != null && done.optBoolean("finito")) return load(done)
-        if (!sgHeadsOn || !depthEng.hasLandmarks) return emptyList()
+        if (!headsOn(id) || !depthEng.hasLandmarks) return emptyList()
         val input = File(dir, "input_0.jpg"); if (!input.exists()) return emptyList()
         withContext(Dispatchers.Main) { step(id, "Teste a parte: cerco i visi nella foto…") }
         val photo = Segmenter.decode(input, 1536)
@@ -3067,7 +3072,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Apre le teste innestate (innesto.bin + teste.json) per il tempo di [block]; lista vuota se non ce ne sono. */
     private suspend fun <T> withGraft(dir: File, block: suspend (List<Pair<HeadGraft.Placement, (FloatArray) -> FloatArray>>) -> T): T {
-        val inn = File(dir, "innesto.bin").takeIf { it.exists() && sgHeadsOn } ?: return block(emptyList())
+        val inn = File(dir, "innesto.bin").takeIf { it.exists() && headsOn(dir.name) } ?: return block(emptyList())
         val a = TripoEngine.loadFloats(inn)
         val per = 1 + HeadGraft.Placement.SIZE
         val parts = ArrayList<Pair<HeadGraft.Placement, (FloatArray) -> FloatArray>>()
@@ -3087,11 +3092,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
 
     /** Nota del modello sulle teste generate a parte (foto di gruppo). */
     private fun headsNote(dir: File): String? = runCatching {
-        if (!File(dir, "innesto.bin").exists() || !sgHeadsOn) return null
+        if (!File(dir, "innesto.bin").exists() || !headsOn(dir.name)) return null
         val a = TripoEngine.loadFloats(File(dir, "innesto.bin"))
         val k = a.size / (1 + HeadGraft.Placement.SIZE)
         if (k == 0) null else "Foto di gruppo: ${if (k == 1) "1 testa generata" else "$k teste generate"} a parte dal ritaglio a piena risoluzione " +
-            "e rimess${if (k == 1) "a" else "e"} nella forma (viso più fedele; si spegne in Opzioni → «Teste a parte»)."
+            "e rimess${if (k == 1) "a" else "e"} nella forma (viso più fedele; si spegne in Nuovo → «Testa a parte»)."
     }.getOrNull()
 
     /**
@@ -3576,7 +3581,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 "di profilo il motore non ci riesce. I capelli sono lisci, ma posizione e misura sono quelle della foto.")
         }
         if (out.isNotEmpty()) notes.add((if (out.size == 1) "La testa era" else "${out.size} teste erano") + " troppo piccol${if (out.size == 1) "a" else "e"} per il motore: " +
-            "generat${if (out.size == 1) "a" else "e"} a parte dal ritaglio a piena risoluzione e rimess${if (out.size == 1) "a" else "e"} al suo posto (si spegne in Opzioni → «Teste a parte»).")
+            "generat${if (out.size == 1) "a" else "e"} a parte dal ritaglio a piena risoluzione e rimess${if (out.size == 1) "a" else "e"} al suo posto (si spegne in Nuovo → «Testa a parte»).")
         return out
     }
 
@@ -3717,7 +3722,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         // visi piccoli con TripoSR: escono piatti, si rifanno da soli
         var grafted: List<SrHead> = emptyList()
-        if (!sgMode && sgHeadsOn && pc != null && depthEng.hasLandmarks) runCatching {
+        if (!sgMode && headsOn(id) && pc != null && depthEng.hasLandmarks) runCatching {
             if (!roomFor(14f)) { notesExtra.add("Teste a parte saltate: memoria insufficiente a ${n}³ (prova una griglia più bassa)."); return@runCatching }
             val sf = srFaces(id, pc, report) ?: return@runCatching
             val m = if (finer) finerGrid(n, r, pc, sf) else n
@@ -4056,8 +4061,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (photos.isEmpty()) throw Exception("Foto del lavoro non trovate sul telefono: non si può mandare al $rn.")
         val sent = (macResends[id] ?: 0) + 1
         setMac(id) { MacRun(sent = sent, startedAt = macRun[id]?.startedAt ?: j.created) }
-        // la sagoma del soggetto serve al server per rimettere al loro posto le teste rifatte a parte
-        val mask = if (!sgHeadsOn) null else runCatching {
+        // la sagoma del soggetto serve al server per lo sfondo, i colori e le teste a parte: si manda sempre
+        val mask = runCatching {
             withContext(Dispatchers.Main) { step(id, "Preparo la foto per il $rn…") }
             remoteMask(photos[0], File(dir, "maschera_pc.png"))
         }.getOrElse { if (it is CancellationException || it is Stop.Stopped) throw it; null }
@@ -4072,7 +4077,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     setMac(id) { macStage(it, 0) }
                 }
                 val extra = (if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()) +
-                    ("teste_a_parte" to if (sgHeadsOn) "auto" else "no")
+                    ("teste_a_parte" to headsMode(id))
                 if (attempt > 1 && j.engine.startsWith("pc:")) findPc(false)
                 rid = remote(j.engine).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask, key) { p ->
                     Stop.check()

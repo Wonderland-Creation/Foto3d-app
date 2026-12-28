@@ -78,6 +78,8 @@ data class Job(
     val segmented: Boolean = true,
     /** lavoro da cui è nato (rielaborazione con un altro motore), per confrontarli */
     val parent: String? = null,
+    /** testa a parte scelta per questo lavoro: "no", "auto" (come fa di serie il motore) o "si"; null = lavori di prima, vale Opzioni */
+    val heads: String? = null,
 ) {
     val isPhone get() = engine.startsWith("phone")
     /** calcolato sul PC o sul Mac di casa */
@@ -97,7 +99,7 @@ data class Job(
         put("status", status); put("step", step); put("error", error ?: JSONObject.NULL)
         put("params", params.toJson()); put("remoteId", remoteId ?: JSONObject.NULL)
         put("stats", stats?.toJson() ?: JSONObject.NULL); put("segmented", segmented)
-        put("parent", parent ?: JSONObject.NULL)
+        put("parent", parent ?: JSONObject.NULL); put("heads", heads ?: JSONObject.NULL)
     }
 
     companion object {
@@ -111,6 +113,7 @@ data class Job(
             stats = if (o.isNull("stats")) null else Stats.from(o.optJSONObject("stats")),
             segmented = o.optBoolean("segmented", true),
             parent = if (o.isNull("parent")) null else o.optString("parent").ifBlank { null },
+            heads = if (o.isNull("heads")) null else o.optString("heads").ifBlank { null },
         )
     }
 }

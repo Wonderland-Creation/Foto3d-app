@@ -92,6 +92,35 @@ t2, quanto = T.dietro(T.solido(nuova.vertices, nuova.faces) - T.solido(dentro.ve
                       T.solido(*(lambda b: (b.vertices + [0, .97, -.35], b.faces))(trimesh.creation.box([1, 1, .6]))), su, .78, .3, 0.)
 ok(quanto < T.PIENA, f"testa vuota dietro riempita (piena {quanto:.2f})")
 
+# un oggetto accanto al viso (28/12/2026: elfo con cappello, megafono e cartellina) non deve portare il guscio davanti al viso
+S = lambda r, s, t: M.Manifold.sphere(r, 96).scale(s).translate(t)
+capo = S(1, (.52, .72, .62), (0, .62, 0)) - S(1, (.44, .64, .54), (0, .62, 0)) + S(.09, (1, 1.4, 1), (0, .55, .62))
+capo += M.Manifold.cylinder(.8, .3, .3, 48).rotate((90, 0, 0)).translate((0, .2, -.05)) + S(1, (.62, .45, .68), (0, 1.35, -.05))
+capo += M.Manifold.cylinder(.9, .13, .3, 48).rotate((0, -50, 0)).translate((-.5, .35, .75)) + M.Manifold.cube((.5, .7, .08), True).rotate((0, 25, 0)).translate((.72, .1, .75))
+p4 = np.zeros((478, 3))
+for i, q in enumerate(T.OVALE):
+    p4[q] = [.42 * np.sin(o[i]), .62 + .55 * np.cos(o[i]), .3]
+come = lambda s: (np.asarray(s.to_mesh().vert_properties, float)[:, :3], np.asarray(s.to_mesh().tri_verts, np.int64))
+t2, quanto = T.dietro(capo, su, 0., 1., 0.)
+ok(quanto < T.PIENA and t2.volume() > 1.2 * capo.volume(), f"testa cava con oggetti accanto: riempita (piena {quanto:.2f})")
+c = T.coperto(come(capo), come(t2), come(capo), p4, 1.)
+ok(c < .01, f"il riempimento resta dietro al viso (coperto {c:.1%})")
+c = T.coperto(come(capo), come(capo + capo.hull()), come(capo), p4, 1.)
+ok(c > T.MAX_COPERTO, f"un involucro davanti al viso si riconosce e la testa si scarta (coperto {c:.0%})")
+
+# il ritaglio della testa lascia fuori gli oggetti accostati al viso, e resta largo dove di fianco c'è lo sfondo
+pv = np.zeros((478, 3))
+for i, q in enumerate(T.OVALE):
+    pv[q] = [500 + 50 * np.sin(o[i]), 400 - 62 * np.cos(o[i]), 0]
+alfa = np.zeros((1000, 1000), np.uint8)
+cv2.ellipse(alfa, (500, 390), (58, 85), 0, 0, 360, 255, -1)
+libero = T.Sagoma(pv, 1000, 1000, [], [], alfa)
+alfa[350:600, 565:800] = 255       # una cartellina alla destra dell'immagine
+con = T.Sagoma(pv, 1000, 1000, [], [], alfa)
+senza = T.Sagoma(pv, 1000, 1000, [], [], np.full((1000, 1000), 255, np.uint8))
+ok(libero.sx == libero.dx == 1. and sorted((con.sx, con.dx)) == [.6, 1.] and senza.sx == senza.dx == 1., "il ritaglio si stringe solo dal lato dell'oggetto")
+ok(con.taglia(np.array([590.]), np.array([400.]))[0] < 0 < con.taglia(np.array([410.]), np.array([400.]))[0], "la cartellina resta fuori dalla testa")
+
 # la testa rimessa non deve uscire dalla sagoma
 niente = lambda x, y: np.zeros(np.shape(x), bool)
 sacco = fig + T.solido(*(lambda b: (b.vertices + [-.35, .95, -.2], b.faces))(trimesh.creation.icosphere(4, radius=.2)))
