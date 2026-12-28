@@ -72,6 +72,8 @@ import it.nik.foto3d.mesh.Mesh
 import it.nik.foto3d.mesh.MeshIO
 import it.nik.foto3d.mesh.MeshImprove
 import it.nik.foto3d.mesh.Shells
+import it.nik.foto3d.mesh.Skin
+import it.nik.foto3d.mesh.SkinColor
 import it.nik.foto3d.mesh.Statue
 import it.nik.foto3d.mesh.MeshCheck
 import it.nik.foto3d.mesh.MeshDeviation
@@ -615,10 +617,27 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     // visore 3D (pagina web con le librerie dentro l'app: funziona offline)
     var viewerSource by mutableStateOf<ViewerSource?>(null)
 
+    /** Il modello di un lavoro nel visore: coi colori, se li ha e non si è scelto «Bianco» (3MF e STL non li portano). */
     fun openViewer(id: String) {
-        val f = listOf("modello.3mf", "modello.stl").map { store.file(id, it) }.firstOrNull { it.exists() } ?: return
-        viewerSource = ViewerSource(file = f, name = "${jobs[id]?.let { safeName(it) } ?: "modello"}.${f.extension}")
-        screen = Screen.Viewer
+        viewModelScope.launch {
+            val f = withContext(Dispatchers.IO) { runCatching { coloredPly(id) }.getOrNull() }
+                ?: listOf("modello.3mf", "modello.stl").map { store.file(id, it) }.firstOrNull { it.exists() } ?: return@launch
+            viewerSource = ViewerSource(file = f, name = "${jobs[id]?.let { safeName(it) } ?: "modello"}.${f.extension}")
+            screen = Screen.Viewer
+        }
+    }
+
+    /** PLY a colori per il visore, stesse misure e stesso verso del 3MF. null = senza colori, o troppo grande: il visore lo alleggerirebbe perdendoli. */
+    private fun coloredPly(id: String): File? {
+        val src = store.file(id, "preview.bin").takeIf { it.exists() && !whiteFinish } ?: return null
+        val out = store.file(id, "visore_colori.ply")
+        if (out.exists() && out.lastModified() >= src.lastModified()) return out
+        val m = Mesh.load(src)
+        if (m.col == null || m.tCount > 1_500_000) return null
+        val tmp = store.file(id, "visore_colori.tmp")
+        Light.writePly(m, tmp)
+        out.delete()
+        return out.takeIf { tmp.renameTo(it) }
     }
 
     /** Disegno del Banco da mostrare appena la pagina è pronta (id), oppure file da importarci: {nome, testo}. */
@@ -4236,9 +4255,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
         if ("modello.3mf" in files) get("modello.3mf")
         else File(dir, "modello.3mf").delete()
-        MeshIO.readStl(File(dir, "modello.stl")).save(File(dir, "preview.bin"))
+        // STL e 3MF non portano i colori: stanno in un file a parte, e fino al 28/12/2026 non si scaricava (modello sempre grigio)
+        val note = fetchColors(id, files) { get(SKIN) { p -> viewModelScope.launch(Dispatchers.Main) { macRun[id]?.let { macRun[id] = it.copy(stagePct = p) } } } }
         val dims = r.getJSONArray("dimensioni_mm").let { a -> List(a.length()) { a.getDouble(it).toFloat() } }
-        val warn = r.optJSONArray("avvisi")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
+        val warn = (r.optJSONArray("avvisi")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()) + listOfNotNull(note)
         val stats = Stats(dims, r.optInt("facce"), r.optBoolean("chiusa"),
             if (r.isNull("volume_cm3")) null else r.getDouble("volume_cm3"),
             if (r.isNull("grammi_pla_pieno")) null else r.getInt("grammi_pla_pieno"),
@@ -4251,6 +4271,92 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             }
             macRun.remove(id); macResends.remove(id)
             meshVersion++
+        }
+    }
+
+    /**
+     * Scarica il modello a colori del computer ([get]) e ne mette i colori sull'anteprima, da cui li prendono anche visore, OBJ, PLY,
+     * GLB, Componi, Clean Studio e Statua. Il modello c'è comunque: se i colori non vengono, ritorna il perché.
+     */
+    private suspend fun fetchColors(id: String, files: List<String>, get: () -> Unit): String? {
+        val dir = store.dir(id)
+        val plain = MeshIO.readStl(File(dir, "modello.stl"))
+        var out: Mesh = plain; var note: String? = null
+        if (SKIN !in files) File(dir, SKIN).delete()
+        else try {
+            withContext(Dispatchers.Main) { if (jobs[id]?.isRunning == true) step(id, "Scarico i colori…") }
+            get()
+            withContext(Dispatchers.Main) { if (jobs[id]?.isRunning == true) step(id, "Metto i colori sul modello…") }
+            val skin = Skin()
+            val pts = SkinColor.sample(Gltf.read(File(dir, SKIN).readBytes(), ::decodeTexture, skin = skin), skin)
+            skin.tex.clear()
+            val m = MeshImprove.weld(plain)
+            val p = jobs[id]?.params ?: Params()
+            val r = SkinColor.paint(m, pts, p.rotate, if (p.flatBase) p.cutMm else 0f)
+            if (r.col != null) { m.col = r.col; out = m }
+            else note = "Colori non messi sul modello: la versione a colori non combacia con quella da stampare (scarto ${"%.1f".format(Locale.ITALY, r.off * 100)}%). La trovi intera in Esporta."
+        } catch (e: CancellationException) { throw e } catch (e: MacClient.Dropped) { throw e } catch (e: Throwable) {
+            note = if (e is OutOfMemoryError) "Colori non messi: memoria del telefono piena. Chiudi qualche app e riapri il modello." else "Colori non arrivati: ${e.message}"
+            if (e is OutOfMemoryError) File(dir, SKIN).delete()   // alla prossima apertura si riprova
+        }
+        // prima in un file a parte: l'anteprima di adesso può essere aperta
+        val tmp = File(dir, "preview.tmp").apply { delete() }
+        out.save(tmp)
+        val pv = File(dir, "preview.bin")
+        if (!tmp.renameTo(pv)) { pv.delete(); tmp.renameTo(pv) }
+        return note
+    }
+
+    /** Texture intera, fino a 4096 di lato. */
+    private fun decodeTexture(b: ByteArray): Triple<Int, Int, IntArray>? {
+        val o = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, o)
+        var sm = 1; while (maxOf(o.outWidth, o.outHeight) / sm > 4096) sm *= 2
+        val bmp = android.graphics.BitmapFactory.decodeByteArray(b, 0, b.size, android.graphics.BitmapFactory.Options().apply { inSampleSize = sm }) ?: return null
+        val px = IntArray(bmp.width * bmp.height)
+        bmp.getPixels(px, 0, bmp.width, 0, 0, bmp.width, bmp.height)
+        return Triple(bmp.width, bmp.height, px).also { bmp.recycle() }
+    }
+
+    /** Cosa si sa dei colori di un modello del computer, da scrivere sotto l'anteprima. */
+    val colorMsg = mutableStateMapOf<String, String>()
+    private val colorAsked = java.util.concurrent.ConcurrentHashMap.newKeySet<String>()
+
+    /** Modelli del computer arrivati senza colori (prima del 28/12/2026): se il computer li ha ancora, si prendono aprendo il modello. */
+    fun colorsIfMissing(id: String) {
+        val j = jobs[id] ?: return
+        val rid = j.remoteId ?: return
+        if (!j.isRemote || j.status != "done" || store.file(id, SKIN).exists() || !colorAsked.add(id)) return
+        val rn = remoteName(j.engine)
+        viewModelScope.launch(Dispatchers.IO) {
+            suspend fun say(t: String?) = withContext(Dispatchers.Main) { if (t == null) colorMsg.remove(id) else colorMsg[id] = t }
+            try {
+                say("Prendo i colori dal $rn…")
+                val c = remote(j.engine)
+                val files = c.status(rid).optJSONObject("result")?.optJSONArray("files")?.let { a -> List(a.length()) { a.getString(it) } } ?: emptyList()
+                if (SKIN !in files) { say("Il $rn per questo modello ha fatto solo la forma, senza colori."); return@launch }
+                val note = fetchColors(id, files) {
+                    try { c.download("/api/jobs/$rid/files/$SKIN", store.file(id, SKIN)) }
+                    catch (e: MacClient.Refused) { throw e } catch (e: java.io.IOException) { throw MacClient.Dropped(e.message ?: "rete caduta") }
+                }
+                say(note)
+                withContext(Dispatchers.Main) { meshVersion++ }
+            } catch (e: CancellationException) { throw e } catch (e: MacClient.Gone) {
+                say("Il $rn non ha più questo lavoro: per averlo a colori va rifatto.")
+            } catch (e: Throwable) {
+                colorAsked.remove(id)   // computer spento o rete assente: si riprova riaprendo il modello
+                say(if (e is MacClient.Locked) "Per i colori il $rn chiede il codice: scrivilo in Opzioni → $rn → Codice, poi riapri il modello."
+                    else "I colori di questo modello sono sul $rn, che adesso non risponde: accendilo e riapri il modello.")
+            }
+        }
+    }
+
+    /** Il modello a colori così come l'ha fatto il computer, con la texture intera. */
+    fun hasSkin(id: String) = store.file(id, SKIN).exists()
+    fun shareSkin(id: String, open: (Intent) -> Unit) {
+        viewModelScope.launch {
+            withContext(Dispatchers.IO) { runCatching { shareFile(id, store.file(id, SKIN), "model/gltf-binary", "Invia GLB a colori originale a…") }.getOrNull() }
+                ?.let(open) ?: run { toast = "File a colori non trovato" }
         }
     }
 
@@ -5438,6 +5544,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     companion object {
         /** griglia di ogni testa generata a parte (8·m + 1): rimpicciolita, la sua cella sta sotto quella del gruppo */
         const val HEAD_RES = 193
+        /** Il modello a colori nel risultato del server (post.finish). */
+        private const val SKIN = "modello_colori.glb"
         /** Bianco PLA: non 1.0, altrimenti in luce piena il modello «brucia» e non si leggono i dettagli. */
         const val WHITE = 0.93f
         /** Prefisso del formato originale nella descrizione EXIF della copia JPEG. */

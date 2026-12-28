@@ -571,6 +571,7 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
     val dark = isSystemInDarkTheme()
     var mesh by remember(j.id) { mutableStateOf<Mesh?>(null) }
     LaunchedEffect(j.id, vm.meshVersion) { mesh = vm.loadMesh(j.id) }
+    LaunchedEffect(j.id) { vm.colorsIfMissing(j.id) }
     val st = j.stats
 
     Section("Anteprima", Ico.Cube) {
@@ -585,6 +586,8 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
         }
         Hint("Trascina per ruotare, pizzica per lo zoom. «Bianco» vale per anteprima, OBJ, PLY e GLB; " +
             "STL e 3MF sono sempre senza colori. Si cambia quando vuoi, senza rigenerare.")
+        if (!vm.whiteFinish) (vm.colorMsg[j.id] ?: if (mesh != null && mesh?.col == null) "Questo modello non ha colori: c'è solo la forma." else null)
+            ?.let { Text(it, style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp)) }
         if (st != null) {
             Spacer(Modifier.height(10.dp))
             StatRow("Dimensioni L × P × A", st.dims.joinToString(" × ") { "%.1f".format(Locale.ITALY, it) } + " mm")
@@ -633,6 +636,9 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth().padding(top = 6.dp)) {
             OutlinedButton({ vm.export(j.id, "glb", faces, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text(if (vm.whiteFinish) "GLB bianco" else "GLB con texture") }
             OutlinedButton({ vm.shareReport(j.id, ctx::startActivity) }, Modifier.weight(1f)) { Text("Rapporto di prova") }
+        }
+        if (remember(j.id, vm.meshVersion) { vm.hasSkin(j.id) }) OutlinedButton({ vm.shareSkin(j.id, ctx::startActivity) }, Modifier.fillMaxWidth().padding(top = 6.dp)) {
+            Text("GLB a colori originale (texture intera)")
         }
         var reportPreview by remember(j.id) { mutableStateOf<String?>(null) }
         Button({ reportPreview = vm.reportText(j.id) }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Copia rapporto (da incollare in chat)") }

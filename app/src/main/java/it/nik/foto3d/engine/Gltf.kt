@@ -1,6 +1,9 @@
 package it.nik.foto3d.engine
 
+import it.nik.foto3d.mesh.FloatList
+import it.nik.foto3d.mesh.IntList
 import it.nik.foto3d.mesh.Mesh
+import it.nik.foto3d.mesh.Skin
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.ByteArrayInputStream
@@ -16,8 +19,11 @@ import java.util.zip.ZipInputStream
  * Non gestisce la compressione Draco/Meshopt (pochissimi modelli Sketchfab la usano): in quel caso errore chiaro.
  */
 object Gltf {
-    /** decodeImage: byte di un PNG/JPEG → (larghezza, altezza, pixel ARGB) oppure null. */
-    fun read(bytes: ByteArray, decodeImage: (ByteArray) -> Triple<Int, Int, IntArray>?, maxTriangles: Int = 3_000_000): Mesh {
+    /**
+     * decodeImage: byte di un PNG/JPEG → (larghezza, altezza, pixel ARGB) oppure null.
+     * [skin], se c'è, si riempie con le coordinate della texture e le immagini, per leggere i colori anche dentro i triangoli.
+     */
+    fun read(bytes: ByteArray, decodeImage: (ByteArray) -> Triple<Int, Int, IntArray>?, maxTriangles: Int = 3_000_000, skin: Skin? = null): Mesh {
         val files = HashMap<String, ByteArray>()
         val json: JSONObject
         var glbBin: ByteArray? = null
@@ -37,7 +43,7 @@ object Gltf {
             val g = files.keys.filter { it.endsWith(".gltf", true) }.minByOrNull { it.count { c -> c == '/' } }
             if (g == null) {
                 val glb = files.keys.firstOrNull { it.endsWith(".glb", true) } ?: throw IllegalArgumentException("zip senza .gltf/.glb")
-                return read(files[glb]!!, decodeImage, maxTriangles)
+                return read(files[glb]!!, decodeImage, maxTriangles, skin)
             }
             json = JSONObject(String(files[g]!!, Charsets.UTF_8))
             val base = g.substringBeforeLast('/', "")
@@ -129,7 +135,7 @@ object Gltf {
         }
         val materials = json.optJSONArray("materials") ?: JSONArray()
 
-        val pos = ArrayList<Float>(); val col = ArrayList<Float>(); val idx = ArrayList<Int>()
+        val pos = FloatList(1 shl 14); val col = FloatList(1 shl 14); val idx = IntList(1 shl 14)
         val meshes = json.optJSONArray("meshes") ?: JSONArray()
         val nodes = json.optJSONArray("nodes") ?: JSONArray()
 
@@ -145,12 +151,16 @@ object Gltf {
                 val base = pos.size / 3
                 // colore: COLOR_0 → texture → fattore del materiale
                 val mat = materials.optJSONObject(p.optInt("material", -1))?.optJSONObject("pbrMetallicRoughness")
-                val fac = mat?.optJSONArray("baseColorFactor")?.let { a -> FloatArray(3) { a.optDouble(it, 1.0).toFloat() } } ?: floatArrayOf(0.78f, 0.78f, 0.78f)
+                // senza fattore lo standard dice 1; il grigio chiaro è solo per chi non ha né colori né texture
+                val bare = if (at.has("COLOR_0") || mat?.has("baseColorTexture") == true) 1f else 0.78f
+                val fac = mat?.optJSONArray("baseColorFactor")?.let { a -> FloatArray(3) { a.optDouble(it, 1.0).toFloat() } } ?: floatArrayOf(bare, bare, bare)
                 val vc: FloatArray? = if (at.has("COLOR_0")) floats(at.getInt("COLOR_0")).let { (c, k) -> FloatArray(nv * 3) { c[(it / 3) * k + it % 3] * fac[it % 3] } } else null
                 val tex = mat?.optJSONObject("baseColorTexture")
                 val uvSet = tex?.optInt("texCoord", 0) ?: 0
                 val img = if (vc == null && tex != null && at.has("TEXCOORD_$uvSet")) image(tex.getInt("index")) else null
                 val uv = if (img != null) floats(at.getInt("TEXCOORD_$uvSet")).first else null
+                val skinTex = if (skin != null && img != null && uv != null) { skin.tex.add(Skin.Tex(img.first, img.second, img.third, fac)); skin.tex.size - 1 } else -1
+                if (skin != null) for (v in 0 until nv * 2) skin.uv.add(uv?.get(v) ?: 0f)
                 for (v in 0 until nv) {
                     val x = pp[v * 3]; val y = pp[v * 3 + 1]; val z = pp[v * 3 + 2]
                     val tx = m[0] * x + m[4] * y + m[8] * z + m[12]
@@ -172,6 +182,7 @@ object Gltf {
                     val a = ii[t * 3]; val b = ii[t * 3 + 1]; val c = ii[t * 3 + 2]
                     if (a >= nv || b >= nv || c >= nv) continue
                     if (det < 0) { idx.add(base + a); idx.add(base + c); idx.add(base + b) } else { idx.add(base + a); idx.add(base + b); idx.add(base + c) }
+                    skin?.tri?.add(skinTex)
                 }
                 if (idx.size / 3 > maxTriangles) throw IllegalArgumentException("modello troppo pesante (oltre ${maxTriangles / 1_000_000} milioni di triangoli)")
             }
@@ -211,8 +222,8 @@ object Gltf {
             for (i in 0 until nodes.length()) nodes.getJSONObject(i).optJSONArray("children")?.let { c -> for (k in 0 until c.length()) child.add(c.getInt(k)) }
             for (i in 0 until nodes.length()) if (i !in child) visit(i, id, 0)
         } else for (mi in 0 until meshes.length()) addMesh(mi, id)
-        require(idx.isNotEmpty()) { "glTF senza triangoli" }
-        return Mesh(pos.toFloatArray(), idx.toIntArray(), col.toFloatArray())
+        require(idx.size > 0) { "glTF senza triangoli" }
+        return Mesh(pos.toArray(), idx.toArray(), col.toArray())
     }
 
     private fun le(b: ByteArray, o: Int) = (b[o].toInt() and 255) or ((b[o + 1].toInt() and 255) shl 8) or

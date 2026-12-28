@@ -89,6 +89,11 @@ Il visore è dentro l'app e funziona offline. Apre STL, 3MF (anche enormi, con v
 OBJ, PLY, GLB, GLTF in un file unico, FBX, DAE, 3DS, AMF, WRL, USDZ e OFF. Ha misure in mm, volume e grammi,
 sezione, misura tra due punti, colori dei filamenti e viste rapide.
 - Da un lavoro: «Apri nel visore».
+- I colori: STL e 3MF non li portano. Per i lavori del PC/Mac l'app scarica anche `modello_colori.glb` e ne mette i colori
+  sull'anteprima (`mesh/SkinColor.kt`: ritrova scala, rotazione e taglio del fondo, poi ogni vertice prende il colore del punto più
+  vicino); il visore apre un PLY a colori con le stesse misure del 3MF. Se le due versioni non combaciano (oltre l'1,5% del lato
+  lungo) il modello resta grigio e un avviso dice perché. I modelli arrivati prima del 28/12/2026 prendono i colori quando si
+  aprono, se il computer è acceso e ha ancora il lavoro.
 - Da altre app: «Apri con → Foto3D» o «Condividi → Foto3D» su un file 3D. Le foto condivise invece
   vanno, come prima, in «Nuovo».
 
