@@ -145,6 +145,15 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   narici stanno nelle mappe. Un naso coperto, troppo di lato o che non è di persona resta com'era. L'app fa lo stesso da sola sui modelli del telefono (`RealNose.kt`,
   `NoseShape.kt`): chi cambia una misura qui la cambia anche là, e `app/src/main/assets/naso/naso.bin` dev'essere una copia di `naso.bin`. In STL e 3MF ci va solo con `viso_stampa`. Si spegne
   con `"naso_vero": false` in config.json, per un lavoro con `naso=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `naso=si` o `no`.
+- `orecchie.py`: **orecchie vere** nel modello a colori, una per lato e mai specchiate (un paio di secondi). La testa si guarda di fianco: la gobba che c'è sul modello dà posto, altezza,
+  larghezza, inclinazione e sporgenza; le pieghe (elice, antelice, conca, trago, lobo) sono quelle medie di scansioni vere (`orecchio.bin`, da ICT-FaceKit, fatto da `tools/export_orecchio.py`), perché
+  dal modello non si leggono: il rapporto lo dice. Se la gobba non somiglia a un orecchio, o lì ci sono capelli, cuffie o un cappello, resta com'era: niente orecchie inventate. Si spegne con
+  `"orecchie_vere": false`, `orecchie=no` in `POST /api/jobs`, e su un modello già fatto con `rifai` e `orecchie=si` o `no`.
+- `peli.py`: **capelli, barba e baffi a ciocche**, tre pezzi separati sopra alla massa del motore, che resta (15-20 secondi in più). Dove sono i capelli lo dice la rete di `pc/capelli.tflite` su sette
+  viste; il verso si legge nelle righe del colore e del rilievo, e dove non se ne vedono vale quello di natura. La barba è dove il colore non è quello della pelle, anche grigia o bianca; se c'è davvero, e
+  se è corta o lunga, lo dice la foto, da quanto mento e labbro sono più ruvidi delle guance: un viso rasato resta liscio. La lunghezza dei peli è una stima. Si spegne con `"peli_veri": false`,
+  `peli=no` in `POST /api/jobs`, e su un modello già fatto con `rifai` e `peli=si` o `no`. L'app fa lo stesso da sola sui modelli del telefono (`RealEar.kt`, `Strands.kt`): chi cambia una misura qui
+  la cambia anche là, e `app/src/main/assets/orecchio/orecchio.bin` dev'essere una copia di `orecchio.bin`. In STL e 3MF orecchie e peli non ci vanno.
 - `fisionomia.py`: **fisionomia e punti del viso**, il primo passo sui visi del modello a colori, prima di occhi, naso e bocca (circa 15 secondi in più). I motori azzeccano i colori ma non le
   proporzioni: viso largo, mento corto, naso di un altro, profilo piatto. Il modello si guarda dallo stesso punto da cui è stata scattata la foto e i 468 punti di MediaPipe si confrontano lì,
   così i suoi errori si annullano; dai punti della foto si ricava la forma intera, profondità compresa, con una regola imparata su 5200 teste disegnate dalle scansioni di ICT-FaceKit (`viso.bin`,

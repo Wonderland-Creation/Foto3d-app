@@ -71,6 +71,17 @@ def sovrapponi(a, b):
     return k, R, mb - k * R @ ma
 
 
+def interi(p):
+    """I 468 punti di un viso nella testa raddrizzata, coi mancanti messi dove li vuole un viso medio: sul bordo spesso non si vedono."""
+    s, p = stampo(), p[:468]
+    k = s["fermi"].astype(int)
+    k = k[np.isfinite(p[k]).all(1)]
+    if len(k) < 60:
+        return p
+    q, R, t = sovrapponi(s["media"][k], p[k])
+    return np.where(np.isfinite(p).all(1)[:, None], p, q * s["media"][:468] @ R.T + t)
+
+
 def forma(f):
     """Dai punti della foto ([f], in pixel) la forma del viso in centimetri: 468 punti, poi quelli sparsi sulla pelle."""
     s = stampo()

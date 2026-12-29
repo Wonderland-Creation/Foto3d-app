@@ -1,4 +1,4 @@
-"""Occhi a strati, e bocca e naso veri (bocca.py, naso.py), sul modello a colori (GLB): il motore li dipinge su una superficie impastata, qui si rifanno come sono.
+"""Occhi a strati, bocca e naso veri (bocca.py, naso.py), orecchie vere e capelli, barba e baffi a ciocche (orecchie.py, peli.py), sul modello a colori (GLB): il motore li dipinge su una superficie impastata, qui si rifanno come sono.
 Prima di tutto il viso prende le proporzioni di quello della foto (fisionomia.py): i pezzi nuovi si posano su un viso già giusto.
 
   1. il modello a colori si guarda da più lati e MediaPipe trova i visi; la testa si raddrizza, così si lavora di fronte;
@@ -1074,7 +1074,7 @@ def tornio(prof, ru, n=128):
     return V, np.r_[np.c_[p, p + 1, q], np.c_[p + 1, q + 1, q]], U
 
 
-VERSIONE = 11         # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
+VERSIONE = 12         # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
 PUPILLA = .36         # raggio della pupilla / raggio dell'iride
 
 
@@ -1480,18 +1480,18 @@ def gia_fatti(dati: bytes) -> bool:
         return False
 
 
-def che_cosa(dati: bytes) -> tuple[bool, bool, bool]:
-    """(ci sono già gli occhi a strati, c'è già la bocca vera, c'è già il naso vero). La fisionomia non si chiede: sta nei vertici, e ci resta."""
+def che_cosa(dati: bytes) -> tuple[bool, bool, bool, bool, bool]:
+    """(ci sono già gli occhi a strati, la bocca vera, il naso vero, le orecchie vere, i peli). La fisionomia non si chiede: sta nei vertici, e ci resta."""
     try:
         nomi = [n.get("name", "") for n in Glb(dati).j.get("nodes", []) if (n.get("extras") or {}).get("foto3d") == SEGNO]
     except Exception:
-        return False, False, False
-    return tuple(any(n.startswith(x) for n in nomi) for x in ("Occhio", "Labbra", "Naso"))
+        return False, False, False, False, False
+    return tuple(any(n.startswith(x) for n in nomi) for x in ("Occhio ", "Labbra", "Naso", "Orecchio", ("Capelli", "Barba", "Baffi")))
 
 
 def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia=True, det=None, strati=True, con_bocca=True, con_naso=True,
-          con_forma=True) -> tuple[bool, list, list]:
-    """Porta il viso alla fisionomia della foto ([con_forma]) e mette gli occhi a strati ([strati]), la bocca vera ([con_bocca]) e il naso vero ([con_naso]) nel GLB a colori
+          con_forma=True, con_orecchie=False, con_peli=False, rete=None) -> tuple[bool, list, list]:
+    """Porta il viso alla fisionomia della foto ([con_forma]) e mette gli occhi a strati ([strati]), la bocca vera ([con_bocca]), il naso vero ([con_naso]), le orecchie vere ([con_orecchie]) e capelli, barba e baffi a ciocche ([con_peli]) nel GLB a colori
     [entra]; scrive [esce]. [foto] = la foto principale (percorso), facoltativa: senza, la fisionomia resta quella del motore. Senza niente restano solo le normali sbagliate della pelle (facce.py). Torna (cambiato qualcosa, avvisi, rapporto); se non è cambiato niente [esce] non si scrive."""
     import facce
     import teste
@@ -1507,11 +1507,11 @@ def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia
         if rap[0]["normali_rifatte"]:
             Path(esce).write_bytes(g.dati())
         return bool(rap[0]["normali_rifatte"]), avvisi, rap
-    if not (strati or con_bocca or con_naso or con_forma and foto is not None):
+    if not (strati or con_bocca or con_naso or con_orecchie or con_peli or con_forma and foto is not None):
         return basta()
     aperto = det or teste.Visi()
     try:
-        return _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strati, con_bocca, con_naso, con_forma)
+        return _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strati, con_bocca, con_naso, con_forma, con_orecchie, con_peli, rete)
     finally:
         if det is None:
             aperto.det.close()
@@ -1562,7 +1562,7 @@ def la_forma(g, M, visi, chi, det, fase, correggere):
     return M, visi, schede, corrette
 
 
-def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strati, con_bocca, con_naso, con_forma):
+def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strati, con_bocca, con_naso, con_forma, con_orecchie=False, con_peli=False, rete=None):
     from PIL import Image, ImageOps
     M = Modello(g)
     fatti = 0
@@ -1590,6 +1590,7 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
     vetro = lambda ior: {"KHR_materials_transmission": {"transmissionFactor": 1.0}, "KHR_materials_ior": {"ior": ior}}
     materiale_di = lambda m, tri: next(p.get("material") for p, base, n in m.parti if base <= tri[0] < base + n)
     mat, peli, con_lenti, bocche, nasi, tagli, dipinti = {}, 0, 0, 0, 0, [], []
+    orecchi, chiome, mia = 0, [], None
     for nv, (R, p, larga, avanti, atteso) in enumerate(visi):
         fase(f"Occhi, naso e bocca: viso {nv + 1} di {len(visi)}", .45 + .5 * nv / len(visi))
         fv, finto = chi[nv]
@@ -1627,6 +1628,44 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
                 via[tolti] = True
                 bordi.append(taglio)
                 bocche += 1
+        if con_orecchie or con_peli:        # anche questi sul modello intero
+            import orecchie
+            import peli as chioma
+            fase(f"Orecchie, capelli e barba: viso {nv + 1} di {len(visi)}", .45 + .5 * (nv + .3) / len(visi))
+            testa, zone = None, []
+            try:
+                if rete is None:
+                    rete = mia = chioma.Rete()
+                testa = chioma.Testa(intero, w, p, rete, fv, rgb)
+            except Exception as x:          # senza la rete dei capelli le orecchie si fanno lo stesso
+                import traceback
+                traceback.print_exc()
+                r["peli"] = f"non riusciti: {str(x)[:120]}"
+            try:
+                fatte = orecchie.tutte(g, intero, w, R, p, quale, testa and (lambda P: testa.capello(P, "H"))) if con_orecchie else {}
+            except Exception as x:
+                import traceback
+                traceback.print_exc()
+                r["orecchie"], fatte = f"non riuscite: {str(x)[:120]}", {}
+            for lato, (e, tolti, taglio, dove) in fatte.items():
+                r[f"orecchio {lato}"] = e
+                if tolti is not None:
+                    via[tolti] = True
+                    bordi.append(taglio)
+                    zone.append(dove)
+                    orecchi += 1
+            if con_peli and testa is not None:
+                try:
+                    for n in g.j["nodes"]:
+                        if n.get("name") in (f"Naso{quale}", f"Labbra{quale}") and (n.get("extras") or {}).get("foto3d") == SEGNO:
+                            q = g.j["meshes"][n["mesh"]]["primitives"][0]
+                            testa.sopra(g.leggi(q["attributes"]["POSITION"]) @ R.T, g.leggi(q["indices"]).astype(np.int64).reshape(-1, 3))
+                    r["peli"] = chioma.metti(g, testa, R, quale, zone, nv + 1, min(1., float(testa.W / np.ptp(intero.v, axis=0).max()) / .07))
+                    chiome += [k for k in ("capelli", "barba", "baffi") if k in r["peli"]]
+                except Exception as x:
+                    import traceback
+                    traceback.print_exc()
+                    r["peli"] = f"non riusciti: {str(x)[:120]}"
         if bordi:
             tagli.append((R, bordi, quale))
         if not strati:
@@ -1775,7 +1814,9 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
                        "dove": [round(float(x), 6) for x in (*mondo((o["o"] + [0, 0, o["R"]])[None])[0], o["L"])]}      # nel posto del modello del motore: vedi occhi_fitti
             fatti += 1
         con_lenti += len(lenti)
-    if not fatti and not con_lenti and not bocche and not nasi and not corrette:
+    if mia is not None:
+        mia.chiudi()
+    if not fatti and not con_lenti and not bocche and not nasi and not corrette and not orecchi and not chiome:
         g.j["scenes"][g.j.get("scene", 0)].get("extras", {}).pop("foto3d_viso", None)
         return basta()
     for R, bordi, quale in tagli:           # per ultimi: gli occhi possono aver già tolto qualche triangolo
@@ -1796,6 +1837,10 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
     if nasi:
         lette = sum(isinstance(r.get("naso"), dict) and "foto" in r["naso"]["narici"] for r in rap)
         avvisi.append(f"Naso rifatto ({nasi}): punta, ali e narici cave" + (", aperte come nella foto" if lette else ""))
+    if orecchi:
+        avvisi.append(f"Orecchie rifatte ({orecchi}): posto, misura e inclinazione dal modello, pieghe di un orecchio medio")
+    if chiome:
+        avvisi.append("A ciocche, col verso che si vede sul modello: " + ", ".join(dict.fromkeys(chiome)))
     if bocche:
         aperte = sum(isinstance(r.get("bocca"), dict) and r["bocca"]["apertura"] > 0 for r in rap)
         avvisi.append(f"Bocca rifatta ({bocche}): labbra con forma e colore della foto" + (", denti, gengive e lingua" if aperte else ""))

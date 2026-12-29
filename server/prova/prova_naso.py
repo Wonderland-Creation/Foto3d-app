@@ -261,6 +261,6 @@ if "Labbra" in x:
 # ---- chi vuole una superficie sola ritrova il modello di prima
 M = O.Modello(g, a_strati=False)
 ok(len(M.f) == len(T) and np.allclose(np.sort(M.v[M.f].sum(1), 0), np.sort(V[T].sum(1), 0), atol=1e-2), "senza naso si ritrova il modello com'era")
-ok(O.che_cosa((dove / "esce.glb").read_bytes()) == (False, True, True), "si riconosce che cosa c'è già")
+ok(O.che_cosa((dove / "esce.glb").read_bytes())[:3] == (False, True, True), "si riconosce che cosa c'è già")
 print("TUTTO OK" if not errori else f"{len(errori)} ERRORI")
 sys.exit(bool(errori))

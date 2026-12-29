@@ -56,7 +56,7 @@ for _u in (sys.stdout, sys.stderr):      # con la finestra nascosta Windows scri
         _u.reconfigure(errors="replace")
     except (AttributeError, ValueError):
         pass
-VERSIONE = "2026.12.29.9"
+VERSIONE = "2026.12.29.10"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -404,6 +404,8 @@ async def create(
     occhi: str = Form("auto"),      # «no» = gli occhi del modello a colori restano come li dipinge il motore; «auto» = come dice config.json
     bocca: str = Form("auto"),      # lo stesso per la bocca
     naso: str = Form("auto"),       # e per il naso
+    orecchie: str = Form("auto"),   # e per le orecchie (orecchie.py)
+    peli: str = Form("auto"),       # e per capelli, barba e baffi a ciocche (peli.py)
     fisionomia: str = Form("auto"), # e per le proporzioni del viso, riportate a quelle della foto (fisionomia.py)
     viso_stampa: str = Form("auto"),     # «si» = naso, bocca e occhi veri anche dentro a STL e 3MF; «auto» = come dice config.json (di serie no)
     colori: str = Form("no"),       # «si» = colori dalle foto, se il motore non li dà già (l'app del telefono se li fa da sola)
@@ -444,6 +446,8 @@ async def create(
         "occhi": None if (o := occhi.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "bocca": None if (o := bocca.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "naso": None if (o := naso.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
+        "orecchie": None if (o := orecchie.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
+        "peli": None if (o := peli.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "fisionomia": None if (o := fisionomia.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "viso_stampa": None if (o := viso_stampa.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "step": "In coda", "progress": 0.0,
@@ -724,9 +728,9 @@ banchi = officina.installa(app, CFG, ENGINES, JOBS.parent / "officina", lavoro_p
 
 @app.post("/api/jobs/{jid}/rifai")
 async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), colori: str = Form("no"), viste: str = Form(""), occhi: str = Form(""),
-                bocca: str = Form(""), naso: str = Form(""), fisionomia: str = Form(""), viso_stampa: str = Form(""), files: list[UploadFile] = File([])):
+                bocca: str = Form(""), naso: str = Form(""), orecchie: str = Form(""), peli: str = Form(""), fisionomia: str = Form(""), viso_stampa: str = Form(""), files: list[UploadFile] = File([])):
     """Sul modello già pronto, che resta se qualcosa va storto: teste a parte, mani a parte, colori dalle foto (con altre foto, se arrivano).
-    [occhi], [bocca], [naso], [fisionomia] = «si» o «no»: rimette o toglie gli occhi a strati, la bocca vera, il naso vero o le proporzioni della foto, dal modello a colori;
+    [occhi], [bocca], [naso], [orecchie], [peli], [fisionomia] = «si» o «no»: rimette o toglie gli occhi a strati, la bocca vera, il naso vero, le orecchie vere, capelli e barba a ciocche o le proporzioni della foto, dal modello a colori;
     [viso_stampa] = li mette o li toglie dal modello da stampare."""
     j = jobs.get(jid)
     if not j or not j.get("result"):
@@ -752,6 +756,10 @@ async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), color
         j["bocca"] = bocca == "si"
     if naso in ("si", "no"):
         j["naso"] = naso == "si"
+    if orecchie in ("si", "no"):
+        j["orecchie"] = orecchie == "si"
+    if peli in ("si", "no"):
+        j["peli"] = peli == "si"
     if fisionomia in ("si", "no"):
         j["fisionomia"] = fisionomia == "si"
     if viso_stampa in ("si", "no"):
@@ -1120,7 +1128,7 @@ def senza_lastra(jid, c, d, mesh):
 
 
 def occhi_su(j, r) -> list:
-    """Il modello a colori da guardare: pelle senza puntini, viso nelle proporzioni della foto (fisionomia.py), occhi a strati (occhi.py), bocca e naso veri (bocca.py, naso.py). Quello da stampare è a parte
+    """Il modello a colori da guardare: pelle senza puntini, viso nelle proporzioni della foto (fisionomia.py), occhi a strati (occhi.py), bocca, naso e orecchie veri (bocca.py, naso.py, orecchie.py), capelli e barba a ciocche (peli.py). Quello da stampare è a parte
     (viso_in_stampa). Torna gli avvisi."""
     d, strati, bocca, naso = jdir(j["id"]), j.get("occhi"), j.get("bocca"), j.get("naso")
     dst, fatto, note = d / "modello_colori.glb", d / "occhi.glb", d / "occhi.json"
@@ -1129,15 +1137,16 @@ def occhi_su(j, r) -> list:
     strati, avvisi = CFG.get("occhi_a_strati", True) if strati is None else strati, []
     bocca = CFG.get("bocca_vera", True) if bocca is None else bocca
     naso = CFG.get("naso_vero", True) if naso is None else naso
+    orecchi, peli = (CFG.get(c, True) if j.get(k) is None else j[k] for k, c in (("orecchie", "orecchie_vere"), ("peli", "peli_veri")))
     forma = CFG.get("fisionomia_foto", True) if j.get("fisionomia") is None else j["fisionomia"]
     try:
         import hashlib
         import occhi
         import teste
-        if (strati or bocca or naso or forma) and (why := teste.manca()):
-            strati, bocca, naso, forma, avvisi = False, False, False, False, [f"Fisionomia, occhi, naso e bocca saltati: {why}"]
+        if (strati or bocca or naso or orecchi or peli or forma) and (why := teste.manca()):
+            strati, bocca, naso, orecchi, peli, forma, avvisi = False, False, False, False, False, False, [f"Fisionomia, occhi, naso, bocca, orecchie e capelli saltati: {why}"]
         with open(dst, "rb") as h:
-            segno = [hashlib.file_digest(h, "sha1").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha1(h.read()).hexdigest(), bool(strati), occhi.VERSIONE, bool(bocca), bool(naso), bool(forma)]
+            segno = [hashlib.file_digest(h, "sha1").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha1(h.read()).hexdigest(), bool(strati), occhi.VERSIONE, bool(bocca), bool(naso), bool(forma), bool(orecchi), bool(peli)]
         v = json.loads(note.read_text(encoding="utf-8")) if note.exists() else {}
         if v.get("segno") != segno:      # cambiando solo misura o base i colori sono gli stessi: non si rifà
             fatto.unlink(missing_ok=True)
@@ -1146,7 +1155,7 @@ def occhi_su(j, r) -> list:
                 vivo(j["id"])
                 if j["status"] == "running":
                     j.update(step=t, beat=time.time())
-            _, a, rap = occhi.rifai(dst, fatto, prepare_photo(d / j["inputs"][j["main"]]), dillo, strati=strati, con_bocca=bocca, con_naso=naso, con_forma=forma)
+            _, a, rap = occhi.rifai(dst, fatto, prepare_photo(d / j["inputs"][j["main"]]), dillo, strati=strati, con_bocca=bocca, con_naso=naso, con_forma=forma, con_orecchie=orecchi, con_peli=peli)
             v = {"segno": segno, "avvisi": a, "rapporto": rap}
             note.write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
         if fatto.exists():
@@ -1158,7 +1167,7 @@ def occhi_su(j, r) -> list:
             raise
         import traceback
         traceback.print_exc()
-        return avvisi + [f"Occhi, naso e bocca non riusciti ({str(e)[:120]}): resta il modello a colori del motore"]
+        return avvisi + [f"Occhi, naso, bocca, orecchie e capelli non riusciti ({str(e)[:120]}): resta il modello a colori del motore"]
 
 
 def fitti_agli_occhi(d, r, rapporto):

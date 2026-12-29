@@ -1,4 +1,4 @@
-bocca.bin, naso.bin e viso.bin sono ricavati da ICT-FaceKit (https://github.com/ICT-VGL/ICT-FaceKit) con tools/export_bocca.py, tools/export_naso.py e tools/export_viso.py.
+bocca.bin, naso.bin, orecchio.bin e viso.bin sono ricavati da ICT-FaceKit (https://github.com/ICT-VGL/ICT-FaceKit) con tools/export_bocca.py, tools/export_naso.py, tools/export_orecchio.py e tools/export_viso.py.
 
 MIT License
 
