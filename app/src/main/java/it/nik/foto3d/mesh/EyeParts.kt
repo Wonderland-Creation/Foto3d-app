@@ -23,7 +23,9 @@ import kotlin.math.tanh
 
 /** Come prende la luce un pezzo. [r], [g], [b] sono luce (lineari). */
 class EyeMaterial(val name: String, val r: Float = 1f, val g: Float = 1f, val b: Float = 1f, val alpha: Float = 1f, val rough: Float = .5f, val tex: Pixels? = null,
-                  val twoSided: Boolean = false, val glass: Float = 0f, val shine: Float = 1f, val dark: Boolean = false, val bump: Pixels? = null, val wet: Pixels? = null)
+                  val twoSided: Boolean = false, val glass: Float = 0f, val shine: Float = 1f, val dark: Boolean = false, val bump: Pixels? = null, val wet: Pixels? = null,
+                  /** Nel rosso di [wet] c'è quanta luce della stanza arriva: dentro una narice poca. */
+                  val shady: Boolean = false)
 
 /** Un pezzo nuovo, in mm con Y in su. [col] = luce per vertice. [center] = attorno a che punto gira; [on] = il pezzo di cui segue i movimenti. */
 class EyePiece(val name: String, val v: FloatArray, val f: IntArray, val nor: FloatArray, val mat: EyeMaterial, val uv: FloatArray? = null, val col: FloatArray? = null,

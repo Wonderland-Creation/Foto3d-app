@@ -67,13 +67,44 @@ internal class Subdivision(private val f: IntArray, val n: Int) {
     fun carry(a: IntArray) = IntArray(size) { if (it < n) a[it] else if (it < n + lo.size) a[lo[it - n]] else a[v[start[it - n - lo.size]]] }
 }
 
+/** Un file di stampo (bocca.bin, naso.bin): intestazione JSON e tabelle di numeri compresse. */
+internal class MoldFile(d: ByteArray) {
+    val head: JSONObject
+    private val b: ByteBuffer
+    private val where = HashMap<String, IntArray>()       // dove comincia ogni tabella, e quanti numeri ha
+
+    init {
+        require(d.size > 8 && d[0] == 'F'.code.toByte() && d[1] == 'D'.code.toByte()) { "non è un file di stampo" }
+        val k = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN).getInt(4); head = JSONObject(String(d, 8, k, Charsets.UTF_8))
+        val o = java.io.ByteArrayOutputStream(d.size * 3); val i = Inflater(); val t = ByteArray(1 shl 16); i.setInput(d, 8 + k, d.size - 8 - k)
+        while (!i.finished()) { val m = i.inflate(t); if (m == 0 && (i.needsInput() || i.needsDictionary())) break; o.write(t, 0, m) }
+        i.end(); b = ByteBuffer.wrap(o.toByteArray()).order(ByteOrder.LITTLE_ENDIAN)
+        val a = head.getJSONArray("tabelle"); var at = 0
+        for (x in 0 until a.length()) {
+            val r = a.getJSONArray(x); val s = r.getJSONArray(2); var q = 1; for (y in 0 until s.length()) q *= s.getInt(y)
+            where[r.getString(0)] = intArrayOf(at, q); at += q * r.getString(1).takeLast(1).toInt()
+        }
+    }
+
+    fun size(k: String) = where[k]!![1]
+    fun f(k: String): FloatArray { val (o, q) = where[k]!!; return FloatArray(q) { b.getFloat(o + it * 4) } }
+    fun s(k: String): IntArray { val (o, q) = where[k]!!; return IntArray(q) { b.getShort(o + it * 2).toInt() } }
+    fun u(k: String): IntArray { val (o, q) = where[k]!!; return IntArray(q) { b.get(o + it).toInt() and 255 } }
+
+    /** Quanto ogni posa e ogni somiglianza spostano i [n] punti (nel file ci sono le differenze da un punto all'altro). */
+    fun shapes(n: Int): FloatArray {
+        val a = s("forme"); val k = head.getDouble("scala").toFloat(); val o = FloatArray(a.size)
+        for (m in 0 until a.size / (n * 3)) { val c = ShortArray(3); for (i in 0 until n) for (q in 0..2) { val x = (m * n + i) * 3 + q; c[q] = (c[q] + a[x]).toShort(); o[x] = c[q] * k } }
+        return o
+    }
+}
+
 /**
  * Lo stampo della bocca (assets/bocca/bocca.bin, lo stesso file del PC): la forma media di scansioni vere, cioè labbra, interno, denti uno per uno, gengive e
  * lingua, con le pose che può prendere. Viene da ICT-FaceKit (USC ICT, licenza MIT). Centimetri, Y in su.
  */
-internal class MouthMold private constructor(j: JSONObject, body: ByteArray) {
-    private val b = ByteBuffer.wrap(body).order(ByteOrder.LITTLE_ENDIAN)
-    private val where = HashMap<String, IntArray>()       // dove comincia ogni tabella, e quanti numeri ha
+internal class MouthMold private constructor(private val file: MoldFile) {
+    private val j = file.head
     val poses: List<String>
     val wide = j.getDouble("larga")
     val nose = j.getInt("naso")
@@ -81,18 +112,13 @@ internal class MouthMold private constructor(j: JSONObject, body: ByteArray) {
     val eyes: Double
 
     init {
-        val t = j.getJSONArray("tabelle"); var o = 0
-        for (i in 0 until t.length()) {
-            val r = t.getJSONArray(i); val s = r.getJSONArray(2); var q = 1; for (x in 0 until s.length()) q *= s.getInt(x)
-            where[r.getString(0)] = intArrayOf(o, q); o += q * r.getString(1).takeLast(1).toInt()
-        }
         poses = j.getJSONArray("pose").let { a -> List(a.length()) { a.getString(it) } }
         val e = j.getJSONArray("occhi"); eyes = sqrt((0..2).sumOf { c -> val d = e.getJSONArray(0).getDouble(c) - e.getJSONArray(1).getDouble(c); d * d })
     }
 
-    private fun f(k: String): FloatArray { val (o, q) = where[k]!!; return FloatArray(q) { b.getFloat(o + it * 4) } }
-    private fun s(k: String): IntArray { val (o, q) = where[k]!!; return IntArray(q) { b.getShort(o + it * 2).toInt() } }
-    private fun u(k: String): IntArray { val (o, q) = where[k]!!; return IntArray(q) { b.get(o + it).toInt() and 255 } }
+    private fun f(k: String) = file.f(k)
+    private fun s(k: String) = file.s(k)
+    private fun u(k: String) = file.u(k)
 
     val P = f("P"); val n = P.size / 3
     private val F = s("F")
@@ -103,14 +129,9 @@ internal class MouthMold private constructor(j: JSONObject, body: ByteArray) {
     val handI = u("man_i"); val handW = s("man_w").let { a -> FloatArray(a.size) { (a[it] and 0xffff) / 65535f } }
     val edgeAt = f("bordo_f"); val lineAt = f("rima_f"); val upper = f("alto_c").let { a -> BooleanArray(a.size) { a[it] >= 0 } }
     val rings = s("anelli"); private val edgeR = f("bordo_r"); private val lineR = f("rima_r")
-    val many = where["forme"]!![1] / P.size
+    val many = file.size("forme") / P.size
     /** Quanto ogni posa e ogni somiglianza spostano i punti. */
-    val shapes: FloatArray
-
-    init {
-        val a = s("forme"); val k = j.getDouble("scala").toFloat(); shapes = FloatArray(a.size)
-        for (m in 0 until many) { val c = ShortArray(3); for (i in 0 until n) for (q in 0..2) { val x = (m * n + i) * 3 + q; c[q] = (c[q] + a[x]).toShort(); shapes[x] = c[q] * k } }
-    }
+    val shapes = file.shapes(n)
     /** Quello che non scende con la mandibola. */
     val still = poses.indexOf("jawOpen").let { m -> BooleanArray(n) { i -> val x = (m * n + i) * 3; sqrt(shapes[x] * shapes[x] + shapes[x + 1] * shapes[x + 1] + shapes[x + 2] * shapes[x + 2]) < .05f } }
 
@@ -149,15 +170,7 @@ internal class MouthMold private constructor(j: JSONObject, body: ByteArray) {
     @PublishedApi internal val lineR0 get() = lineR
 
     companion object {
-        fun read(d: ByteArray): MouthMold {
-            require(d.size > 8 && d[0] == 'F'.code.toByte() && d[1] == 'D'.code.toByte()) { "bocca.bin non è lo stampo della bocca" }
-            val k = ByteBuffer.wrap(d).order(ByteOrder.LITTLE_ENDIAN).getInt(4)
-            val j = JSONObject(String(d, 8, k, Charsets.UTF_8)); val o = java.io.ByteArrayOutputStream(d.size * 3); val i = Inflater(); val b = ByteArray(1 shl 16)
-            i.setInput(d, 8 + k, d.size - 8 - k)
-            while (!i.finished()) { val m = i.inflate(b); if (m == 0 && (i.needsInput() || i.needsDictionary())) break; o.write(b, 0, m) }
-            i.end()
-            return MouthMold(j, o.toByteArray())
-        }
+        fun read(d: ByteArray) = MouthMold(MoldFile(d))
     }
 }
 
@@ -262,7 +275,7 @@ internal object MouthFit {
     }
 
     /** min ½xᵀAx − bᵀx fra [lo] e [hi]: si risolve per quelli liberi, chi esce si ferma al limite, chi al limite tirerebbe indietro torna libero. */
-    private fun bounded(A: Array<DoubleArray>, b: DoubleArray, lo: DoubleArray, hi: DoubleArray, x: DoubleArray): DoubleArray {
+    fun bounded(A: Array<DoubleArray>, b: DoubleArray, lo: DoubleArray, hi: DoubleArray, x: DoubleArray): DoubleArray {
         val n = b.size; val held = IntArray(n)             // −1 al limite di sotto, 1 a quello di sopra
         for (round in 0 until 400) {
             val free = (0 until n).filter { held[it] == 0 }

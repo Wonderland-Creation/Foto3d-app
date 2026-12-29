@@ -2946,6 +2946,15 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var realMouth by mutableStateOf(prefs.getBoolean("realMouth", true))
         private set
     fun updateRealMouth(v: Boolean) { realMouth = v; prefs.edit().putBoolean("realMouth", v).apply() }
+    /** Naso vero (punta e ali con la forma della foto, narici cave, pori) nei modelli a colori, del computer e del telefono. */
+    var realNose by mutableStateOf(prefs.getBoolean("realNose", true))
+        private set
+    fun updateRealNose(v: Boolean) { realNose = v; prefs.edit().putBoolean("realNose", v).apply() }
+    /** Le parti del viso accese in Opzioni, a parole: «occhi, naso e bocca veri». */
+    val faceParts: String get() {
+        val a = listOfNotNull(if (layeredEyes) "occhi" else null, if (realNose) "naso" else null, if (realMouth) "bocca" else null)
+        return when { a.size > 1 -> a.dropLast(1).joinToString(", ") + " e " + a.last() + " veri"; realNose -> "naso vero"; realMouth -> "bocca vera"; else -> "occhi veri" }
+    }
     /** Vale la scelta fatta quando il lavoro è partito: cambiarla dopo non tocca i lavori in coda né quelli finiti. */
     private fun headsMode(id: String) = jobs[id]?.heads ?: headsPick
     private fun headsOn(id: String) = headsMode(id) != "no"
@@ -3931,12 +3940,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val dir = store.dir(id)
         res.mesh.save(File(dir, "preview.bin"))
         MeshIO.writeStl(res.mesh, File(dir, "modello.stl"))
-        // occhi e bocca veri: in un GLB a parte, il modello da stampare non cambia
+        // occhi, naso e bocca veri: in un GLB a parte, il modello da stampare non cambia
         dropFaces(id)
         if (realFaces) runCatching { makeEyes(id, res.mesh) { s -> showP(s, 0.95f) } }.onFailure {
             if (it is CancellationException || it is Stop.Stopped) throw it
             report.put("errore_occhi", it.message ?: it.javaClass.simpleName)
-        }.getOrNull()?.let { notesExtra.add("$it. Si vede in Esporta → «Con occhi e bocca veri».") }
+        }.getOrNull()?.let { notesExtra.add("$it. Si vede in Esporta → «Con $faceParts».") }
         // capelli a parte: triangoli dei capelli dipinti per il filamento 2 nel 3MF (serve il segmentatore dei capelli)
         val hair = if (pc != null && HairSegmenter.available(ctx)) runCatching {
             showP("Capelli a parte…", 0.97f)
@@ -4095,7 +4104,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val extra = (if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()) +
                     ("teste_a_parte" to headsMode(id)) + ("occhi" to if (layeredEyes) "si" else "no") +
-                    ("bocca" to if (realMouth) "si" else "no")
+                    ("bocca" to if (realMouth) "si" else "no") + ("naso" to if (realNose) "si" else "no")
                 if (attempt > 1 && j.engine.startsWith("pc:")) findPc(false)
                 rid = remote(j.engine).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask, key) { p ->
                     Stop.check()
@@ -4374,10 +4383,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    // ------------------------------------------------------------------ occhi e bocca fatti dal telefono
-    private val realFaces get() = layeredEyes || realMouth
+    // ------------------------------------------------------------------ occhi, naso e bocca fatti dal telefono
+    private val realFaces get() = layeredEyes || realMouth || realNose
     /** Il modello coi pezzi scelti in Opzioni: un nome per ogni scelta, così cambiandola si rifà. */
-    private fun faceFile(id: String) = store.file(id, FACES + (if (layeredEyes) "_occhi" else "") + (if (realMouth) "_bocca" else "") + ".glb")
+    private fun faceFile(id: String) = store.file(id, FACES + (if (layeredEyes) "_occhi" else "") + (if (realMouth) "_bocca" else "") + (if (realNose) "_naso" else "") + ".glb")
     private fun dropFaces(id: String) { store.dir(id).listFiles()?.forEach { if (it.name.startsWith(FACES) || it.name == "modello_occhi.glb") it.delete() } }
     private fun pixels(b: Bitmap): Pixels {
         val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
@@ -4388,17 +4397,18 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun jpeg(p: Pixels): ByteArray = java.io.ByteArrayOutputStream().also { o ->
         Bitmap.createBitmap(p.argb, p.w, p.h, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.JPEG, 95, o) }.toByteArray()
 
-    /** [m] con occhi e bocca veri, o null se non si può: senza colori, senza gli aiuti (i punti del viso), nessun viso, o spenti in Opzioni. */
+    /** [m] con occhi, naso e bocca veri, o null se non si può: senza colori, senza gli aiuti (i punti del viso), nessun viso, o spenti in Opzioni. */
     private fun layered(m: Mesh, photo: Bitmap?, sharp: ((FloatArray, FloatArray) -> FloatArray)? = null, show: (String) -> Unit): LayeredEyes.Result? {
         if (m.col == null || !depthEng.hasLandmarks || !realFaces) return null
         val mouth: (() -> ByteArray)? = if (realMouth) ({ ctx.assets.open("bocca/bocca.bin").use { it.readBytes() } }) else null
+        val nose: (() -> ByteArray)? = if (realNose) ({ ctx.assets.open("naso/naso.bin").use { it.readBytes() } }) else null
         return Landmarks(ctx, depthEng.faceTask, depthEng.handTask).facesMany(6) { faces ->
-            LayeredEyes.build(m, photo?.let(::pixels), { p -> val b = Bitmap.createBitmap(p.argb, p.w, p.h, Bitmap.Config.ARGB_8888); faces(b).also { b.recycle() } }, sharp, mouth, layeredEyes) { s, _ -> show(s) }
+            LayeredEyes.build(m, photo?.let(::pixels), { p -> val b = Bitmap.createBitmap(p.argb, p.w, p.h, Bitmap.Config.ARGB_8888); faces(b).also { b.recycle() } }, sharp, mouth, layeredEyes, nose) { s, _ -> show(s) }
         }?.takeIf { it.changed }
     }
     private fun mainPhotoOf(id: String): Bitmap? = store.file(id, "input_0.jpg").takeIf { it.exists() }?.let { runCatching { Segmenter.decode(it, 2048) }.getOrNull() }
 
-    /** Scrive il modello con occhi e bocca veri nella cartella del lavoro. Ritorna cosa ha fatto, null se non c'era niente da fare. */
+    /** Scrive il modello con occhi, naso e bocca veri nella cartella del lavoro. Ritorna cosa ha fatto, null se non c'era niente da fare. */
     private fun makeEyes(id: String, m: Mesh, show: (String) -> Unit): String? {
         val r = layered(m, mainPhotoOf(id), show = show) ?: return null
         LayeredGlb.write(r, faceFile(id), jobs[id]?.name ?: "Modello", encode = ::jpeg)
@@ -4413,14 +4423,14 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }.getOrDefault(false)
 
-    /** Si possono fare qui gli occhi e la bocca di questo modello? No se li ha già fatti il computer, o se il modello è senza colori. */
+    /** Si possono fare qui occhi, naso e bocca di questo modello? No se li ha già fatti il computer, o se il modello è senza colori. */
     fun canEyes(id: String): Boolean {
         val f = store.file(id, "preview.bin")
         if (!realFaces || !depthEng.hasLandmarks || !f.exists() || jobs[id]?.status != "done") return false
         if (store.file(id, SKIN).let { it.exists() && skinHasEyes(it) }) return false
         return runCatching { java.io.RandomAccessFile(f, "r").use { it.seek(12); it.read() == 1 } }.getOrDefault(false)      // Mesh.save: 1 = coi colori
     }
-    /** Apre nel visore (o invia, con [share]) il modello con occhi e bocca veri; se manca o il modello è cambiato, prima lo fa. */
+    /** Apre nel visore (o invia, con [share]) il modello con occhi, naso e bocca veri; se manca o il modello è cambiato, prima lo fa. */
     fun openEyes(id: String, share: ((Intent) -> Unit)? = null) {
         if (exportBusy) return
         exportBusy = true
@@ -4431,11 +4441,11 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     dropFaces(id)
                     makeEyes(id, Mesh.load(src)) { s -> viewModelScope.launch(Dispatchers.Main) { toast = s } }
                 }
-                if (out.exists()) null else "Su questo modello non trovo un viso con occhi o bocca da rifare: resta com'è."
+                if (out.exists()) null else "Su questo modello non trovo un viso da rifare: resta com'è."
             } catch (e: CancellationException) { throw e } catch (e: Throwable) {
-                if (e is OutOfMemoryError) "Memoria del telefono piena: chiudi qualche app e riprova." else "Occhi e bocca non riusciti: ${e.message}"
+                if (e is OutOfMemoryError) "Memoria del telefono piena: chiudi qualche app e riprova." else "Viso non riuscito: ${e.message}"
             }
-            val intent = if (err == null && share != null) runCatching { shareFile(id, out, "model/gltf-binary", "Invia GLB con occhi e bocca a…") }.getOrNull() else null
+            val intent = if (err == null && share != null) runCatching { shareFile(id, out, "model/gltf-binary", "Invia GLB con $faceParts a…") }.getOrNull() else null
             withContext(Dispatchers.Main) {
                 exportBusy = false
                 if (err != null) toast = err else if (share != null) intent?.let(share) else openViewerFile(out, "${jobs[id]?.let { safeName(it) } ?: "modello"}_viso.glb")
@@ -5098,7 +5108,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                         Bitmap.createBitmap(at.argb, size, size, Bitmap.Config.ARGB_8888).compress(Bitmap.CompressFormat.PNG, 100, bo)
                     }.toByteArray()
                     val f = store.file(id, "modello${if (faces != null) "_${faces / 1000}k" else ""}${if (whiteFinish) "_bianco" else ""}.glb")
-                    // occhi e bocca veri anche qui: la pelle nuova prende i colori dalla foto, come la texture
+                    // occhi, naso e bocca veri anche qui: la pelle nuova prende i colori dalla foto, come la texture
                     val eyes = if (realFaces && !whiteFinish) runCatching { layered(m, mainPhotoOf(id), fromPhoto) { s -> viewModelScope.launch(Dispatchers.Main) { toast = s } } }.getOrNull() else null
                     if (eyes != null) LayeredGlb.write(eyes, f, j.name, at, png, ::jpeg) else Textured.writeGlb(m, at, png, f, j.name)
                     val intent = shareFile(id, f, "model/gltf-binary", "Invia GLB con texture (${m.tCount / 1000}k facce) a…")
@@ -5310,7 +5320,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         }
     }
 
-    /** Il GLB del modello pulito: se c'è un viso, occhi e bocca veri si rimettono sulla superficie nuova. Ritorna cosa ha fatto. */
+    /** Il GLB del modello pulito: se c'è un viso, occhi, naso e bocca veri si rimettono sulla superficie nuova. Ritorna cosa ha fatto. */
     private fun colorGlb(m: Mesh, f: File, name: String, photo: Uri?, show: (String) -> Unit): String? {
         val r = if (realFaces) runCatching { layered(m, photo?.let { runCatching { Segmenter.decode(ctx, it, 2048) }.getOrNull() }, show = show) }.getOrNull() else null
         if (r != null && runCatching { LayeredGlb.write(r, f, name, encode = ::jpeg) }.isSuccess) return "Nel GLB: ${r.note!!.replaceFirstChar { it.lowercase() }}."
@@ -5650,7 +5660,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         const val HEAD_RES = 193
         /** Il modello a colori nel risultato del server (post.finish). */
         private const val SKIN = "modello_colori.glb"
-        /** Modello a colori con occhi e bocca veri, fatto dal telefono. */
+        /** Modello a colori con occhi, naso e bocca veri, fatto dal telefono. */
         private const val FACES = "modello_viso"
         /** Bianco PLA: non 1.0, altrimenti in luce piena il modello «brucia» e non si leggono i dettagli. */
         const val WHITE = 0.93f

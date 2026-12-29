@@ -132,6 +132,13 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   nelle mappe. Se è aperta ci sono denti uno per uno, gengive, lingua, palato e fondo. Una bocca coperta (fiori, mano, mascherina) resta com'era: lo dicono quanto
   sporge e il colore nella foto. L'app fa lo stesso da sola sui modelli del telefono (`RealMouth.kt`, `MouthShape.kt`, `MouthPhoto.kt`): chi cambia una misura qui la cambia
   anche là, e `app/src/main/assets/bocca/bocca.bin` dev'essere una copia di `bocca.bin`. STL e 3MF non cambiano. Si spegne con `"bocca_vera": false` in config.json, per un lavoro con `bocca=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `bocca=si` o `no`.
+- `naso.py`: **naso vero** nel modello a colori, nello stesso giro di occhi e bocca (circa 8 secondi in più) e prima della bocca, che si ferma dove comincia lui. La forma è
+  quella media di scansioni vere (`naso.bin`, da ICT-FaceKit: dorso, punta, ali, columella e due narici cave) con le forme che può prendere: i punti del viso dicono dove
+  stanno ali, punta e narici, la superficie del modello quanto sporgono. Il naso sporge, quindi prima si ricava da dove è stata scattata la foto: senza, punta e narici
+  finivano un paio di millimetri più su. L'apertura di ogni narice si legge nella foto, una per una. Colori dalla foto alla luce del modello; pori, lucido e ombra dentro le
+  narici stanno nelle mappe. Un naso coperto, troppo di lato o che non è di persona resta com'era. L'app fa lo stesso da sola sui modelli del telefono (`RealNose.kt`,
+  `NoseShape.kt`): chi cambia una misura qui la cambia anche là, e `app/src/main/assets/naso/naso.bin` dev'essere una copia di `naso.bin`. STL e 3MF non cambiano. Si spegne
+  con `"naso_vero": false` in config.json, per un lavoro con `naso=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `naso=si` o `no`.
 - `facce.py`: via i puntini scuri dalla pelle di TRELLIS.2. Il motore fa un guscio a due pareti distanti pochi decimi e dove si toccano la normale è quella della parete
   interna; si rifanno solo quelle sbagliate, senza spostare niente.
 - `stampa.py`: preparazione alla stampa, `POST /api/officina/{id}/stampa` con `che` = `teste` (staccate col perno, gioco 0,2 mm),
@@ -176,5 +183,5 @@ Motori «a comando» nella sezione `engines` (il formato del vecchio server del 
 Il resto: `nome`, `porta` (Mac 8000, PC 8010), `lavori`, `mobile_dir`, `postprocess.default_max_mm`.
 
 ## Prova
-`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_occhi.py`: gli occhi a strati sulla testa dell'app. `python prova/prova_bocca.py`: la bocca vera, chiusa, aperta e coperta. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_stampa.py`: perni, tagli, busto, 3MF. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
+`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_occhi.py`: gli occhi a strati sulla testa dell'app. `python prova/prova_bocca.py`: la bocca vera, chiusa, aperta e coperta. `python prova/prova_naso.py`: il naso vero, le narici, il punto di vista della foto e quando non si deve fare. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_stampa.py`: perni, tagli, busto, 3MF. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
 macOS, Windows e Linux a ogni modifica della cartella `server`.

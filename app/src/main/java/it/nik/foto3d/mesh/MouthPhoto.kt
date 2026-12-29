@@ -181,20 +181,21 @@ internal object MouthPhoto {
 
     const val HIDDEN = -.13; const val PLAIN = .15
 
+    /** Il rapporto fra rosso e verde (logaritmo) nel quadrato di [r] pixel attorno a un punto della foto. */
+    fun red(im: Pixels, x: Float, y: Float, r: Int): Double? {
+        val cx = x.toInt(); val cy = y.toInt(); if (cx !in r until im.w - r || cy !in r until im.h - r) return null; var a = 0f; var b = 0f; var n = 0
+        for (j in cy - r..cy + r) for (i in cx - r..cx + r) { val c = im.argb[j * im.w + i]; a += toLight(((c shr 16) and 255) / 255f); b += toLight(((c shr 8) and 255) / 255f); n++ }
+        return ln((a / n + .012) / (b / n + .012))
+    }
+
     /**
      * Quanto le labbra nella foto sono più rosse della pelle. Misurato il 29/12/2026: da −0,05 (controsole) a +0,53 su cinque bocche vere, −0,22 su un mazzo di
      * fiori. Sotto [HIDDEN] al posto della bocca c'è altro (fiori, una mascherina, un bicchiere); sopra [PLAIN] le labbra si vedono di sicuro. In mezzo può
      * esserci una mano, che ha il colore della pelle: quella la dice quanto sporge.
      */
     fun redder(f: FloatArray, im: Pixels): Double {
-        val W = far(f, 61, 291); val r = max(1, (W * .02).toInt())
-        fun red(x: Double, y: Double): Double? {
-            val cx = x.toInt(); val cy = y.toInt(); if (cx !in r until im.w - r || cy !in r until im.h - r) return null; var a = 0f; var b = 0f; var n = 0
-            for (j in cy - r..cy + r) for (i in cx - r..cx + r) { val c = im.argb[j * im.w + i]; a += toLight(((c shr 16) and 255) / 255f); b += toLight(((c shr 8) and 255) / 255f); n++ }
-            return ln((a / n + .012) / (b / n + .012))
-        }
-        val lips = ArrayList<Double>(); val skin = HIGH.toList().mapNotNull { red(f[it * 3].toDouble(), f[it * 3 + 1].toDouble()) }
-        for (l in 0..1) for (j in 2..8) for (t in doubleArrayOf(.3, .5, .7)) { val a = EDGE[l][j]; val b = LINE[l][j]; red(f[a * 3] * (1 - t) + f[b * 3] * t, f[a * 3 + 1] * (1 - t) + f[b * 3 + 1] * t)?.let { lips.add(it) } }
+        val r = max(1, (far(f, 61, 291) * .02).toInt()); val lips = ArrayList<Double>(); val skin = HIGH.toList().mapNotNull { red(im, f[it * 3], f[it * 3 + 1], r) }
+        for (l in 0..1) for (j in 2..8) for (t in floatArrayOf(.3f, .5f, .7f)) { val a = EDGE[l][j]; val b = LINE[l][j]; red(im, f[a * 3] * (1 - t) + f[b * 3] * t, f[a * 3 + 1] * (1 - t) + f[b * 3 + 1] * t, r)?.let { lips.add(it) } }
         return if (lips.size > 20 && skin.size > 5) Fields.median(lips.toDoubleArray()) - Fields.median(skin.toDoubleArray()) else 0.0
     }
 
@@ -223,32 +224,36 @@ internal object MouthPhoto {
     }
 
     /**
-     * Dove cade nella foto ogni punto della bocca posata [P] (testa raddrizzata). Il modello non ha la profondità della foto, quindi il posto si corregge coi
+     * Dove cade nella foto ogni punto della bocca (o del naso) posata [P] (testa raddrizzata). Il modello non ha la profondità della foto, quindi il posto si corregge coi
      * punti del viso che si conoscono in tutti e due.
      */
-    class Lens(private val m: Plane, val R: DoubleArray, private val cx: Double, private val cy: Double, private val W: Double, private val fix: Array<FloatArray>) {
+    class Lens(val look: DoubleArray, private val cx: Double, private val cy: Double, private val W: Double, private val fix: Array<FloatArray>, private val plain: (Double, Double, Double, Int) -> Double) {
         fun x(X: Double, Y: Double, Z: Double) = at(X, Y, Z, 0)
         fun y(X: Double, Y: Double, Z: Double) = at(X, Y, Z, 1)
-        fun plain(X: Double, Y: Double, Z: Double, c: Int): Double {
-            val a = X - m.tx; val b = Y - m.ty; val u = (m.c * a + m.n * b) / m.s; val v = (-m.n * a + m.c * b) / m.s; val z = Z / m.s
-            return if (c == 0) u * R[0] + v * R[3] + z * R[6] else -(u * R[1] + v * R[4] + z * R[7])
-        }
         private fun at(X: Double, Y: Double, Z: Double, c: Int) = plain(X, Y, Z, c) + Fields.at(fix[c], N, N, ((X - cx) / W + 1.1) / 2.2 * (N - 1), ((Y - cy) / W + 1.1) / 2.2 * (N - 1))
         companion object { const val N = 48 }
     }
 
     fun lens(ph: EyeFaces.InPhoto, m: Plane, qm: DoubleArray, P: DoubleArray, nor: FloatArray, W: Double): Lens? {
-        val f = ph.px; val R = EyeFaces.upright(shape(f)); val cx = ALL.sumOf { qm[it * 3] } / ALL.size; val cy = ALL.sumOf { qm[it * 3 + 1] } / ALL.size
-        val base = Lens(m, R, cx, cy, W, Array(2) { FloatArray(Lens.N * Lens.N) }); val X = ArrayList<DoubleArray>()        // x, y, quanto manca in x e in y
+        val R = EyeFaces.upright(shape(ph.px)); val cx = ALL.sumOf { qm[it * 3] } / ALL.size; val cy = ALL.sumOf { qm[it * 3 + 1] } / ALL.size
+        return lens(ph.px, qm, P, nor, W, cx, cy, 1.05, .35 * hypot(ph.flat[61 * 3] - ph.flat[291 * 3], ph.flat[61 * 3 + 1] - ph.flat[291 * 3 + 1]), doubleArrayOf(R[2], R[5], R[8])) { X, Y, Z, c ->
+            val a = X - m.tx; val b = Y - m.ty; val u = (m.c * a + m.n * b) / m.s; val v = (-m.n * a + m.c * b) / m.s; val z = Z / m.s
+            if (c == 0) u * R[0] + v * R[3] + z * R[6] else -(u * R[1] + v * R[4] + z * R[7])
+        }
+    }
+
+    /** [plain] = dove cadrebbe un punto senza correzioni; [reach] = fin dove si guardano i punti noti, [lim] = quanto possono mancare in pixel; [look] = verso la macchina. */
+    fun lens(f: FloatArray, qm: DoubleArray, P: DoubleArray, nor: FloatArray, W: Double, cx: Double, cy: Double, reach: Double, lim: Double, look: DoubleArray, plain: (Double, Double, Double, Int) -> Double): Lens? {
+        val X = ArrayList<DoubleArray>()        // x, y, quanto manca in x e in y
         for (k in 0 until 468) {
-            val x = qm[k * 3]; val y = qm[k * 3 + 1]; if (hypot(x - cx, y - cy) >= 1.05 * W) continue
+            val x = qm[k * 3]; val y = qm[k * 3 + 1]; if (!(hypot(x - cx, y - cy) < reach * W)) continue
             var d = 1e30; var z = 0.0           // la quota di ogni punto noto è quella della bocca posata lì accanto
             for (i in 0 until P.size / 3) if (nor[i * 3 + 2] > .05f) { val a = P[i * 3] - x; val b = P[i * 3 + 1] - y; val e = a * a + b * b; if (e < d) { d = e; z = P[i * 3 + 2] } }
-            if (d < (.04 * W) * (.04 * W)) X.add(doubleArrayOf(x, y, f[k * 3] - base.plain(x, y, z, 0), f[k * 3 + 1] - base.plain(x, y, z, 1)))
+            if (d < (.04 * W) * (.04 * W)) X.add(doubleArrayOf(x, y, f[k * 3] - plain(x, y, z, 0), f[k * 3 + 1] - plain(x, y, z, 1)))
         }
         if (X.size < 25) return null
         val ax = Fields.median(DoubleArray(X.size) { X[it][2] }); val ay = Fields.median(DoubleArray(X.size) { X[it][3] })
-        val lim = .35 * hypot(ph.flat[61 * 3] - ph.flat[291 * 3], ph.flat[61 * 3 + 1] - ph.flat[291 * 3 + 1]); val g = X.filter { hypot(it[2] - ax, it[3] - ay) < lim }; val n = g.size
+        val g = X.filter { hypot(it[2] - ax, it[3] - ay) < lim }; val n = g.size
         if (n < 12) return null
         // lamina sottile (thin plate) con un filo di levigatura
         fun u(a: Double, b: Double): Double { val r2 = a * a + b * b; return if (r2 < 1e-18) 0.0 else .5 * r2 * ln(r2) }
@@ -258,6 +263,20 @@ internal object MouthPhoto {
             val w = Fields.solve(A, DoubleArray(n + 3) { if (it < n) g[it][2 + c] else 0.0 }); val N = Lens.N
             FloatArray(N * N) { val x = -1.1 + 2.2 * (it % N) / (N - 1); val y = -1.1 + 2.2 * (it / N) / (N - 1); var v = w[n] + w[n + 1] * x + w[n + 2] * y; for (i in 0 until n) v += w[i] * u(x - px[i], y - py[i]); v.toFloat() }
         }
-        return Lens(m, R, cx, cy, W, fix)
+        return Lens(look, cx, cy, W, fix, plain)
+    }
+
+    /** I colori della foto (luce) sui pixel [on] di una texture [w]×[h], e se cadono dentro. */
+    class Shot(val c: Array<FloatArray>, val ok: BooleanArray)
+
+    /** [at] = dove cade nella foto un pixel della texture (x, y); [dens] = pixel della foto per pixel della texture. */
+    fun read(photo: Pixels, on: BooleanArray, w: Int, h: Int, dens: Double, at: (Int, Int) -> Double): Shot? {
+        val nn = w * h; val u = FloatArray(nn) { -1e6f }; val v = FloatArray(nn) { -1e6f }; Fields.par(h) { j -> for (k in j * w until (j + 1) * w) if (on[k]) { u[k] = at(k, 0).toFloat(); v[k] = at(k, 1).toFloat() } }
+        var x0 = 1e9f; var x1 = -1e9f; var y0 = 1e9f; var y1 = -1e9f; for (k in 0 until nn) if (on[k]) { x0 = min(x0, u[k]); x1 = max(x1, u[k]); y0 = min(y0, v[k]); y1 = max(y1, v[k]) }
+        val i0 = max(0, floor(x0).toInt() - 4); val j0 = max(0, floor(y0).toInt() - 4); val i1 = min(photo.w, ceil(x1).toInt() + 5); val j1 = min(photo.h, ceil(y1).toInt() + 5); if (i1 - i0 < 16 || j1 - j0 < 12) return null
+        // con la foto molto più fitta della texture si legge già media; ogni pixel del pezzo vale [q] pixel della foto
+        val q = max(1.0, dens / 1.6); val t = tile(photo, i0.toDouble(), j0.toDouble(), q, max(2, ((i1 - i0) / q).toInt()), max(2, ((j1 - j0) / q).toInt())); val lin = Array(3) { c -> FloatArray(t.c[c].size) { toLight(t.c[c][it].coerceIn(0f, 1f)) } }
+        val o = Array(3) { FloatArray(nn) }; Fields.par(h) { j -> for (k in j * w until (j + 1) * w) if (on[k]) for (c in 0..2) o[c][k] = Fields.at(lin[c], t.w, t.h, (u[k] - t.x0) / q, (v[k] - t.y0) / q) }
+        return Shot(o, BooleanArray(nn) { on[it] && u[it] > i0 + 1 && v[it] > j0 + 1 && u[it] < i1 - 2 && v[it] < j1 - 2 })
     }
 }

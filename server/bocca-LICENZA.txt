@@ -1,4 +1,4 @@
-bocca.bin è ricavato da ICT-FaceKit (https://github.com/ICT-VGL/ICT-FaceKit) con tools/export_bocca.py.
+bocca.bin e naso.bin sono ricavati da ICT-FaceKit (https://github.com/ICT-VGL/ICT-FaceKit) con tools/export_bocca.py e tools/export_naso.py.
 
 MIT License
 

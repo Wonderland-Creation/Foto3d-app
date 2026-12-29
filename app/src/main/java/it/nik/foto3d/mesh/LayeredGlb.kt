@@ -76,7 +76,7 @@ object LayeredGlb {
         fun material(e: EyeMaterial) = known.getOrPut(e) {
             val p = linkedMapOf<String, Any>("baseColorFactor" to listOf(e.r, e.g, e.b, e.alpha), "metallicFactor" to 0, "roughnessFactor" to e.rough)
             if (e.tex != null) p["baseColorTexture"] = texture(encode(e.tex))
-            if (e.wet != null) p["metallicRoughnessTexture"] = texture(encode(e.wet))
+            val wet = e.wet?.let { texture(encode(it)) }; if (wet != null) p["metallicRoughnessTexture"] = wet
             val x = LinkedHashMap<String, Any>()
             if (e.glass > 0) { x["KHR_materials_transmission"] = mapOf("transmissionFactor" to 1); x["KHR_materials_ior"] = mapOf("ior" to e.glass) }
             if (e.shine < 1) x["KHR_materials_specular"] = mapOf("specularFactor" to e.shine)
@@ -84,6 +84,7 @@ object LayeredGlb {
             used.addAll(x.keys)
             val o = linkedMapOf<String, Any>("name" to e.name, "pbrMetallicRoughness" to p)
             if (e.bump != null) o["normalTexture"] = texture(encode(e.bump))
+            if (wet != null && e.shady) o["occlusionTexture"] = wet
             if (e.twoSided) o["doubleSided"] = true
             if (e.alpha < 1) o["alphaMode"] = "BLEND"
             if (x.isNotEmpty()) o["extensions"] = x

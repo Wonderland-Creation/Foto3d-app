@@ -57,6 +57,11 @@ jobs:
         shell: bash
         run: |
           python prova/prova_bocca.py 2>&1 | tee bocca.txt || { echo "::error title=Prova bocca ${{ matrix.os }} ${{ matrix.python }}::$(tail -n 14 bocca.txt | sed -e "s/%/%25/g" | tr "\n" "~")"; exit 1; }
+      - name: Prova del naso vero
+        working-directory: server
+        shell: bash
+        run: |
+          python prova/prova_naso.py 2>&1 | tee naso.txt || { echo "::error title=Prova naso ${{ matrix.os }} ${{ matrix.python }}::$(tail -n 14 naso.txt | sed -e "s/%/%25/g" | tr "\n" "~")"; exit 1; }
       - name: Prova di Clean Studio, colori, Componi e mani
         working-directory: server
         shell: bash

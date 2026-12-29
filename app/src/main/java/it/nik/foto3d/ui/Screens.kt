@@ -662,15 +662,15 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
                 Button({ vm.openSkin(j.id) }, Modifier.weight(1f)) { Text("Apri nel visore") }
                 OutlinedButton({ vm.shareSkin(j.id, ctx::startActivity) }, Modifier.weight(1f)) { Text("Invia GLB") }
             }
-            Hint("Il più bello da guardare: con gli occhi a strati (iride, cornea, ciglia) e la bocca vera se il computer li ha fatti. L'anteprima e i file da stampare hanno la forma sola.")
+            Hint("Il più bello da guardare: con gli occhi a strati (iride, cornea, ciglia), il naso e la bocca veri se il computer li ha fatti. L'anteprima e i file da stampare hanno la forma sola.")
         }
-        if (remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, j.status) { vm.canEyes(j.id) }) {
-            Text(if (!vm.realMouth) "Con occhi veri (GLB)" else if (!vm.layeredEyes) "Con la bocca vera (GLB)" else "Con occhi e bocca veri (GLB)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+        if (remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, vm.realNose, j.status) { vm.canEyes(j.id) }) {
+            Text("Con ${vm.faceParts} (GLB)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button({ vm.openEyes(j.id) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text("Apri nel visore") }
                 OutlinedButton({ vm.openEyes(j.id, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text("Invia GLB") }
             }
-            Hint("Li fa il telefono, senza rete: occhi con iride e cornea, ciglia e sopracciglia a peli, occhiali con le lenti di vetro, e la bocca con labbra vere e, se è aperta, denti, " +
+            Hint("Li fa il telefono, senza rete: occhi con iride e cornea, ciglia e sopracciglia a peli, occhiali con le lenti di vetro, il naso con le narici cave, e la bocca con labbra vere e, se è aperta, denti, " +
                 "gengive e lingua. Vale per i modelli con un viso, anche per quelli già fatti: la prima volta ci mette un po'. L'anteprima e i file da stampare restano com'erano.")
         }
         var reportPreview by remember(j.id) { mutableStateOf<String?>(null) }
@@ -1344,6 +1344,14 @@ private fun SettingsScreen(vm: AppViewModel) {
                 "incassata sotto la cornea trasparente, la pupilla, le palpebre, le ciglia e le sopracciglia a peli; forma, colore e sguardo vengono dalla foto. Gli occhiali hanno " +
                 "lenti di vetro con la tinta della foto, e sotto gli occhi ci sono. Occhi chiusi o troppo piccoli restano com'erano. Si vedono nei file GLB, anche dopo Clean Studio e " +
                 "Statua; il modello da stampare non cambia. Sul telefono servono gli «aiuti per la forma».")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.realNose, { vm.updateRealNose(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Naso vero nei modelli a colori")
+            }
+            Hint("Per i modelli del telefono, del PC e del Mac. Il motore fa la punta tonda e dipinge le narici di scuro: così punta, ali e dorso hanno la forma di un naso vero, larghi e storti come nella foto, " +
+                "le narici sono cave, ognuna aperta come nella foto, e i pori sono più larghi e lucidi sulla punta e sulle ali. Un naso coperto (mano, mascherina) o visto troppo di lato " +
+                "resta com'era. Si vede nei file GLB, anche dopo Clean Studio e Statua; il modello da stampare non cambia. Sul telefono servono gli «aiuti per la forma».")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.realMouth, { vm.updateRealMouth(it) })
                 Spacer(Modifier.width(10.dp))
