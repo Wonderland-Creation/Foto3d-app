@@ -72,7 +72,8 @@ Base `http://localhost:8010` (PC). Ogni richiesta porta `Authorization: Bearer C
 3. `GET /api/jobs/{id}` ogni 2 secondi → `status`: `queued`, `running` (con `step`, `progress`, `eta_s`), `done`, `error` (con `error`).
 4. Finito: `result.files` da `GET /api/jobs/{id}/files/{nome}`. `modello.stl` e `modello.3mf` per la stampa (Z in alto), `modello.glb`
    per visori e motori grafici (Y in alto), `anteprima.png` (davanti, di lato, dietro), `forme.png`. In `result` anche misure e `avvisi`.
-5. `POST /api/jobs/{id}/reprocess` con le misure rifà solo la rifinitura per la stampa, in pochi secondi.
+5. `POST /api/jobs/{id}/reprocess` con le misure rifà solo la rifinitura (misure, base, viso rifatto). Risponde entro 6 secondi: con `finito` falso il
+   lavoro va avanti, e si segue come al punto 3.
 
 Un lavoro per volta: gli altri aspettano in coda. Da riga di comando, nella cartella del server:
 
@@ -128,6 +129,8 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   parte guardava la macchina: chi china la testa o è mezzo nascosto si ritrova, un viso finto fra i capelli no. In STL e 3MF ci va solo con `viso_stampa`. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
   `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `occhi=si` o `no`. La pelle tolta resta nel file in una mesh che nessun nodo usa
   (`extras.foto3d = "prima"`): Clean Studio e l'app la rimettono al suo posto quando serve una superficie sola, e dopo la pulizia gli occhi tornano nel GLB.
+  Chi vuole una superficie sola (anteprima del telefono, OBJ, PLY, Clean Studio) ritrova la forma del motore, ma con l'immagine dell'occhio rifatto: quello che il
+  motore dipinge a volte è una macchia bianca. Attorno agli occhi i triangoli sono più fitti, anche nell'STL (5% in più in tutto), sennò l'iride non ci sta.
 - `bocca.py`: **bocca vera** nel modello a colori, nello stesso giro degli occhi (circa 6 secondi in più). La forma è quella media di scansioni vere (`bocca.bin`, da
   ICT-FaceKit): si cerca la posa che mette bordo del rosso e rima dove sono nella foto, poi ci si posa sul viso del modello e la pelle vecchia lì sotto si toglie. Il
   contorno di MediaPipe si corregge guardando dove la foto diventa più rossa. Colore e chiaroscuro vengono dalla foto alla luce del modello; solchi, pori e umido stanno

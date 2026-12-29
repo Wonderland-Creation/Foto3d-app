@@ -33,7 +33,8 @@ OSTACOLO = .15        # quanto può stare più avanti, rispetto al resto del vis
 MIN_VISO = 24         # pixel di viso nel modello visto intero: sotto non si capisce dove sono gli occhi
 SEGNO = "occhi"       # extras.foto3d sui pezzi aggiunti: Clean Studio e gli altri attrezzi li riconoscono da qui
 PRIMA = "prima"       # extras.foto3d sulla pelle tolta: è una mesh che nessun nodo usa, quindi non si vede, ma chi vuole una superficie sola
-#                       (Clean Studio, i colori da passare al pezzo da stampare) la rimette al posto degli occhi e ritrova il modello del motore
+#                       (Clean Studio, i colori da passare al pezzo da stampare) la rimette al posto degli occhi e ritrova la forma del motore. I colori
+#                       no: l'occhio che il motore dipinge è spesso sbagliato (una macchia bianca), lì c'è l'immagine di quello rifatto (dipinto)
 ZONA = .42            # quanto si estende attorno all'occhio la pelle rifatta
 
 
@@ -112,7 +113,7 @@ class Glb:
             yield from giu(k, np.eye(4))
         if not a_strati:
             for m in self.j["meshes"]:
-                if (m.get("extras") or {}).get("foto3d") == PRIMA:
+                if (m.get("extras") or {}).get("foto3d") == PRIMA and m["extras"].get("solo") != "colori":
                     yield from escono(m["primitives"], np.array(m["extras"]["matrice"], float).reshape(4, 4).T)
 
     # ---- scrivere
@@ -169,10 +170,37 @@ class Glb:
         dove.append(k)
         return k
 
-    def togli(self, p: dict, via: np.ndarray, f: np.ndarray):
-        """Toglie i triangoli [via] dalla primitiva: indici nuovi al posto dei vecchi. Quelli tolti restano in una mesh che non si vede (PRIMA)."""
-        vecchia = dict(p, attributes=dict(p["attributes"]), indices=self.accessorio(f[via].astype("<u4").ravel(), "SCALAR", 5125, 34963))
-        self.j["meshes"].append(dict(name="Pelle di prima", primitives=[vecchia], extras={"foto3d": PRIMA, "matrice": self.mondo[id(p)].T.ravel().tolist()}))
+    def togli(self, p: dict, via: np.ndarray, f: np.ndarray, dipinti=()):
+        """Toglie i triangoli [via] dalla primitiva: indici nuovi al posto dei vecchi. Quelli tolti restano in una mesh che non si vede (PRIMA); quelli dove
+        c'era un occhio ([dipinti] = [(quali, uv dei loro tre angoli, materiale, lato massimo dei triangoli, dov'erano nel mondo prima della fisionomia o None)])
+        coi colori dell'occhio rifatto."""
+        def pezzo(dati, mat, passo):
+            _, primo, dove = np.unique(dati[:, :3], axis=0, return_index=True, return_inverse=True)      # le cuciture della vecchia texture qui non servono
+            # più fitti: chi passa i colori ai vertici ne prende uno per triangolo, e l'iride su un viso piccolo ne aveva due. Il bordo resta intero, sennò si scuce
+            X, Q = infittisci(dati[primo], dove.reshape(-1, 3), lambda m, l: l > passo, bordo=True)
+            at = {"POSITION": self.accessorio(X[:, :3].astype("<f4"), "VEC3", 5126, 34962, True), "TEXCOORD_0": self.accessorio(X[:, 6:8].astype("<f4"), "VEC2", 5126, 34962)}
+            N = X[:, 3:6] / np.maximum(np.linalg.norm(X[:, 3:6], axis=1, keepdims=True), 1e-20)
+            at["NORMAL"] = self.accessorio(np.where(np.linalg.norm(N, axis=1, keepdims=True) > .5, N, [0, 0, 1.]).astype("<f4"), "VEC3", 5126, 34962)
+            return dict(attributes=at, indices=self.accessorio(Q.astype("<u4").ravel(), "SCALAR", 5125, 34963), material=mat)
+        resta, pezzi, fermi, A = via.copy(), [], [], self.mondo[id(p)]
+        for quali, uv, mat, passo, prima in dipinti:
+            quali, i = np.unique(quali, return_index=True)
+            tenuti = i[resta[quali]]
+            uv, i = uv[tenuti], quali[resta[quali]]
+            if not len(i):
+                continue
+            resta[i] = False
+            k = f[i].ravel()
+            v = self.leggi(p["attributes"]["POSITION"])[k].astype(np.float64)
+            n = self.leggi(p["attributes"]["NORMAL"])[k].astype(np.float64) if "NORMAL" in p["attributes"] else normali(v, np.arange(len(v)).reshape(-1, 3))
+            pezzi.append(pezzo(np.c_[v, n, uv.reshape(-1, 2)], mat, passo))
+            if prima is not None:
+                fermi.append(pezzo(np.c_[(prima[tenuti].reshape(-1, 3) - A[:3, 3]) @ np.linalg.inv(A[:3, :3]).T, n, uv.reshape(-1, 2)], mat, passo))
+        if resta.any():
+            pezzi.insert(0, dict(p, attributes=dict(p["attributes"]), indices=self.accessorio(f[resta].astype("<u4").ravel(), "SCALAR", 5125, 34963)))
+        self.j["meshes"].append(dict(name="Pelle di prima", primitives=pezzi, extras={"foto3d": PRIMA, "matrice": A.T.ravel().tolist()}))
+        if fermi:        # il modello da stampare non ha la fisionomia: i suoi vertici ritrovano l'occhio dov'è da loro. Non è una superficie in più: solo colori
+            self.j["meshes"].append(dict(name="Occhi per i colori", primitives=fermi, extras={"foto3d": PRIMA, "solo": "colori", "matrice": A.T.ravel().tolist()}))
         p["indices"] = self.accessorio(f[~via].astype("<u4").ravel(), "SCALAR", 5125, 34963)
 
     def sposta(self, p: dict, v: np.ndarray, n: np.ndarray):
@@ -239,6 +267,70 @@ def normali(V, F):
     i = np.unique(np.round((V - V.min(0)) / max(np.ptp(V, axis=0).max(), 1e-12) * 1e6).astype(np.int64), axis=0, return_inverse=True)[1].ravel()
     S = np.stack([np.bincount(i, N[:, c]) for c in range(3)], 1)[i]
     return S / np.maximum(np.linalg.norm(S, axis=1, keepdims=True), 1e-30)
+
+
+def infittisci(V, F, lungo, bordo=False, giri=8):
+    """Divide a metà i lati che [lungo](punto di mezzo, lunghezza) dice troppo lunghi, finché ce ne sono. Non si apre niente, perché un lato si divide in tutti i
+    triangoli che lo hanno. [V] = x, y, z, normale, e quello che si vuole portare dietro (uv); [bordo] = i lati di un triangolo solo no. Il punto nuovo sta sulla
+    curva che dicono le normali, non sul lato: tutto in piano, la luce mostrerebbe le faccette dei triangoli di prima."""
+    V, F = np.array(V, float), np.asarray(F, np.int64)
+    fissi = None
+    if bordo:
+        e, n = np.unique(np.sort(F[:, [[0, 1], [1, 2], [2, 0]]].reshape(-1, 2), 1), axis=0, return_counts=True)
+        e = e[n == 1]
+        fissi = e[:, 0] << 32 | e[:, 1]
+    for _ in range(giri):
+        e = np.sort(F[:, [[0, 1], [1, 2], [2, 0]]], 2)
+        a, b = V[e[..., 0], :3], V[e[..., 1], :3]
+        si, chi = lungo((a + b) / 2, np.linalg.norm(a - b, axis=2)), e[..., 0] << 32 | e[..., 1]
+        if fissi is not None:
+            si &= ~np.isin(chi, fissi)
+        if not si.any():
+            break
+        k, dove = np.unique(chi[si], return_inverse=True)
+        m = np.full(si.shape, -1)
+        m[si] = len(V) + dove.ravel()                          # il vertice nuovo di ogni lato diviso
+        a, b = V[k >> 32], V[k & 0xFFFFFFFF]
+        c = (a + b) / 2
+        d, liscia = b[:, :3] - a[:, :3], ((a[:, 3:6] * b[:, 3:6]).sum(1) > .5)[:, None]      # su uno spigolo resta dritto
+        c[:, :3] += TONDO / 4 * liscia * (b[:, 3:6] * (d * b[:, 3:6]).sum(1, keepdims=True) - a[:, 3:6] * (d * a[:, 3:6]).sum(1, keepdims=True))
+        c[:, 3:6] /= np.maximum(np.linalg.norm(c[:, 3:6], axis=1, keepdims=True), 1e-20)
+        V = np.r_[V, c]
+        n, out = si.sum(1), [F[~si.any(1)]]
+        q = n == 1                                             # uno: dal mezzo all'angolo di fronte
+        i = (si[q].argmax(1)[:, None] + [0, 1, 2]) % 3
+        (x, y, z), w = np.take_along_axis(F[q], i, 1).T, m[q].max(1)
+        out += [np.c_[x, w, z], np.c_[w, y, z]]
+        q = n == 2                                             # due: la punta fra i due, e il resto in due
+        i = ((~si[q]).argmax(1)[:, None] + [1, 2, 0]) % 3      # x, y, z con interi solo z-x
+        x, y, z = np.take_along_axis(F[q], i, 1).T
+        w, u = np.take_along_axis(m[q], i, 1)[:, :2].T
+        out += [np.c_[w, y, u], np.c_[x, w, u], np.c_[x, u, z]]
+        q = n == 3
+        (x, y, z), (w, u, t) = F[q].T, m[q].T
+        out += [np.c_[x, w, t], np.c_[w, y, u], np.c_[t, u, z], np.c_[w, u, t]]
+        F = np.concatenate(out)
+    return V, F
+
+
+TONDO = .75           # quanto il punto nuovo segue la curva delle normali (Phong tessellation, Boubekeur e Alexa 2008)
+FITTO = 1 / 28        # lato massimo dei triangoli attorno agli occhi, in larghezze d'occhio, dove i colori stanno sui vertici: l'iride ne prende una dozzina
+
+
+def occhi_fitti(m, dove, T=np.eye(4)):
+    """[m] (trimesh, il modello da stampare) coi triangoli fitti attorno agli occhi [dove] = [(x, y, z, larghezza)], nel posto del modello del motore che [T] porta
+    in quello di [m]. Serve a chi ci mette sopra i colori, che stanno sui vertici; i vertici che c'erano non si muovono."""
+    import trimesh
+    c, k = np.array(dove, float).reshape(-1, 4), float(np.cbrt(abs(np.linalg.det(T[:3, :3]))))
+    p, L = c[:, :3] @ T[:3, :3].T + T[:3, 3], c[:, 3] * k
+
+    def lungo(q, l):
+        si = np.zeros(l.shape, bool)
+        for a, b in zip(p, L):
+            si |= (l > FITTO * b) & (((q - a) ** 2).sum(-1) < (.80 * b) ** 2)
+        return si
+    V, F = infittisci(np.c_[m.vertices, m.vertex_normals], m.faces, lungo)
+    return trimesh.Trimesh(V[:, :3], F, process=False)
 
 
 def liscio(x):
@@ -982,25 +1074,57 @@ def tornio(prof, ru, n=128):
     return V, np.r_[np.c_[p, p + 1, q], np.c_[p + 1, q + 1, q]], U
 
 
-VERSIONE = 9          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
+VERSIONE = 10         # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
 PUPILLA = .36         # raggio della pupilla / raggio dell'iride
+
+
+GIRO = np.pi * .62    # fin dove arriva il bianco del bulbo, dall'asse dello sguardo
+
+
+def sguardo(g):
+    """Dove guarda l'occhio: (mezza apertura dell'iride, assi del bulbo per colonne: destra, su, avanti)."""
+    d = (g["c"] - g["o"][:2]) / g["R"]
+    d = np.r_[d, np.sqrt(max(.2, 1 - (d ** 2).sum()))]
+    d /= np.linalg.norm(d)
+    x = np.cross([0, 1, 0], d)
+    x /= np.linalg.norm(x)
+    return np.arcsin(min(.75, g["ri"] / g["R"])), np.stack([x, np.cross(d, x), d], 1)
+
+
+def ombra_palpebre(s, alto):
+    """Quanta luce arriva sul bulbo: senza l'ombra delle palpebre l'occhio sembra appiccicato."""
+    return np.where(s > 0, .30, 1 - .62 * np.exp(-np.clip(-s, 0, None) / .045) * (.35 + .65 * alto))
+
+
+def dipinto(g, tex, ciglia):
+    """L'occhio finito visto di fronte, sulla griglia della toppa (righe dal basso): palpebre, bianco, iride, pupilla e la riga scura delle ciglia. È quello
+    che prende chi ha una superficie sola. [tex] = la texture del bulbo; [ciglia] = il loro colore."""
+    from PIL import Image
+    from scipy import ndimage as nd
+    s, al, R, (th, B) = g["s"], g["alto"], g["R"], sguardo(g)
+    x, y = (g["X"] - g["o"][0]) / R, (g["Y"] - g["o"][1]) / R
+    q = np.stack([x, y, np.sqrt(np.clip(1 - x * x - y * y, 0, None))], -1) @ B
+    t = np.arccos(np.clip(q[..., 2] / np.maximum(np.linalg.norm(q, axis=2), 1e-9), -1, 1))
+    ru = np.where(t < th, .30 * np.sin(t) / np.sin(th), .30 + .20 * np.minimum(1, (t - th) / (GIRO - th)))
+    a, S = np.arctan2(q[..., 1], q[..., 0]), int(np.clip(2 * g["ri"] / g["passo"] / .30, 64, 512))
+    im = np.asarray(tex.resize((S, S), Image.LANCZOS), float) / 255              # la texture è molto più fitta della griglia: presa così com'è farebbe puntini
+    k = [np.clip((.5 - ru * np.sin(a)) * S - .5, 0, S - 1), np.clip((.5 + ru * np.cos(a)) * S - .5, 0, S - 1)]
+    occhio = np.stack([nd.map_coordinates(im[..., c], k, order=1) for c in range(3)], -1)
+    occhio = schermo(lineare(occhio) * ombra_palpebre(s, al)[..., None])
+    m = liscio(.5 - s / .024)[..., None]
+    out = g["col"] * (1 - m) + occhio * m
+    m = (np.exp(-((s - .010) / .020) ** 2) * (.15 + .65 * al))[..., None]
+    return np.clip(out * (1 - m) + np.asarray(ciglia) * m, 0, 1)
 
 
 def pezzi(g):
     """Bulbo, pupilla, cornea e lacrima nel sistema della testa raddrizzata."""
     from scipy import ndimage as nd
-    R, L, o = g["R"], g["L"], g["o"]
-    th = np.arcsin(min(.75, g["ri"] / R))
+    R, L, o, (th, B) = g["R"], g["L"], g["o"], sguardo(g)
     ri, zi = R * np.sin(th), R * np.cos(th)
-    d = (g["c"] - o[:2]) / R
-    d = np.r_[d, np.sqrt(max(.2, 1 - (d ** 2).sum()))]
-    d /= np.linalg.norm(d)
-    x = np.cross([0, 1, 0], d)
-    x /= np.linalg.norm(x)
-    B = np.stack([x, np.cross(d, x), d], 1)
     porta = lambda V: V @ B.T + o
     # bulbo: il bianco fino al limbo, poi giù al piano dell'iride, che è appena bombata
-    fz, giro = zi - .055 * R, np.pi * .62
+    fz, giro = zi - .055 * R, GIRO
     prof = [(R * np.sin(t), R * np.cos(t)) for t in np.linspace(giro, th, 60)]
     ru = [.30 + .20 * min(1, (t - th) / (giro - th)) for t in np.linspace(giro, th, 60)]
     for q in np.linspace(.985, PUPILLA, 40):
@@ -1037,9 +1161,7 @@ def pezzi(g):
         s, pelle = leggi(V, "s", "pelle")
         q = s > .012
         V[q, 2] = np.minimum(V[q, 2], pelle[q] - aria * L)
-    # l'ombra delle palpebre sul bulbo: senza, l'occhio sembra appiccicato
-    s, al = leggi(Vb, "s", "alto")
-    ombra = np.where(s > 0, .30, 1 - .62 * np.exp(-np.clip(-s, 0, None) / .045) * (.35 + .65 * al))
+    ombra = ombra_palpebre(*leggi(Vb, "s", "alto"))
     return dict(bulbo=(Vb, Fb, Ub, ombra), pupilla=(Vp, Fp), cornea=(Vc, Fc), lacrima=lac)
 
 
@@ -1458,7 +1580,7 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
             im = b.convert("RGB")
         rgb = np.asarray(im)
         nella_foto = aperto.cerca(rgb)
-    chi = abbina(visi, nella_foto)
+    chi, fermo = abbina(visi, nella_foto), M
     M, visi, schede, corrette = la_forma(g, M, visi, chi, aperto, fase, con_forma)
     if schede:
         g.j["scenes"][g.j.get("scene", 0)].setdefault("extras", {})["foto3d_viso"] = [x for x in schede if "punti" in x]
@@ -1467,7 +1589,7 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
     via, intero = np.zeros(len(M.f), bool), M
     vetro = lambda ior: {"KHR_materials_transmission": {"transmissionFactor": 1.0}, "KHR_materials_ior": {"ior": ior}}
     materiale_di = lambda m, tri: next(p.get("material") for p, base, n in m.parti if base <= tri[0] < base + n)
-    mat, peli, con_lenti, bocche, nasi, tagli = {}, 0, 0, 0, 0, []
+    mat, peli, con_lenti, bocche, nasi, tagli, dipinti = {}, 0, 0, 0, 0, [], []
     for nv, (R, p, larga, avanti, atteso) in enumerate(visi):
         fase(f"Occhi, naso e bocca: viso {nv + 1} di {len(visi)}", .45 + .5 * nv / len(visi))
         fv, finto = chi[nv]
@@ -1580,6 +1702,7 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
             q = M.quali[tri[sotto]] if lenti else tri[sotto]
             via[q[q < len(via)]] = True
             nuove[q[q >= len(via)] - len(via)] = True
+            o["via"] = q[q < len(via)]
             occhi[lato] = o
         if len(occhi) == 2:      # guardano tutti e due dalla stessa parte: misurati uno alla volta uscivano un po' divergenti
             d = {l: (o["c"] - o["o"][:2]) / o["R"] for l, o in occhi.items()}
@@ -1615,13 +1738,19 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
             if ("bulbo", nv) not in mat:
                 chiaro = np.clip((np.median(chiari) if chiari else .62) / .62, .70, 1.0)
                 # niente riflessi suoi: li fa la cornea che ha davanti, e due volte l'iride scura usciva velata di grigio
-                mat["bulbo", nv] = g.materiale("Bulbo", ruvido=.9, tex=g.texture(pelle_bulbo(iride, chiaro, seme=nv + 1)), extensions={"KHR_materials_specular": {"specularFactor": 0.0}})
+                mat["tex", nv] = pelle_bulbo(iride, chiaro, seme=nv + 1)
+                mat["bulbo", nv] = g.materiale("Bulbo", ruvido=.9, tex=g.texture(mat["tex", nv]), extensions={"KHR_materials_specular": {"specularFactor": 0.0}})
                 scure = np.clip((np.median(cig, 0) if cig else np.array([.12, .09, .07])) * .60, .012, .16)
-                mat["ciglia", nv] = g.materiale("Ciglia", lineare(scure), .55)
+                mat["scure", nv], mat["ciglia", nv] = scure, g.materiale("Ciglia", lineare(scure), .55)
             if "cornea" not in mat:
                 mat["cornea"] = g.materiale("Cornea", ruvido=.03, extensions=vetro(1.376))
                 mat["lacrima"] = g.materiale("Lacrima", ruvido=.05, extensions=vetro(1.336))
                 mat["pupilla"] = g.materiale("Pupilla", (.002,) * 3, 1.0, extensions={"KHR_materials_unlit": {}})
+            # la pelle del motore, che resta per chi vuole una superficie sola: la forma è la sua, l'occhio è questo
+            im = Image.fromarray((dipinto(o, mat["tex", nv], mat["scure", nv])[::-1] * 255).round().astype(np.uint8)).resize((512, 512), Image.BICUBIC)
+            uv = np.clip(((intero.v[intero.f[o["via"]]] @ R.T)[..., :2] - o["lo"]) / o["passo"] + .5, .5, o["n"] - .5) / o["n"]
+            dipinti.append((o["via"], np.stack([uv[..., 0], 1 - uv[..., 1]], -1), g.materiale("Occhio dipinto", ruvido=o["ruvido"], tex=g.texture(im), doubleSided=True), FITTO * o["L"],
+                            fermo.v[intero.f[o["via"]]] if fermo is not intero else None))
             P = pezzi(o)
             ce = mondo(o["o"][None])[0]
             b = g.aggiungi(f"Occhio {nome}", mondo(P["bulbo"][0]), P["bulbo"][1], mat["bulbo", nv], P["bulbo"][2], P["bulbo"][3], centro=ce)
@@ -1642,7 +1771,8 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
                     g.aggiungi(f"Sopracciglio {nome}", mondo(V), F, mat["sopracciglia", nv], ombra=np.clip(tono, 0, 1) if tono.max() <= 1 else tono / tono.max())
                     peli += 1
                 g.aggiungi(f"Ciglia {nome}", *(lambda V, F: (mondo(V), F))(*ciglia(o, nv * 2 + (lato == "sinistro"))), mat["ciglia", nv])
-            r[lato] = {"apertura": round(o["ap"], 3), "sguardo": [round(float(x), 2) for x in (o["c"] - o["o"][:2]) / o["R"]]}
+            r[lato] = {"apertura": round(o["ap"], 3), "sguardo": [round(float(x), 2) for x in (o["c"] - o["o"][:2]) / o["R"]],
+                       "dove": [round(float(x), 6) for x in (*mondo((o["o"] + [0, 0, o["R"]])[None])[0], o["L"])]}      # nel posto del modello del motore: vedi occhi_fitti
             fatti += 1
         con_lenti += len(lenti)
     if not fatti and not con_lenti and not bocche and not nasi and not corrette:
@@ -1655,7 +1785,9 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
         q = via[base:base + n]
         if q.any():
             f = g.leggi(p["indices"]).astype(np.int64).reshape(-1, 3) if "indices" in p else np.arange(n * 3).reshape(-1, 3)
-            g.togli(p, q, f)
+            scala = np.cbrt(abs(np.linalg.det(g.mondo[id(p)][:3, :3])))
+            miei = [((x[0] >= base) & (x[0] < base + n), *x) for x in dipinti]
+            g.togli(p, q, f, [(t[k] - base, uv[k], m, l / scala, None if v is None else v[k]) for k, t, uv, m, l, v in miei])
     fase("Viso: scrivo il modello", .97)
     Path(esce).write_bytes(g.dati())
     if fatti or con_lenti:

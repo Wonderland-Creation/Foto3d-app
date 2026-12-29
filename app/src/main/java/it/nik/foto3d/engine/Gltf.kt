@@ -240,6 +240,8 @@ object Gltf {
         } else for (mi in 0 until meshes.length()) addMesh(mi, id)
         for (mi in 0 until meshes.length()) {
             val x = meshes.getJSONObject(mi).optJSONObject("extras") ?: continue
+            // «solo colori» (server/occhi.py): gli occhi dov'erano prima della fisionomia. Servono a chi legge i colori ([skin]); come superficie sarebbe un doppione
+            if (x.optString("solo") == "colori" && skin == null) continue
             if (x.optString("foto3d") == "prima") addMesh(mi, x.optJSONArray("matrice")?.let { a -> FloatArray(16) { a.getDouble(it).toFloat() } } ?: id)
         }
         require(idx.size > 0) { "glTF senza triangoli" }

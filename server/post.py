@@ -269,6 +269,7 @@ def finish(d: Path, p: dict, raw: str = "grezzo.glb", up: str = "y", cfg: dict |
     if viso:
         m, avv = viso(m, T)
         warn = avv + warn
+    (d / "posa.json").write_text(json.dumps(T.tolist()), encoding="utf-8")      # dal posto del grezzo a quello del modello finito: serve a chi viene dopo (occhi_su)
     m.export(d / "modello.stl")
     files = ["modello.stl"]
     try:

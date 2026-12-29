@@ -102,9 +102,81 @@ for l, c in centri.items():
     ok(not O.dentro_a(C, so[:, 0], so[:, 1]).any() and so[:, 1].mean() > c[1] + .25 * L, f"sopracciglio {l}: sta sopra l'occhio ({len(so) // 28} peli)")
 
 # ---- chi vuole una superficie sola ritrova il modello di prima
+def saldato(v, f):
+    """Coi vertici nello stesso punto uniti."""
+    u, i = np.unique(np.round(v, 3), axis=0, return_inverse=True)
+    return trimesh.Trimesh(u, i.reshape(-1)[f], process=False)
+
+
+def stessa_forma(M, v, f):
+    """[M] è la superficie (v, f): ne ha tutti i vertici, la stessa area, e non è scucita da nessuna parte. Attorno agli occhi i triangoli sono di più."""
+    a, b, aperti = saldato(M.v, M.f), saldato(v, f), lambda m: len(trimesh.grouping.group_rows(np.sort(m.edges, 1), 1))
+    return cKDTree(M.v).query(v[np.unique(f)])[0].max() < 2e-3 and abs(a.area / b.area - 1) < 2e-3 and aperti(a) <= aperti(b)
+
+
+def colori_davanti(M, x, y):
+    """Il colore della superficie davanti nei punti (x, y)."""
+    z, t, pe = O.davanti(M, M.v, np.flatnonzero(np.abs(M.v[M.f].mean(1)[:, :2] - [np.mean(x), np.mean(y)]).max(1) < 40), np.array([np.min(x), np.min(y)]), .5, 41)
+    i, j = ((np.asarray(x) - np.min(x)) / .5).round().astype(int), ((np.asarray(y) - np.min(y)) / .5).round().astype(int)
+    return M.colore(t[j, i], pe[j, i])
+
+
 q = O.Modello(O.Glb(dati), a_strati=False)
-ok(len(q.f) == len(F) and np.allclose(np.sort(q.v[q.f].sum(1), 0), np.sort(V[F].sum(1), 0), atol=1e-3), "senza occhi a strati si ritrova il modello com'era")
-ok(np.abs(np.sort(q.colori_vertici().mean(1))[[0, -1]] - [.1167, .6133]).max() < .01, "coi suoi colori")
+ok(stessa_forma(q, V, F), f"senza occhi a strati si ritrova la forma del motore ({len(F)} triangoli, ora {len(q.f)})")
+k = q.v[:, 1] < min(c[1] for c in centri.values()) - 40
+ok(np.abs(q.colori_vertici()[k] - [.78, .58, .48]).max() < .01, "e lontano dagli occhi i suoi colori")
+
+# ---- il motore a volte dipinge un occhio bianco, senza iride: chi ha una superficie sola (l'anteprima del telefono, Clean Studio, OBJ e PLY) deve vedere quelli rifatti
+bianco = col.copy()
+bianco[len(m.vertices) - 2 * len(trimesh.creation.icosphere(4, 1).vertices):] = [.10, .08, .07]
+bianco[np.hypot(V[:, 0] - centri["destro"][0], V[:, 1] - centri["destro"][1]) < 13] = [.95, .95, .97]
+O.scrivi_colorato(dove / "bianco.glb", V, F, bianco)
+si, *_ = rifai(visi, "bianco.glb")
+prima, q = O.Modello(O.Glb((dove / "bianco.glb").read_bytes())), O.Modello(O.Glb((dove / "esce.glb").read_bytes()), a_strati=False)
+c = np.arange(-1, 1.1, .5)
+occhio = {l: [colori_davanti(M, centri[l][0] + c * 4, np.full(5, centri[l][1])).mean() for M in (prima, q)] for l in centri}
+ok(occhio["destro"][0] > .9 and all(b < .35 for _, b in occhio.values()) and abs(occhio["destro"][1] - occhio["sinistro"][1]) < .06,
+   "un occhio bianco del motore non resta: iride e pupilla in tutti e due " + str({l: [round(float(x), 2) for x in v] for l, v in occhio.items()}))
+Lo = np.linalg.norm(p[33, :2] - p[133, :2])
+lati = {l: colori_davanti(q, centri[l][0] + np.array([-.33, .33]) * Lo, np.full(2, centri[l][1])).mean() for l in centri}
+ok(all(b > occhio[l][1] + .25 for l, b in lati.items()), f"col bianco solo ai lati: { {l: round(float(x), 2) for l, x in lati.items()} }")
+
+# ---- se la fisionomia ha spostato il viso, il modello da stampare no: per i suoi colori l'occhio c'è anche dov'era, ma non è una superficie in più
+vera = O.la_forma
+
+
+def spostata(g, M, visi, *a):
+    import copy
+    N = copy.copy(M)
+    N.v = M.v + [0, 0, 3.]
+    g.sposta(M.parti[0][0], N.v, N.n)
+    return N, [(R, x + [0, 0, 3.], la, av, at + [0, 0, 3.]) for R, x, la, av, at in visi], [{"esito": "prova"}], []
+
+
+O.la_forma = spostata
+rifai(visi)
+O.la_forma = vera
+g = O.Glb((dove / "esce.glb").read_bytes())
+solo = [x for x in g.j["meshes"] if (x.get("extras") or {}).get("solo") == "colori"]
+ok(stessa_forma(O.Modello(g, a_strati=False), V + [0, 0, 3.], F), "col viso spostato la superficie sola è quella spostata, senza doppioni")
+v = np.concatenate([g.leggi(x["attributes"]["POSITION"]) for x in solo[0]["primitives"]])
+ok(len(solo) == 1 and cKDTree(V).query(v)[0].max() < 1.5 < cKDTree(V + [0, 0, 3.]).query(v)[0].max(), "e i colori degli occhi ci sono anche dov'erano prima")
+
+# ---- il modello da stampare: triangoli fitti solo attorno agli occhi, stessa forma
+rap = rifai(visi)[2]
+quali = [rap[1][l]["dove"] for l in O.SU]
+ok(all(np.linalg.norm(np.array(x[:3]) - centri[l]) < .35 * Lo and abs(x[3] / Lo - 1) < .1 for x, l in zip(quali, O.SU)), f"il rapporto dice dove sono gli occhi: {quali}")
+T = np.array([[2, 0, 0, 5], [0, 0, -2, 7], [0, 2, 0, 9], [0, 0, 0, 1.]])
+u = saldato(V, F)
+u = trimesh.Trimesh(u.vertices @ T[:3, :3].T + T[:3, 3], u.faces, process=False)
+n = O.occhi_fitti(u, quali, T)
+ok(len(n.faces) > len(u.faces) + 2000 and n.is_watertight == u.is_watertight and np.array_equal(n.vertices[:len(u.vertices)], u.vertices) and abs(n.area / u.area - 1) < 2e-3,
+   f"modello da stampare: {len(u.faces)} triangoli, {len(n.faces)} con gli occhi fitti, chiuso com'era")
+s_ = trimesh.creation.icosphere(3)
+X, Q = O.infittisci(np.c_[s_.vertices, s_.vertex_normals], s_.faces, lambda q, l: (l > .02) & (q[..., 2] > .7))
+X = trimesh.Trimesh(X[:, :3], Q, process=False)
+ok(X.is_watertight and X.is_winding_consistent and abs(np.linalg.norm(X.vertices, axis=1) - 1).max() < .004, "una sfera infittita resta chiusa e tonda")
+rifai(visi)
 (dove / "testa2.glb").write_bytes(dati)
 ok(O.gia_fatti(dati) and not O.rifai(dove / "testa2.glb", dove / "no.glb")[0], "su un modello già fatto non si ripete")
 
@@ -151,7 +223,7 @@ for nome, sotto in (("staccati", "del motore"), ("pieni", "rifatta")):
         ok(not davanti_.any(), "la lastra opaca non c'è più")
     q = O.Modello(g, a_strati=False)
     pr = O.Modello(O.Glb((dove / f"{nome}.glb").read_bytes()))
-    ok(len(q.f) == len(pr.f) and np.allclose(np.sort(q.v[q.f].sum(1), 0), np.sort(pr.v[pr.f].sum(1), 0), atol=1e-3), "e il modello del motore si ritrova com'era")
+    ok(stessa_forma(q, pr.v, pr.f), "e la forma del motore si ritrova com'era")
 
 # ---- Clean Studio lascia forellini nella lente: dietro si vede la pelle, ma la lente è una sola e intera
 bucati = [m]

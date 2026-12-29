@@ -56,7 +56,7 @@ for _u in (sys.stdout, sys.stderr):      # con la finestra nascosta Windows scri
         _u.reconfigure(errors="replace")
     except (AttributeError, ValueError):
         pass
-VERSIONE = "2026.12.29.7"
+VERSIONE = "2026.12.29.8"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -668,10 +668,26 @@ def reprocess(
     raw = jdir(jid) / j.get("raw", "grezzo.glb")
     if not raw.exists():
         raise HTTPException(409, "Il modello grezzo non c'è ancora")
+    if j["status"] in ("queued", "running"):
+        raise HTTPException(409, "Sto già lavorando su questo modello")
     j["params"] = post.params(dim_mm, dim_axis, flat_base, base_cut_mm, rotate)
-    j["result"] = rifinisci(j)
-    save(j)
-    return {"ok": True}
+    if not j.get("result") or j["engine"] not in ENGINES:
+        j["result"] = rifinisci(j)
+        save(j)
+        return {"ok": True}
+    # in coda come gli altri ritocchi: rifare occhi, naso e bocca prende un minuto, e il telefono dopo dieci secondi senza risposta si arrendeva
+    j["azione"] = {"misure": True}
+    j.pop("ferma", None)
+    j.update(status="queued", step="In coda", progress=0.0)
+    with lock:
+        save(j)
+        queue.append(jid)
+    wake.set()
+    for _ in range(60):      # se bastano pochi secondi la risposta arriva a cose fatte, come prima
+        if j["status"] not in ("queued", "running"):
+            break
+        time.sleep(.1)
+    return {"ok": True, "finito": j["status"] == "done"}
 
 
 def soggetto_del_lavoro(j):
@@ -1135,6 +1151,7 @@ def occhi_su(j, r) -> list:
             note.write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
         if fatto.exists():
             shutil.copyfile(fatto, dst)
+        fitti_agli_occhi(d, r, v.get("rapporto") or [])
         return avvisi + v["avvisi"]
     except Exception as e:
         if j.get("ferma"):
@@ -1142,6 +1159,25 @@ def occhi_su(j, r) -> list:
         import traceback
         traceback.print_exc()
         return avvisi + [f"Occhi, naso e bocca non riusciti ({str(e)[:120]}): resta il modello a colori del motore"]
+
+
+def fitti_agli_occhi(d, r, rapporto):
+    """Triangoli più fitti attorno agli occhi nel modello da stampare. Il telefono ci mette i colori sui vertici, e su un viso piccolo l'occhio ne aveva otto: l'iride
+    non ci stava. Se non riesce resta il modello com'è."""
+    dove = [x["dove"] for v in rapporto for x in v.values() if isinstance(x, dict) and "dove" in x]
+    if not dove or not (d / "posa.json").exists():
+        return
+    try:
+        import numpy as np
+        import occhi
+        import trimesh
+        m = occhi.occhi_fitti(trimesh.load(d / "modello.stl"), dove, np.array(json.loads((d / "posa.json").read_text(encoding="utf-8"))))
+        m.export(d / "modello.stl.tmp", file_type="stl")
+        (d / "modello.stl.tmp").replace(d / "modello.stl")
+        r["facce"] = int(len(m.faces))
+    except Exception:
+        import traceback
+        traceback.print_exc()
 
 
 def viso_in_stampa(j):

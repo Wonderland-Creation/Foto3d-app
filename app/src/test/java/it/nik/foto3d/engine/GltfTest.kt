@@ -39,6 +39,14 @@ class GltfTest {
         assertEquals("con la sua posizione", -7f, m.pos[3 * 3 + 1], 1e-5f)
     }
 
+    @Test fun gliOcchiSoloPerIColoriNonSonoUnaSuperficieInPiu() {
+        val g = glb("""{"mesh":0,"name":"Pelle"}""", """{"pbrMetallicRoughness":{"baseColorFactor":[0.8,0.6,0.5,1]}}""",
+            """{"primitives":[{"attributes":{"POSITION":0},"material":0}]},{"primitives":[{"attributes":{"POSITION":0},"material":0}],"extras":{"foto3d":"prima"}},""" +
+                """{"primitives":[{"attributes":{"POSITION":0},"material":0}],"extras":{"foto3d":"prima","solo":"colori"}}""")
+        assertEquals("aperto come modello", 2, Gltf.read(g, decodeImage = { null }).tCount)
+        assertEquals("letto per i colori", 3, Gltf.read(g, decodeImage = { null }, skin = it.nik.foto3d.mesh.Skin()).tCount)
+    }
+
     @Test fun textureEColoreDeiPuntiSiMoltiplicano() {
         val m = Gltf.read(glb("""{"mesh":0},{"mesh":1}""".replaceFirst("}", "},{\"mesh\":9}").let { """{"children":[1,2]},{"mesh":0},{"mesh":1}""" },
             """{"pbrMetallicRoughness":{"baseColorTexture":{"index":0}}},$glass""",
