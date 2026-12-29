@@ -121,6 +121,12 @@ try:
 except RuntimeError as e:
     ok("formato sbagliato rifiutato", "non supportato" in str(e))
 
+# i punti che nessun triangolo usa (nei GLB con occhi e bocca ce ne sono) non devono dare il loro colore alla pelle
+palla = trimesh.creation.icosphere(3, 20)
+officina.scrivi_bin(tmp / "orfani.bin", np.r_[palla.vertices, palla.vertices], palla.faces + len(palla.vertices), np.r_[np.zeros((len(palla.vertices), 3)), np.ones((len(palla.vertices), 3))])
+officina.sana(tmp / "orfani.bin")
+ok("i punti senza triangoli non sporcano i colori", officina.leggi_bin(tmp / "orfani.bin")[2].min() == 1)
+
 # Componi: due corpi che si toccano diventano un pezzo solo, coi loro colori; un pezzo aperto resta com'è e lo si dice
 import struct  # noqa: E402
 

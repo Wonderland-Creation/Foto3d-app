@@ -456,7 +456,8 @@ def sana(p: Path):
         s = trimesh.util.concatenate([q for q in pezzi if len(q.faces) >= 200] or [s])
     if c is not None:
         from scipy.spatial import cKDTree
-        c = c[cKDTree(v).query(s.vertices, workers=-1)[1]]
+        usati = np.unique(f)      # i punti che nessun triangolo usa hanno un colore a caso, e stanno negli stessi posti di quelli buoni
+        c = c[usati][cKDTree(v[usati]).query(s.vertices, workers=-1)[1]]
     scrivi_bin(p, s.vertices, s.faces, c)
     return bool(s.is_watertight)
 
@@ -511,7 +512,8 @@ class Banchi:
                 a_strati, con_bocca = occhi.che_cosa(src.read_bytes())
                 # in una superficie sola cornea e ciglia coprirebbero l'iride: si lavora sul modello com'era, e gli occhi tornano sul risultato
                 M = occhi.Modello(occhi.Glb(src.read_bytes()), a_strati=False)
-                m, tinte = trimesh.Trimesh(M.v, M.f, process=False), M.colori_vertici()
+                usati, f = np.unique(M.f, return_inverse=True)
+                m, tinte = trimesh.Trimesh(M.v[usati], f.reshape(-1, 3), process=False), M.colori_vertici()[usati]
             else:
                 m = trimesh.load(src, force="mesh", process=False)
             if not len(getattr(m, "faces", [])):
@@ -594,8 +596,9 @@ class Banchi:
             v, t, c = leggi_bin(d / "dopo.bin")
             self.consegna(d, r, v, t, c, [(b["nome"], v, t, None)])
             if c is not None and self.occhi_veri(b, d, dillo):
-                r["note"].append("Nel GLB sono tornati " + " e ".join(x for x, si in (("gli occhi a strati (iride, cornea, ciglia, sopracciglia)", b.get("occhi")),
-                                                                                      ("la bocca vera", b.get("bocca"))) if si) + ". STL e 3MF hanno la forma sola.")
+                ci = occhi.che_cosa((d / "dopo.glb").read_bytes())      # si dice quello che c'è davvero, non quello che si è chiesto
+                r["note"].append("Nel GLB sono tornati " + " e ".join(x for x, si in zip(("gli occhi a strati (iride, cornea, ciglia, sopracciglia)", "la bocca vera"), ci) if si) +
+                                 ". STL e 3MF hanno la forma sola.")
             b.update(fatto=dict(r, cosa=cosa), confronto=None)
         return self.fai(b, cosa, f)
 
