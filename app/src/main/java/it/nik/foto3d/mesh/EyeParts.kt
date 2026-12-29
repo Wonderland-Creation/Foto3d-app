@@ -245,6 +245,13 @@ internal object EyeParts {
         return Lid(L, open, n, x0, y0, st, H, z, s, upper, skin, nor, live, C, doubleArrayOf(cx, cy, z0), R, ri, look, cx) to null
     }
 
+    /** Guardano tutti e due dalla stessa parte: misurati uno alla volta uscivano un po' divergenti. */
+    fun together(g0: Lid?, g1: Lid?) {
+        if (g0 == null || g1 == null) return
+        val d = arrayOf(g0, g1).map { g -> DoubleArray(2) { (g.look[it] - g.o[it]) / g.R } }
+        for ((g, k) in listOf(g0 to 0, g1 to 1)) g.look = DoubleArray(2) { g.o[it] + g.R * (d[k][it] * .15 + (d[0][it] + d[1][it]) / 2 * .85) }
+    }
+
     /** I colori della pelle dalla foto, pixel per pixel, dove la foto li vede ([sharp]: punti del modello e colore di base → colore). */
     private fun sharper(b: Body, fr: Body.Front, col: Array<FloatArray>, sharp: (FloatArray, FloatArray) -> FloatArray) {
         val k = (0 until fr.n * fr.n).filter { fr.seen(it) }

@@ -61,6 +61,7 @@ import it.nik.foto3d.engine.Preprocess
 import it.nik.foto3d.engine.PromptTranslator
 import it.nik.foto3d.engine.PromptParser
 import it.nik.foto3d.mesh.LayeredEyes
+import it.nik.foto3d.mesh.PrintFace
 import it.nik.foto3d.mesh.LayeredGlb
 import it.nik.foto3d.mesh.Light
 import it.nik.foto3d.mesh.Pixels
@@ -2950,6 +2951,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var realNose by mutableStateOf(prefs.getBoolean("realNose", true))
         private set
     fun updateRealNose(v: Boolean) { realNose = v; prefs.edit().putBoolean("realNose", v).apply() }
+    /** Occhi, naso e bocca veri anche dentro al modello da stampare (STL e 3MF), fusi in un pezzo solo. Di serie spento: cambia la forma delle stampe. */
+    var facePrint by mutableStateOf(prefs.getBoolean("facePrint", false))
+        private set
+    fun updateFacePrint(v: Boolean) { facePrint = v; prefs.edit().putBoolean("facePrint", v).apply() }
     /** Le parti del viso accese in Opzioni, a parole: «occhi, naso e bocca veri». */
     val faceParts: String get() {
         val a = listOfNotNull(if (layeredEyes) "occhi" else null, if (realNose) "naso" else null, if (realMouth) "bocca" else null)
@@ -3938,9 +3943,17 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             progress = { s, f -> Stop.check(); viewModelScope.launch(Dispatchers.Main) { jobs[id]?.let { if (it.step != s) update(it.copy(step = s), false) }; progress[id] = f } },
         )
         val dir = store.dir(id)
-        res.mesh.save(File(dir, "preview.bin"))
-        MeshIO.writeStl(res.mesh, File(dir, "modello.stl"))
-        // occhi, naso e bocca veri: in un GLB a parte, il modello da stampare non cambia
+        // occhi, naso e bocca veri nella forma da stampare, se accesi: il modello di prima resta da parte, per il GLB e per tornare indietro
+        val face = if (facePrint) runCatching { fused(res.mesh, mainPhotoOf(id)) { s -> showP(s, 0.94f) } }.onFailure {
+            if (it is CancellationException || it is Stop.Stopped) throw it
+            report.put("errore_viso_stampa", it.message ?: it.javaClass.simpleName); notesExtra.add("Occhi, naso e bocca nella stampa non riusciti: resta la forma del motore.")
+        }.getOrNull() else null
+        face?.let { report.put("viso_stampa", JSONArray(it.report)); notesExtra.add(it.note?.let { n -> "$n. Si toglie in Esporta." } ?: "Occhi, naso e bocca nella stampa: su questo modello non c'è un viso da rifare.") }
+        val solid = face?.mesh ?: res.mesh
+        solid.save(File(dir, "preview.bin"))
+        MeshIO.writeStl(solid, File(dir, "modello.stl"))
+        if (solid !== res.mesh) res.mesh.save(File(dir, PLAIN)) else File(dir, PLAIN).delete()
+        // occhi, naso e bocca veri a strati: in un GLB a parte
         dropFaces(id)
         if (realFaces) runCatching { makeEyes(id, res.mesh) { s -> showP(s, 0.95f) } }.onFailure {
             if (it is CancellationException || it is Stop.Stopped) throw it
@@ -3949,12 +3962,12 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // capelli a parte: triangoli dei capelli dipinti per il filamento 2 nel 3MF (serve il segmentatore dei capelli)
         val hair = if (pc != null && HairSegmenter.available(ctx)) runCatching {
             showP("Capelli a parte…", 0.97f)
-            hairLabels(pc, res.toPrint, res.mesh)
+            hairLabels(pc, res.toPrint, solid)
         }.onFailure { report.put("errore_capelli", it.message ?: "") }.getOrNull() else null
-        MeshIO.write3mf(res.mesh, File(dir, "modello.3mf"), j.name, hair?.tri)
+        MeshIO.write3mf(solid, File(dir, "modello.3mf"), j.name, hair?.tri)
         File(dir, "capelli.bin").delete()
         if (hair != null) {
-            runCatching { saveHair(dir, res.mesh, hair.tri) }
+            runCatching { saveHair(dir, solid, hair.tri) }
             notesExtra.add("Capelli a parte: nel 3MF i capelli (${(hair.share * 100).roundToInt()}% della superficie) sono dipinti per il " +
                 "filamento 2. In Bambu Studio dai al filamento 2 il colore dei capelli (aggiungilo se c'è un solo filamento).")
             report.put("capelli", JSONObject().put("triangoli", hair.hairTris).put("quota", hair.share.toDouble()))
@@ -3973,8 +3986,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (fid != null) report.put("fedelta", JSONObject().put("punteggio", fid.score).put("sagoma_principale", fid.main.toDouble())
             .put("sagoma_altre_foto", fid.others?.toDouble() ?: JSONObject.NULL)
             .put("forma_normali", seen[0].shape?.toDouble() ?: JSONObject.NULL).put("dettaglio_normali", seen[0].detail?.toDouble() ?: JSONObject.NULL))
-        val stats = Stats(res.dimsMm.map { (it * 10).roundToInt() / 10f }, res.mesh.tCount, true,
-            (res.volumeCm3 * 10).roundToInt() / 10.0, (res.volumeCm3 * 1.24).roundToInt(), warn,
+        val cm3 = if (solid === res.mesh) res.volumeCm3.toDouble() else solid.volume() / 1000
+        val stats = Stats(res.dimsMm.map { (it * 10).roundToInt() / 10f }, solid.tCount, true,
+            (cm3 * 10).roundToInt() / 10.0, (cm3 * 1.24).roundToInt(), warn,
             genSeconds ?: j.stats?.genSeconds, fid?.score)
         // rapporto di prova: numeri della guida, della libreria e del risultato, da mandare per tarare le soglie
         runCatching {
@@ -4104,7 +4118,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val extra = (if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()) +
                     ("teste_a_parte" to headsMode(id)) + ("occhi" to if (layeredEyes) "si" else "no") +
-                    ("bocca" to if (realMouth) "si" else "no") + ("naso" to if (realNose) "si" else "no")
+                    ("bocca" to if (realMouth) "si" else "no") + ("naso" to if (realNose) "si" else "no") + ("viso_stampa" to if (facePrint) "si" else "no")
                 if (attempt > 1 && j.engine.startsWith("pc:")) findPc(false)
                 rid = remote(j.engine).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask, key) { p ->
                     Stop.check()
@@ -4400,11 +4414,62 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** [m] con occhi, naso e bocca veri, o null se non si può: senza colori, senza gli aiuti (i punti del viso), nessun viso, o spenti in Opzioni. */
     private fun layered(m: Mesh, photo: Bitmap?, sharp: ((FloatArray, FloatArray) -> FloatArray)? = null, show: (String) -> Unit): LayeredEyes.Result? {
         if (m.col == null || !depthEng.hasLandmarks || !realFaces) return null
-        val mouth: (() -> ByteArray)? = if (realMouth) ({ ctx.assets.open("bocca/bocca.bin").use { it.readBytes() } }) else null
-        val nose: (() -> ByteArray)? = if (realNose) ({ ctx.assets.open("naso/naso.bin").use { it.readBytes() } }) else null
-        return Landmarks(ctx, depthEng.faceTask, depthEng.handTask).facesMany(6) { faces ->
-            LayeredEyes.build(m, photo?.let(::pixels), { p -> val b = Bitmap.createBitmap(p.argb, p.w, p.h, Bitmap.Config.ARGB_8888); faces(b).also { b.recycle() } }, sharp, mouth, layeredEyes, nose) { s, _ -> show(s) }
-        }?.takeIf { it.changed }
+        return onFaces { find -> LayeredEyes.build(m, photo?.let(::pixels), find, sharp, mouthMold(), layeredEyes, noseMold()) { s, _ -> show(s) } }?.takeIf { it.changed }
+    }
+    private fun mouthMold(): (() -> ByteArray)? = if (realMouth) ({ ctx.assets.open("bocca/bocca.bin").use { it.readBytes() } }) else null
+    private fun noseMold(): (() -> ByteArray)? = if (realNose) ({ ctx.assets.open("naso/naso.bin").use { it.readBytes() } }) else null
+    private fun <T> onFaces(block: ((Pixels) -> List<FloatArray>) -> T): T? = Landmarks(ctx, depthEng.faceTask, depthEng.handTask).facesMany(6) { faces ->
+        block { p -> val b = Bitmap.createBitmap(p.argb, p.w, p.h, Bitmap.Config.ARGB_8888); faces(b).also { b.recycle() } } }
+
+    /** [m], il modello da stampare, con occhi, naso e bocca veri fusi dentro; null senza gli aiuti (i punti del viso) o se sono spenti in Opzioni. */
+    private fun fused(m: Mesh, photo: Bitmap?, show: (String) -> Unit): PrintFace.Result? {
+        if (!depthEng.hasLandmarks || !realFaces) return null
+        return onFaces { find -> PrintFace.build(m, photo?.let(::pixels), find, mouthMold(), noseMold(), layeredEyes) { s, _ -> show(s) } }
+    }
+    /** Il modello com'era prima di fonderci il viso, se è ancora quello: chi riscrive l'anteprima lo fa scadere. */
+    private fun plainFile(id: String): File? = store.file(id, PLAIN).takeIf { it.exists() && it.lastModified() >= store.file(id, "preview.bin").lastModified() }
+
+    /** Il viso nella forma da stampare: true = c'è, e si può togliere; false = si può mettere; null = non si può, o ce l'ha già messo il computer. */
+    fun facePrinted(id: String): Boolean? {
+        val j = jobs[id] ?: return null
+        if (j.status != "done" || !store.file(id, "preview.bin").exists()) return null
+        if (plainFile(id) != null) return true
+        return if (!realFaces || !depthEng.hasLandmarks || j.stats?.warnings.orEmpty().any { PrintFace.DONE in it }) null else false
+    }
+    /** Mette ([on]) o toglie il viso rifatto da anteprima, STL e 3MF di un modello già pronto. */
+    fun setFacePrint(id: String, on: Boolean) {
+        val j = jobs[id] ?: return; val plain = plainFile(id)
+        if (exportBusy || on == (plain != null)) return
+        exportBusy = true
+        viewModelScope.launch(Dispatchers.Default) {
+            val dir = store.dir(id); val pv = File(dir, "preview.bin")
+            fun say(s: String) { viewModelScope.launch(Dispatchers.Main) { toast = s } }
+            val err = try {
+                val was = Mesh.load(pv); var note: String? = null
+                val now = if (on) fused(was, mainPhotoOf(id), ::say)?.also { note = it.note }?.takeIf { it.changed }?.mesh else Mesh.load(plain!!)
+                if (now == null) "Su questo modello non trovo un viso da rifare: resta com'è."
+                else {
+                    say("Salvo i file da stampare…")
+                    val hair = loadHair(id, was)?.let { PrintFace.carry(was, it, now) }
+                    now.save(pv); MeshIO.writeStl(now, File(dir, "modello.stl")); MeshIO.write3mf(now, File(dir, "modello.3mf"), j.name, hair)
+                    if (hair != null) saveHair(dir, now, hair)
+                    if (on) was.save(File(dir, PLAIN)) else plain!!.delete()
+                    faceFile(id).takeIf { it.exists() }?.setLastModified(System.currentTimeMillis())          // il GLB a strati è lo stesso
+                    withContext(Dispatchers.Main) {
+                        jobs[id]?.let { x -> x.stats?.let { s ->
+                            val cm3 = now.volume() / 1000
+                            update(x.copy(stats = s.copy(faces = now.tCount, volumeCm3 = if (s.volumeCm3 == null) null else (cm3 * 10).roundToInt() / 10.0, grams = if (s.grams == null) null else (cm3 * 1.24).roundToInt(),
+                                warnings = s.warnings.filter { PrintFace.DONE !in it } + listOfNotNull(note))))
+                        } }
+                        meshVersion++
+                    }
+                    if (on) "Fatto: $note." else "Tolto: anteprima, STL e 3MF sono quelli di prima."
+                }
+            } catch (e: CancellationException) { throw e } catch (e: Throwable) {
+                if (e is OutOfMemoryError) "Memoria del telefono piena: chiudi qualche app e riprova." else "Viso nella stampa non riuscito: ${e.message}"
+            }
+            withContext(Dispatchers.Main) { exportBusy = false; toast = err }
+        }
     }
     private fun mainPhotoOf(id: String): Bitmap? = store.file(id, "input_0.jpg").takeIf { it.exists() }?.let { runCatching { Segmenter.decode(it, 2048) }.getOrNull() }
 
@@ -4435,7 +4500,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         if (exportBusy) return
         exportBusy = true
         viewModelScope.launch(Dispatchers.Default) {
-            val out = faceFile(id); val src = store.file(id, "preview.bin")
+            val out = faceFile(id); val src = plainFile(id) ?: store.file(id, "preview.bin")          // gli strati vanno sulla pelle del motore, non su quella già rifatta
             val err = try {
                 if (!out.exists() || out.lastModified() < src.lastModified()) {
                     dropFaces(id)
@@ -5094,7 +5159,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         exportBusy = true
         viewModelScope.launch(Dispatchers.Default) {
             try {
-                val full = Mesh.load(store.file(id, "preview.bin"))
+                val full = Mesh.load((if (format == "glb") plainFile(id) else null) ?: store.file(id, "preview.bin"))
                 if (whiteFinish) full.col = FloatArray(full.pos.size) { WHITE }
                 val m = if (faces != null) Light.decimate(full, faces) else full
                 if (format == "glb") {
@@ -5662,6 +5727,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         private const val SKIN = "modello_colori.glb"
         /** Modello a colori con occhi, naso e bocca veri, fatto dal telefono. */
         private const val FACES = "modello_viso"
+        private const val PLAIN = "senza_viso.bin"          // il modello prima di fonderci occhi, naso e bocca
         /** Bianco PLA: non 1.0, altrimenti in luce piena il modello «brucia» e non si leggono i dettagli. */
         const val WHITE = 0.93f
         /** Prefisso del formato originale nella descrizione EXIF della copia JPEG. */

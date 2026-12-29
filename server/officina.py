@@ -172,20 +172,26 @@ def occupata() -> bool:
     return _uno.locked()
 
 
-def esegui(cfg, d: Path, cosa: str, dillo=lambda t, p: None, **opz) -> dict:
-    """Un comando dell'Officina nella cartella [d]. [dillo](testo, frazione) = avanzamento."""
+def esegui(cfg, d: Path, cosa: str, dillo=lambda t, p: None, visi=None, **opz) -> dict:
+    """Un comando dell'Officina nella cartella [d]. [dillo](testo, frazione) = avanzamento; [visi](immagine) = i visi che ci sono, 478 punti (x, y, z) in pixel: MediaPipe sta di qui, e chi
+    calcola di là può chiederglieli mentre lavora."""
     if (why := manca(cfg)):
         raise RuntimeError(why)
     cmd = [strumenti.java(cfg, lambda t: dillo(t, 0)), "-Xmx3g" if cosa in ("colora", "confronta", "diagnosi") else "-Xmx4500m", "-XX:+UseSerialGC", "-Xss16m", "-cp", str(JAR), "Officina", str(d), cosa,
            *(f"{k}={v}" for k, v in opz.items() if v is not None)]
     with _uno, open(d / f"{cosa}.log", "w", encoding="utf-8") as log:
-        p = subprocess.Popen(cmd, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8", errors="replace", creationflags=NIENTE)
+        p = subprocess.Popen(cmd, stdin=subprocess.PIPE if visi else None, stdout=subprocess.PIPE, stderr=log, text=True, encoding="utf-8", errors="replace", creationflags=NIENTE)
         ris = None
         try:
             for r in p.stdout:
                 if r.startswith("@PROG "):
                     _, q, t = r.strip().split(" ", 2)
                     dillo(t, float(q))
+                elif r.startswith("@VISI") and visi:
+                    q = visi(leggi_argb(d / "visi.argb"))
+                    (d / "visi.f32").write_bytes(np.asarray(q, "<f4").tobytes())
+                    p.stdin.write(f"{len(q)}\n")
+                    p.stdin.flush()
                 elif r.startswith("@RIS "):
                     ris = json.loads(r[5:])
         except BaseException:       # lavoro fermato: Java non deve restare a calcolare per nessuno

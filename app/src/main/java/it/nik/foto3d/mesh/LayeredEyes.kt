@@ -13,7 +13,7 @@ import kotlin.math.min
 /**
  * Occhi, naso ([RealNose]) e bocca ([RealMouth]) veri su un modello a colori: il motore li dipinge su una superficie impastata, qui si rifanno a strati (iride incassata, pupilla, cornea
  * trasparente, lacrima), con ciglia e sopracciglia a peli e, se c'è, gli occhiali di vetro. Tutto sul telefono, senza rete. Sul PC lo stesso lavoro lo fa
- * server/occhi.py. Occhi chiusi o coperti da qualcosa che non è una lente restano com'erano; il modello da stampare non si tocca mai.
+ * server/occhi.py. Occhi chiusi o coperti da qualcosa che non è una lente restano com'erano. Il modello da stampare qui non si tocca: quello è lavoro di [PrintFace].
  */
 object LayeredEyes {
     private val SIDE = arrayOf("destro", "sinistro")
@@ -201,10 +201,7 @@ object LayeredEyes {
             }
             for (t in extra.indices) if (extra[t] && b.from[t] < gone.size) gone[b.from[t]] = true
             val (g0, g1) = lids[0] to lids[1]
-            if (g0 != null && g1 != null) {      // guardano tutti e due dalla stessa parte: misurati uno alla volta uscivano un po' divergenti
-                val d = arrayOf(g0, g1).map { g -> DoubleArray(2) { (g.look[it] - g.o[it]) / g.R } }
-                for ((g, k) in listOf(g0 to 0, g1 to 1)) g.look = DoubleArray(2) { g.o[it] + g.R * (d[k][it] * .15 + (d[0][it] + d[1][it]) / 2 * .85) }
-            }
+            EyeParts.together(g0, g1)
             var next = whole.tris                      // da qui in poi i numeri sono delle pelli rifatte sotto le lenti
             for (l in 0..1) {
                 val x = lens[l] ?: continue

@@ -28,7 +28,7 @@ internal object RealMouth {
     private const val SWOLLEN = .40         // lo stesso, se nella foto le labbra si vedono bene: è il motore che l'ha fatta gonfia
     private const val WIDE = 1024           // pixel della texture
 
-    class Made(val pieces: List<EyePiece>, val gone: List<Int>, val cut: LayeredEyes.Cut, val open: Double, val note: String)
+    class Made(val pieces: List<EyePiece>, val gone: List<Int>, val cut: LayeredEyes.Cut, val open: Double, val note: String, val patch: Patch, val inner: List<Inner>)
 
     private fun bell(x: Double, c: Double, l: Double) = exp(-((x - c) / l) * ((x - c) / l))
     private fun lerp(x: Double, xs: DoubleArray, ys: DoubleArray) = Fields.interp(x, xs, ys)
@@ -281,7 +281,7 @@ internal object RealMouth {
     }
 
     // ------------------------------------------------------------------ dentro
-    private class Inner(val name: String, val v: DoubleArray, val f: IntArray, val col: FloatArray)
+    class Inner(val name: String, val v: DoubleArray, val f: IntArray, val col: FloatArray)
     private val TONES = arrayOf(doubleArrayOf(1.0, 1.0, 1.0), doubleArrayOf(.975, .965, .94), doubleArrayOf(.945, .90, .82), doubleArrayOf(.97, .945, .89), doubleArrayOf(.96, .935, .88), doubleArrayOf(.93, .90, .85), doubleArrayOf(.90, .87, .82))
 
     /** Il minimo fra ogni numero e i [r] vicini per parte. */
@@ -380,8 +380,8 @@ internal object RealMouth {
         return if (ALL.all { qm[it * 3].isFinite() && qm[it * 3 + 1].isFinite() }) MouthFit.trace(m, qm).hands.copyOf(148) else null
     }
 
-    /** La bocca di un viso: i pezzi nuovi e i triangoli vecchi da togliere, oppure perché no. [w] = i punti del modello girati come il viso. */
-    fun build(m: MouthMold, b: Body, w: FloatArray, fc: EyeFaces.Face, photo: Pixels?, seen: EyeFaces.InPhoto?, sharp: ((FloatArray, FloatArray) -> FloatArray)?, tag: String, seed: Long, nose: RealNose.Zone? = null): Pair<Made?, String> {
+    /** La bocca di un viso: i pezzi nuovi e i triangoli vecchi da togliere, oppure perché no. [w] = i punti del modello girati come il viso; [groove] = se il filtro lo deve fare lei. */
+    fun build(m: MouthMold, b: Body, w: FloatArray, fc: EyeFaces.Face, photo: Pixels?, seen: EyeFaces.InPhoto?, sharp: ((FloatArray, FloatArray) -> FloatArray)?, tag: String, seed: Long, nose: RealNose.Zone? = null, groove: Boolean = nose == null): Pair<Made?, String> {
         val p = fc.p; val R = fc.R
         val far = ahead(p, fc.expect); val red = if (seen != null && photo != null) MouthPhoto.redder(seen.px, photo) else 0.0
         if (red < MouthPhoto.HIDDEN) return null to "coperta nella foto"
@@ -397,7 +397,7 @@ internal object RealMouth {
         // triangoli grandi un sesto di bocca: il viso è troppo piccolo per rifarla senza buchi attorno
         val big = Fields.median(few(tri.size, 4000) { true }.let { k -> DoubleArray(k.size) { i -> val s = tri[k[i]] * 3; val x = b.f[s] * 3; val y = b.f[s + 1] * 3; hypot((w[x] - w[y]).toDouble(), (w[x + 1] - w[y + 1]).toDouble()) } }); if (tri.size < 200 || big > .16 * W) return null to "viso troppo piccolo"
         val g = around(b, w, tri, C, W, qm, sharp, R, nose) ?: return null to "superficie mancante"
-        val a = lay(m, fit.v, g, W, if (nose == null) qm[MouthFit.NOSE * 3] else Double.NaN, qm[MouthFit.NOSE * 3 + 1])           // il filtro lo fa il naso
+        val a = lay(m, fit.v, g, W, if (groove) qm[MouthFit.NOSE * 3] else Double.NaN, qm[MouthFit.NOSE * 3 + 1])           // il filtro lo fa il naso
         val sk = MouthPhoto.SKIN.filter { p[it * 3].isFinite() }.let { k -> DoubleArray(k.size * 2) { p[k[it / 2] * 3 + it % 2] } }
         val change = if (ph == null || sk.isEmpty()) null else { val e = box(sk, .3 * W); val z = Fields.median(MouthPhoto.SKIN.map { p[it * 3 + 2] }.filter { it.isFinite() }.toDoubleArray()); MouthPhoto.skinChange(b, w, LayeredEyes.around(b, w, none, e[0], e[1], e[2], e[3], z - 2 * W), p, ph.px, photo!!) }
         val tex = paint(m, a, g, W, t.open > 0, photo, ph, moved?.second, qm, change, seed)
@@ -411,11 +411,13 @@ internal object RealMouth {
             val s = if (a.lab[i] < 0 && l > .25 && dot > .2) smooth((e[i] - .55) / .30) else 0.0; for (c in 0..2) nor[k * 3 + c] = (x[c] * (1 - s) + a.own[i * 3 + c] * s).toFloat() }           // lontano dalle labbra la luce la prende come la pelle di prima
         out.add(EyePiece("Labbra$tag", world(v), IntArray(T.size) { id[T[it]] }, nor, EyeMaterial("Labbra", rough = 1f, tex = tex.col, twoSided = true, bump = tex.bump, wet = tex.wet), uv))
         // ---- dentro, se è aperta
+        var inner = emptyList<Inner>()
         if (t.open > 0) {
             var c = teeth.tone?.let { x -> DoubleArray(3) { (x[it] * tex.gain[it]).coerceIn(.02, 1.0) } }
             c = if (c == null) doubleArrayOf(.66, .58, .45) else { val k = max(c.max(), 1e-3); val y = DoubleArray(3) { c!![it] / k * k.coerceIn(.60, .80) }; doubleArrayOf(y[0], y[1].coerceIn(.80 * y[0], .91 * y[0]), y[2].coerceIn(.58 * y[0], .77 * y[0])) }       // avorio: mai azzurri né gialli
             val zz = (0 until w.size / 3).filter { abs(w[it * 3] - g.cx) < .45 * W && abs(w[it * 3 + 1] - g.cy) < .45 * W }; val room = if (zz.isEmpty()) W else zm - Fields.percentile(DoubleArray(zz.size) { w[zz[it] * 3 + 2].toDouble() }, 1.0)
-            for (x in inside(m, fit.v, a, g, W, t.hands, c, teeth, room, nose)) {
+            inner = inside(m, fit.v, a, g, W, t.hands, c, teeth, room, nose)
+            for (x in inner) {
                 val r = when (x.name) { "Denti" -> .18f; "Gengive" -> .34f; "Lingua" -> .42f; else -> 1f }; val vv = world(x.v)
                 out.add(EyePiece(x.name + tag, vv, x.f, Body.normals(vv, x.f), EyeMaterial(x.name, rough = r, twoSided = x.name != "Denti", shine = if (x.name == "Fondo") 0f else 1f), col = x.col))      // nel fondo non arriva luce: senza riflessi suoi, sennò il buio diventa grigio
             }
@@ -425,6 +427,7 @@ internal object RealMouth {
         val front = raster(a.P, T, g.x0, g.y0, g.step, g.n); val hole = Fields.label(BooleanArray(g.n * g.n) { !front.seen(it) }, g.n, g.n); val outer = java.util.TreeSet<Int>(); for (i in 0 until g.n) for (k in intArrayOf(i, g.n * g.n - 1 - i, i * g.n, i * g.n + g.n - 1)) outer.add(hole[k])
         val deep = Fields.depth(BooleanArray(hole.size) { hole[it] == 0 || hole[it] !in outer }, g.n, g.n); val off = FloatArray(hole.size) { if (deep[it] > 1f) g.off[it] else 2f }
         val cut = LayeredEyes.Cut(b, w, tri, .02 * W, { x, y -> g.at(off, x, y) }) { x, y, z -> abs(z - g.at(g.z, x, y)) < .35 * W && abs(x - g.cx) < W && abs(y - g.cy) < W }
-        return Made(out, cut.gone, cut, t.open, "apertura %.3f, larga %.2f mm, sporge %.2f, contorno a %.4f, %s".format(java.util.Locale.ROOT, t.open, W, far, fit.rest, if (tex.from) "colori della foto" else "colori del modello")) to "fatta"
+        return Made(out, cut.gone, cut, t.open, "apertura %.3f, larga %.2f mm, sporge %.2f, contorno a %.4f, %s".format(java.util.Locale.ROOT, t.open, W, far, fit.rest, if (tex.from) "colori della foto" else "colori del modello"),
+            Patch(a.P, m.face.tris, a.lab, m.uv, tex.col, W, { x, y -> g.at(g.e, x, y) }, { x, y -> g.at(g.z, x, y) }, doubleArrayOf(g.x0, g.y0, (g.n - 1) * g.step)), inner) to "fatta"
     }
 }

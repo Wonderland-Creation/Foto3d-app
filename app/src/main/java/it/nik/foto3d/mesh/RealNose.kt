@@ -45,7 +45,7 @@ internal object RealNose {
         /** La quota della pelle nuova, NaN dove non c'è. */
         fun high(x: Double, y: Double): Float { val k = at(x, y); return if (k >= 0) high[k] else Float.NaN }
     }
-    class Made(val piece: EyePiece, val gone: List<Int>, val zone: Zone, val cut: LayeredEyes.Cut, val seen: Boolean, val note: String)
+    class Made(val piece: EyePiece, val gone: List<Int>, val zone: Zone, val cut: LayeredEyes.Cut, val seen: Boolean, val note: String, val patch: Patch)
 
     /**
      * Da dove è stata scattata la foto, rispetto al modello. Il naso sporge: se nella foto il viso è appena inclinato, o preso da vicino, punta e narici finiscono un
@@ -141,10 +141,10 @@ internal object RealNose {
 
     /** Come si è letta una narice ([how]: «foto», «coperta» dalla punta, «stampo» = non si capisce) e di quanto spostare ogni punto dell'orlo. */
     private class Hole(val how: String, val d: DoubleArray?)
-    private const val SHUT = .08            // (poi [evenRim] la riapre un po') quanto resta alta l'apertura di una narice che nella foto la punta copre
+    const val SHUT = .08            // (poi [evenRim] la riapre un po') quanto resta alta l'apertura di una narice che nella foto la punta copre
 
     /** L'apertura di ogni narice com'è nella foto. */
-    private fun nostrils(m: NoseMold, V: DoubleArray, photo: Pixels, f: FloatArray, cam: Camera): List<Hole> {
+    private fun nostrils(m: NoseMold, V: DoubleArray, photo: Pixels, f: FloatArray, cam: Camera, shut: Double): List<Hole> {
         val none = Hole("stampo", null); val Lp = MouthPhoto.far(f, WINGS[0], WINGS[1]); if (Lp < 40) return listOf(none, none)
         val S = 420; val half = m.rim.size / 2; val px = DoubleArray(m.rim.size * 2) { val i = m.rim[it / 2] * 3; cam.pixel(V[i], V[i + 1], V[i + 2], it % 2) }; val cen = DoubleArray(2) { c -> (0 until m.rim.size).sumOf { px[it * 2 + c] } / m.rim.size }; val k = S / (1.25 * Lp)
         val im = MouthPhoto.tile(photo, cen[0] - S / 2 / k, cen[1] - S / 2 / k, 1 / k, S, S); val c3 = Array(3) { Fields.gauss(im.c[it], S, S, max(1f, .008f * S)) }
@@ -163,7 +163,7 @@ internal object RealNose {
             if (hole > .55 * skin) {                           // dove dovrebbe esserci il buco si vede pelle: la punta o l'ala lo coprono, quindi l'orlo di sopra scende verso quello di sotto
                 val c = measure(mask); val e = eig(c[2], c[3], c[4]); var ux = if (e[0] < e[1]) e[2] else -e[3]; var uy = if (e[0] < e[1]) e[3] else e[2]; if (uy < 0) { ux = -ux; uy = -uy }          // il lato corto dell'apertura, verso il basso della foto
                 val q = DoubleArray(half) { (P[it * 2] - c[0]) * ux + (P[it * 2 + 1] - c[1]) * uy }; val low = Fields.percentile(q, 85.0)
-                return@run Hole("coperta", carry { i, a -> P[i * 2 + a] + (if (q[i] < low) (low - q[i]) * (1 - SHUT) else 0.0) * (if (a == 0) ux else uy) })
+                return@run Hole("coperta", carry { i, a -> P[i * 2 + a] + (if (q[i] < low) (low - q[i]) * (1 - shut) else 0.0) * (if (a == 0) ux else uy) })
             }
             val lab = Fields.label(BooleanArray(S * S) { far[it] <= r1 && light[it] < hole + .40 * (skin - hole) }, S, S); val many = IntArray((lab.maxOrNull() ?: 0) + 1); for (i in lab.indices) if (mask[i]) many[lab[i]]++; many[0] = 0
             val pick = many.indices.maxByOrNull { many[it] }!!; if (pick == 0) return@run none
@@ -390,8 +390,8 @@ internal object RealNose {
     }
 
     /** Il naso di un viso: il pezzo nuovo e i triangoli vecchi da togliere, oppure perché no. [w] = i punti del modello girati come il viso; [worn] = gli occhi con davanti un occhiale;
-     *  [lips] = il bordo del rosso come lo farà la bocca, se si rifà anche lei. */
-    fun build(m: NoseMold, b: Body, w: FloatArray, fc: EyeFaces.Face, photo: Pixels?, ph: EyeFaces.InPhoto?, sharp: ((FloatArray, FloatArray) -> FloatArray)?, worn: BooleanArray, tag: String, seed: Long, lips: DoubleArray? = null): Pair<Made?, String> {
+     *  [lips] = il bordo del rosso come lo farà la bocca, se si rifà anche lei; [shut] = quanto resta aperta una narice che nella foto la punta copre. */
+    fun build(m: NoseMold, b: Body, w: FloatArray, fc: EyeFaces.Face, photo: Pixels?, ph: EyeFaces.InPhoto?, sharp: ((FloatArray, FloatArray) -> FloatArray)?, worn: BooleanArray, tag: String, seed: Long, lips: DoubleArray? = null, shut: Double = SHUT): Pair<Made?, String> {
         val p = fc.p; val R = fc.R; if (ph != null && photo != null && redder(ph.px, photo) < OTHER) return null to "coperto nella foto"
         if (ahead(p, fc.expect) > COVER) return null to "coperto"
         val qm = p.copyOf(); var cam: Camera? = null
@@ -408,7 +408,7 @@ internal object RealNose {
         val big = Fields.median(RealMouth.few(tri.size, 4000) { true }.let { k -> DoubleArray(k.size) { i -> val s = tri[k[i]] * 3; val x = b.f[s] * 3; val y = b.f[s + 1] * 3; hypot((w[x] - w[y]).toDouble(), (w[x + 1] - w[y + 1]).toDouble()) } }); if (tri.size < 200 || big > .20 * L) return null to "viso troppo piccolo"
         val g = around(b, w, tri, L, p, qm, worn, sharp, R, lips) ?: return null to "superficie mancante"
         val fit = NoseFit.fit(m, T, L, Fields.median(DoubleArray(g.z.size) { g.z[it].toDouble() })) { x, y -> doubleArrayOf(g.at(g.z, x, y), g.at(g.clean, x, y)) }; if (fit.rest > STRANGE) return null to "forma troppo diversa (%.2f)".format(java.util.Locale.ROOT, fit.rest)
-        val holes = if (cam != null && photo != null && view > .86) nostrils(m, fit.v, photo, ph!!.px, cam) else List(2) { Hole("stampo", null) }; for ((side, h) in holes.withIndex()) if (h.d != null) open(m, fit.v, side, h.d)
+        val holes = if (cam != null && photo != null && view > .86) nostrils(m, fit.v, photo, ph!!.px, cam, shut) else List(2) { Hole("stampo", null) }; for ((side, h) in holes.withIndex()) if (h.d != null) open(m, fit.v, side, h.d)
         evenRim(m, fit.v, fit.cm); val a = lay(m, fit.v, g, L, fit.cm); val sk = intArrayOf(50, 280, 101, 330, 4)
         val change = if (ph == null || photo == null || !EyeFaces.finite(p, *sk)) null else MouthPhoto.skinChange(b, w, LayeredEyes.around(b, w, none, sk.minOf { p[it * 3] } - .2 * L, sk.minOf { p[it * 3 + 1] } - .2 * L, sk.maxOf { p[it * 3] } + .2 * L, sk.maxOf { p[it * 3 + 1] } + .2 * L, zm - 2 * L), p, ph.px, photo)
         val tex = paint(m, a, g, L, photo, ph, cam, qm, change, seed) ?: return null to "pelle non leggibile"
@@ -424,7 +424,8 @@ internal object RealNose {
         val cut = LayeredEyes.Cut(b, w, tri, .03 * L, { x, y -> g.at(cover, x, y) }) { x, y, z -> z - g.at(g.z, x, y) > -.75 * L && z > zm - .28 * L && abs(x - g.cx) < .87 * L && abs(y - g.cy) < .87 * L }
         val n = g.n; val inn = BooleanArray(n * n) { cover[it] < END }; val rim = inn.indices.filter { k -> val i = k % n; val j = k / n; inn[k] && (i == 0 || j == 0 || i == n - 1 || j == n - 1 || !inn[k - 1] || !inn[k + 1] || !inn[k - n] || !inn[k + n]) }
         val zone = Zone(DoubleArray(rim.size * 2) { if (it % 2 == 0) g.x0 + rim[it / 2] % n * g.step else g.y0 + rim[it / 2] / n * g.step }, inn, high(m, a, g), n, g.x0, g.y0, g.step, (0 until np).filter { m.deepF[it] > .15 }.minOf { a.P[it * 3 + 1] })
-        return Made(piece, cut.gone, zone, cut, holes.any { it.how == "foto" }, "largo %.2f mm, a %.3f dai punti, narici %s, %s".format(java.util.Locale.ROOT, L, fit.rest, holes.joinToString("/") { it.how }, if (tex.from) "colori della foto" else "colori del modello")) to "fatto"
+        return Made(piece, cut.gone, zone, cut, holes.any { it.how == "foto" }, "largo %.2f mm, a %.3f dai punti, narici %s, %s".format(java.util.Locale.ROOT, L, fit.rest, holes.joinToString("/") { it.how }, if (tex.from) "colori della foto" else "colori del modello"),
+            Patch(a.P, m.face.tris, m.deepF, m.uv, tex.col, L, { x, y -> g.at(cover, x, y) }, { x, y -> g.at(g.z, x, y) }, doubleArrayOf(g.x0, g.y0, (g.n - 1) * g.step))) to "fatto"
     }
 
     /** La quota della pelle nuova sulla griglia, prima che passi sotto a quella vecchia; NaN dove non c'è. */
