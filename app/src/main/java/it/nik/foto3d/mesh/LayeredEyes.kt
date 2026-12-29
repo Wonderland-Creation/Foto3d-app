@@ -32,6 +32,55 @@ object LayeredEyes {
             if (mouths > 0) "Bocca rifatta" + (if (mouths > 1) " ($mouths)" else "") + ": labbra" + (if (teeth) ", denti, gengive e lingua" else "") else null).joinToString(". ")
     }
 
+    private const val EDGE = .93            // dove finisce la pelle vecchia: lì quella nuova le sta appena sopra
+
+    /**
+     * La pelle vecchia che sta sotto a una toppa. [far] = quanto un punto (x, y della testa raddrizzata) è lontano dal centro della toppa: 1 dove finisce;
+     * [may] = quali triangoli la riguardano, dal loro centro; [step] = quanto è fine il taglio di quelli a cavallo del bordo.
+     */
+    internal class Cut(b: Body, w: FloatArray, tri: IntArray, val step: Double, val far: (Double, Double) -> Double, may: (Double, Double, Double) -> Boolean) {
+        val gone = ArrayList<Int>(); val near = HashSet<Int>()
+        init {
+            for (t in tri) {
+                var x = 0.0; var y = 0.0; var z = 0.0; var worst = -1e9
+                for (k in 0..2) { val i = b.f[t * 3 + k] * 3; x += w[i] / 3.0; y += w[i + 1] / 3.0; z += w[i + 2] / 3.0; worst = max(worst, far(w[i].toDouble(), w[i + 1].toDouble())) }
+                if (!may(x, y, z)) continue
+                near.add(t); if (far(x, y) < .88 && worst < .94) gone.add(t)
+            }
+        }
+    }
+
+    /**
+     * I triangoli grandi a cavallo del bordo di una toppa si tagliano lungo il bordo: interi sbordano sopra alla pelle nuova, tolti lasciano un buco. Segna in
+     * [gone] quelli tagliati e torna quel che ne resta, null se non c'è niente. Quelli piccoli (sotto il passo) vanno bene come sono.
+     */
+    internal fun trim(b: Body, w: FloatArray, gone: BooleanArray, cuts: List<Cut>, name: String): EyePiece? {
+        val v = FloatList(1 shl 12); val nor = FloatList(1 shl 12); val col = FloatList(1 shl 12); var n = 0
+        for (t in cuts.flatMapTo(java.util.TreeSet()) { it.near }) {
+            if (gone[t]) continue
+            val mine = cuts.filter { t in it.near }; val i0 = b.f[t * 3] * 3; val i1 = b.f[t * 3 + 1] * 3; val i2 = b.f[t * 3 + 2] * 3; val step = mine.minOf { it.step }
+            fun len(p: Int, q: Int): Double { val x = (w[p] - w[q]).toDouble(); val y = (w[p + 1] - w[q + 1]).toDouble(); val z = (w[p + 2] - w[q + 2]).toDouble(); return kotlin.math.sqrt(x * x + y * y + z * z) }
+            val long = max(len(i0, i1), max(len(i1, i2), len(i2, i0))); if (long < 1.3 * step) continue
+            fun e(p: Double, q: Double): Double { val r = 1 - p - q; val x = p * w[i0] + q * w[i1] + r * w[i2]; val y = p * w[i0 + 1] + q * w[i1 + 1] + r * w[i2 + 1]; return mine.minOf { it.far(x, y) } - EDGE }
+            var hit = false; for (i in 0..6) for (j in 0..6 - i) if (!hit && e(i / 6.0, j / 6.0) < 0) hit = true
+            if (!hit) continue
+            gone[t] = true
+            fun put(p: Double, q: Double) { val r = 1 - p - q; for (c in 0..2) { v.add((p * b.v[i0 + c] + q * b.v[i1 + c] + r * b.v[i2 + c]).toFloat()); nor.add((p * b.nor[i0 + c] + q * b.nor[i1 + c] + r * b.nor[i2 + c]).toFloat()); col.add(toLight((p * b.col[i0 + c] + q * b.col[i1 + c] + r * b.col[i2 + c]).toFloat().coerceIn(0f, 1f))) }; n++ }
+            val m = kotlin.math.ceil(long / step).toInt().coerceIn(1, 40); val s = Array(m + 1) { i -> DoubleArray(m + 1 - i) { j -> e(i / m.toDouble(), j / m.toDouble()) } }
+            fun piece(i: IntArray, j: IntArray) {              // un pezzetto: intero, niente, o la parte fuori dal bordo
+                val x = DoubleArray(3) { s[i[it]][j[it]] }; val up = x.count { it > 0 }; if (up == 0) return
+                fun p(k: Int) = i[k] / m.toDouble()
+                fun q(k: Int) = j[k] / m.toDouble()
+                if (up == 3) { for (k in 0..2) put(p(k), q(k)); return }
+                val a = (0..2).first { (x[it] > 0) == (up == 1) }; val c = (a + 1) % 3; val d = (a + 2) % 3                 // l'angolo da solo
+                val u = x[a] / (x[a] - x[c]); val z = x[a] / (x[a] - x[d]); val p1 = p(a) + (p(c) - p(a)) * u; val q1 = q(a) + (q(c) - q(a)) * u; val p2 = p(a) + (p(d) - p(a)) * z; val q2 = q(a) + (q(d) - q(a)) * z
+                if (up == 1) { put(p(a), q(a)); put(p1, q1); put(p2, q2) } else { put(p1, q1); put(p(c), q(c)); put(p(d), q(d)); put(p1, q1); put(p(d), q(d)); put(p2, q2) }
+            }
+            for (i in 0 until m) for (j in 0 until m - i) { piece(intArrayOf(i, i + 1, i), intArrayOf(j, j, j + 1)); if (j < m - i - 1) piece(intArrayOf(i + 1, i + 1, i), intArrayOf(j, j + 1, j + 1)) }
+        }
+        return if (n == 0) null else EyePiece(name, v.toArray(), IntArray(n) { it }, nor.toArray(), EyeMaterial("Pelle attorno", rough = SKIN_ROUGH, twoSided = true), col = col.toArray())
+    }
+
     private var mold: MouthMold? = null
     @Synchronized internal fun mold(read: () -> ByteArray) = mold ?: MouthMold.read(read()).also { mold = it }
     private var noseMold: NoseMold? = null
@@ -66,7 +115,7 @@ object LayeredEyes {
     /** Dai visi già trovati: [faces] sul modello, [seen] nella foto. */
     internal fun onFaces(mesh: Mesh, whole: Body, faces: List<EyeFaces.Face>, photo: Pixels?, seen: List<FloatArray>, find: (Pixels) -> List<FloatArray>,
                          sh: ((FloatArray, FloatArray) -> FloatArray)?, progress: (String, Float) -> Unit, mold: MouthMold? = null, withEyes: Boolean = true, noseMold: NoseMold? = null): Result {
-        val gone = BooleanArray(mesh.tCount); val out = ArrayList<EyePiece>(); val rep = ArrayList<String>(); var eyes = 0; var brows = 0; var glasses = false; var mouths = 0; var teeth = false; var noses = 0; var nostrils = false
+        val gone = BooleanArray(mesh.tCount); val out = ArrayList<EyePiece>(); val rep = ArrayList<String>(); var eyes = 0; var brows = 0; var glasses = false; var mouths = 0; var teeth = false; var noses = 0; var nostrils = false; val trims = ArrayList<() -> EyePiece?>()
         val cornea = EyeMaterial("Cornea", rough = .03f, glass = 1.376f); val tearMat = EyeMaterial("Lacrima", rough = .05f, glass = 1.336f)
         val hole = EyeMaterial("Pupilla", .002f, .002f, .002f, rough = 1f, dark = true)
         val who = EyeFaces.match(faces, seen)
@@ -74,19 +123,20 @@ object LayeredEyes {
             if (who[nv].extra) { rep.add("viso ${nv + 1}: nella foto non c'è"); continue }
             val ph = who[nv].photo; val R = fc.R; var p = fc.p; var b = whole
             val tag = if (faces.size == 1) "" else " ${nv + 1}"
-            var zone: RealNose.Zone? = null; val turned = if (mold != null || noseMold != null) whole.turned(R) else FloatArray(0)
+            var zone: RealNose.Zone? = null; val cuts = ArrayList<Cut>(); val turned = if (mold != null || noseMold != null) whole.turned(R) else FloatArray(0)
             if (noseMold != null) {    // prima della bocca, che poi si ferma dove comincia lui
                 progress("Naso: viso ${nv + 1} di ${faces.size}…", .40f + .5f * nv / faces.size)
-                val (made, why) = try { RealNose.build(noseMold, whole, turned, fc, photo, ph, sh, BooleanArray(2) { fc.ahead[it] > EyeGlasses.AHEAD }, tag, nv.toLong()) } catch (x: OutOfMemoryError) { null to "memoria piena" } catch (x: RuntimeException) { null to "non riuscito ($x)" }
-                if (made != null) { out.add(made.piece); for (t in made.gone) gone[t] = true; zone = made.zone; noses++; if (made.seen) nostrils = true }
+                val (made, why) = try { RealNose.build(noseMold, whole, turned, fc, photo, ph, sh, BooleanArray(2) { fc.ahead[it] > EyeGlasses.AHEAD }, tag, nv.toLong(), mold?.let { RealMouth.outline(it, fc.p, photo, ph) }) } catch (x: OutOfMemoryError) { null to "memoria piena" } catch (x: RuntimeException) { null to "non riuscito ($x)" }
+                if (made != null) { out.add(made.piece); for (t in made.gone) gone[t] = true; zone = made.zone; cuts.add(made.cut); noses++; if (made.seen) nostrils = true }
                 rep.add("naso$tag: ${made?.note ?: why}")
             }
             if (mold != null) {        // un guaio con la bocca non deve costare gli occhi
                 progress("Bocca: viso ${nv + 1} di ${faces.size}…", .45f + .5f * nv / faces.size)
                 val (made, why) = try { RealMouth.build(mold, whole, turned, fc, photo, ph, sh, tag, nv.toLong(), zone) } catch (x: OutOfMemoryError) { null to "memoria piena" } catch (x: RuntimeException) { null to "non riuscita ($x)" }
-                if (made != null) { out.addAll(made.pieces); for (t in made.gone) gone[t] = true; mouths++; if (made.open > 0) teeth = true }
+                if (made != null) { out.addAll(made.pieces); for (t in made.gone) gone[t] = true; cuts.add(made.cut); mouths++; if (made.open > 0) teeth = true }
                 rep.add("bocca$tag: ${made?.note ?: why}")
             }
+            if (cuts.isNotEmpty()) trims.add { trim(whole, turned, gone, cuts, "Pelle attorno$tag") }
             if (!withEyes) continue
             progress("Occhi: viso ${nv + 1} di ${faces.size}…", .55f + .4f * nv / faces.size)
             fun world(v: DoubleArray) = FloatArray(v.size).also { o -> for (k in 0 until v.size / 3) { val q = EyeFaces.back(R, v[k * 3], v[k * 3 + 1], v[k * 3 + 2]); for (c in 0..2) o[k * 3 + c] = q[c].toFloat() } }
@@ -198,6 +248,7 @@ object LayeredEyes {
                 eyes++
             }
         }
+        for (x in trims) x()?.let { out.add(it) }           // per ultimi: gli occhi possono aver già tolto qualche triangolo
         progress("Finito", 1f)
         return Result(mesh, gone, out, eyes, glasses, brows, rep, mouths, teeth, noses, nostrils)
     }

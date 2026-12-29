@@ -135,7 +135,8 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
 - `naso.py`: **naso vero** nel modello a colori, nello stesso giro di occhi e bocca (circa 8 secondi in più) e prima della bocca, che si ferma dove comincia lui. La forma è
   quella media di scansioni vere (`naso.bin`, da ICT-FaceKit: dorso, punta, ali, columella e due narici cave) con le forme che può prendere: i punti del viso dicono dove
   stanno ali, punta e narici, la superficie del modello quanto sporgono. Il naso sporge, quindi prima si ricava da dove è stata scattata la foto: senza, punta e narici
-  finivano un paio di millimetri più su. L'apertura di ogni narice si legge nella foto, una per una. Colori dalla foto alla luce del modello; pori, lucido e ombra dentro le
+  finivano un paio di millimetri più su. L'apertura di ogni narice si legge nella foto, una per una; se lì si vede pelle vuol dire che la punta la copre, e si chiude. Dalla
+  foto si prende il disegno della pelle, non la luce: mezzo naso in ombra non lascia macchie. I triangoli grandi della pelle vecchia si tagliano lungo il bordo (`occhi.taglia`); pori, lucido e ombra dentro le
   narici stanno nelle mappe. Un naso coperto, troppo di lato o che non è di persona resta com'era. L'app fa lo stesso da sola sui modelli del telefono (`RealNose.kt`,
   `NoseShape.kt`): chi cambia una misura qui la cambia anche là, e `app/src/main/assets/naso/naso.bin` dev'essere una copia di `naso.bin`. STL e 3MF non cambiano. Si spegne
   con `"naso_vero": false` in config.json, per un lavoro con `naso=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `naso=si` o `no`.

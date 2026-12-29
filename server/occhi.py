@@ -945,7 +945,7 @@ def tornio(prof, ru, n=128):
     return V, np.r_[np.c_[p, p + 1, q], np.c_[p + 1, q + 1, q]], U
 
 
-VERSIONE = 5          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
+VERSIONE = 6          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
 PUPILLA = .36         # raggio della pupilla / raggio dell'iride
 
 
@@ -1249,6 +1249,64 @@ def tri_attorno(c, P, aria, zm, L):
     return np.flatnonzero((c[..., 0].max(1) > lo[0]) & (c[..., 0].min(1) < hi[0]) & (c[..., 1].max(1) > lo[1]) & (c[..., 1].min(1) < hi[1]) & (c[..., 2].max(1) > zm - 2 * L))
 
 
+TAGLIO = .93          # dove finisce la pelle vecchia: lì quella nuova le sta appena sopra
+
+
+def taglia(M, R, w, via, zone):
+    """I triangoli grandi a cavallo del bordo di una toppa si tagliano lungo il bordo: interi sbordano sopra alla pelle nuova, tolti lasciano un buco.
+    [zone] = (quanto si è lontani, triangoli che riguarda, passo) di naso e bocca. Segna in [via] quelli tagliati e torna le parti che restano, pezzo per pezzo:
+    (vertici, triangoli, uv, normali, tinta, materiale)."""
+    q = np.unique(np.concatenate([t for _, t, _ in zone]))
+    q = q[~via[q]]
+    riguarda = np.zeros((len(zone), len(via)), bool)
+    for k, (_, t, _) in enumerate(zone):
+        riguarda[k, t] = True
+
+    def lontano(t, X):
+        e = np.full(len(X), 9.)
+        for k, (f, _, _) in enumerate(zone):
+            s = riguarda[k, t]
+            e[s] = np.minimum(e[s], f(X[s]))
+        return e
+    punti = lambda t, B: (np.repeat(t, len(B)), np.einsum("qk,tkc->tqc", B, w[M.f[t]]).reshape(-1, 3))
+    griglia = lambda n: np.array([(i, j, n - i - j) for i in range(n + 1) for j in range(n + 1 - i)], float) / n
+    B = griglia(6)
+    q = q[(lontano(*punti(q, B)).reshape(len(q), len(B)) < TAGLIO).any(1)] if len(q) else q
+    if not len(q):
+        return []
+    lato = np.linalg.norm(w[M.f[q]] - w[M.f[q]][:, [1, 2, 0]], axis=2).max(1)
+    quanti = np.clip(np.ceil(lato / min(p for *_, p in zone)), 1, 40).astype(int)
+    T, P = [], []                                                    # triangolo di partenza, pesi dei tre angoli di ogni pezzetto
+    for n in np.unique(quanti):
+        t, B = q[quanti == n], griglia(n)
+        dove = {tuple(x): k for k, x in enumerate(np.round(B * n).astype(int).tolist())}
+        F = [(dove[i, j, n - i - j], dove[i + 1, j, n - i - j - 1], dove[i, j + 1, n - i - j - 1]) for i in range(n) for j in range(n - i)]
+        F = np.array(F + [(dove[i + 1, j, n - i - j - 1], dove[i + 1, j + 1, n - i - j - 2], dove[i, j + 1, n - i - j - 1]) for i in range(n) for j in range(n - i - 1)])
+        e = lontano(*punti(t, B)).reshape(len(t), -1)[:, F] - TAGLIO      # (triangoli, pezzetti, 3)
+        a, b = np.nonzero((e > 0).all(2))
+        T.append(t[a]), P.append(B[F[b]])
+        for su in (1, 2):                                            # il bordo passa in mezzo: resta la punta, o il resto
+            a, b = np.nonzero((e > 0).sum(2) == su)
+            x, c = e[a, b], B[F[b]]
+            k = ((x > 0) if su == 1 else (x <= 0)).argmax(1)          # l'angolo da solo
+            i = (k[:, None] + [0, 1, 2]) % 3
+            r = np.arange(len(k))[:, None]
+            x, c = x[r, i], c[r, i]
+            m1, m2 = (c[:, 0] + (c[:, j] - c[:, 0]) * (x[:, 0] / (x[:, 0] - x[:, j]))[:, None] for j in (1, 2))
+            for z in ([(c[:, 0], m1, m2)] if su == 1 else [(m1, c[:, 1], c[:, 2]), (m1, c[:, 2], m2)]):
+                T.append(t[a]), P.append(np.stack(z, 1))
+    via[q] = True
+    T, P, out = np.concatenate(T), np.concatenate(P), []
+    for p, base, n in M.parti:
+        s = (T >= base) & (T < base + n)
+        if s.any():
+            misto = lambda A: np.einsum("tqk,tkc->tqc", P[s], A[M.f[T[s]]]).reshape(-1, A.shape[1])
+            N = misto(M.n)
+            out.append((misto(M.v), np.arange(3 * int(s.sum())).reshape(-1, 3), misto(M.uv) if "TEXCOORD_0" in p["attributes"] else None,
+                        N / np.maximum(np.linalg.norm(N, axis=1, keepdims=True), 1e-9), misto(M.tinta) if "COLOR_0" in p["attributes"] and M.tinta is not None else None, p.get("material")))
+    return out
+
+
 def gia_fatti(dati: bytes) -> bool:
     try:
         return any((n.get("extras") or {}).get("foto3d") == SEGNO for n in Glb(dati).j.get("nodes", []))
@@ -1313,7 +1371,7 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
     via, intero = np.zeros(len(M.f), bool), M
     vetro = lambda ior: {"KHR_materials_transmission": {"transmissionFactor": 1.0}, "KHR_materials_ior": {"ior": ior}}
     materiale_di = lambda m, tri: next(p.get("material") for p, base, n in m.parti if base <= tri[0] < base + n)
-    mat, peli, con_lenti, bocche, nasi = {}, 0, 0, 0, 0
+    mat, peli, con_lenti, bocche, nasi, tagli = {}, 0, 0, 0, 0, []
     chi = abbina(visi, nella_foto)
     for nv, (R, p, larga, avanti, atteso) in enumerate(visi):
         fase(f"Occhi, naso e bocca: viso {nv + 1} di {len(visi)}", .45 + .5 * nv / len(visi))
@@ -1323,12 +1381,13 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
         if finto:
             r["nella_foto"] = "non c'è"
             continue
-        w, quale, zona = intero.v @ R.T, "" if len(visi) == 1 else f" {nv + 1}", None
+        w, quale, zona, bordi = intero.v @ R.T, "" if len(visi) == 1 else f" {nv + 1}", None, []
         if con_naso:                        # prima della bocca, che poi si ferma dove comincia lui
+            import bocca
             import naso
             try:
                 lenti = [l for l in SU if avanti[l] > OSTACOLO]
-                e, tolti, zona = naso.metti(g, intero, w, w[intero.f], R, p, fv, rgb, quale, avanti.get("naso", 0), nv + 1, lenti)
+                e, tolti, zona = naso.metti(g, intero, w, w[intero.f], R, p, fv, rgb, quale, avanti.get("naso", 0), nv + 1, lenti, bocca.dove_labbra(p, fv, rgb) if con_bocca else None)
             except Exception as x:          # il naso non deve far perdere il resto
                 import traceback
                 traceback.print_exc()
@@ -1336,11 +1395,12 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
             r["naso"] = e
             if tolti is not None:
                 via[tolti] = True
+                bordi.append(zona["taglio"])
                 nasi += 1
         if con_bocca:                       # sul modello intero: gli occhiali non la riguardano
             import bocca
             try:
-                e, tolti = bocca.metti(g, intero, w, w[intero.f], R, p, fv, rgb, quale, avanti.get("bocca", 0), nv + 1, zona)
+                e, tolti, taglio = bocca.metti(g, intero, w, w[intero.f], R, p, fv, rgb, quale, avanti.get("bocca", 0), nv + 1, zona)
             except Exception as x:          # la bocca non deve far perdere gli occhi
                 import traceback
                 traceback.print_exc()
@@ -1348,7 +1408,10 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
             r["bocca"] = e
             if tolti is not None:
                 via[tolti] = True
+                bordi.append(taglio)
                 bocche += 1
+        if bordi:
+            tagli.append((R, bordi, quale))
         if not strati:
             continue
         # ---- occhiali: si toglie la lente, sotto si lavora come su un viso scoperto, poi si rimette di vetro
@@ -1482,6 +1545,9 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
         con_lenti += len(lenti)
     if not fatti and not con_lenti and not bocche and not nasi:
         return basta()
+    for R, bordi, quale in tagli:           # per ultimi: gli occhi possono aver già tolto qualche triangolo
+        for V, F, uv, N, tinta, materiale in taglia(intero, R, intero.v @ R.T, via, bordi):
+            g.aggiungi(f"Pelle attorno{quale}", V, F, materiale, uv, ombra=tinta, nor=N)
     for p, base, n in intero.parti:
         q = via[base:base + n]
         if q.any():

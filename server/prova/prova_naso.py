@@ -82,7 +82,7 @@ def naso_di(storto=0., grande=1.):
     return q
 
 
-def foto_di(q, narice=(.24, .10, .115, .070), pelle=(199, 148, 122), sopra=None, alza=0.):
+def foto_di(q, narice=(.24, .10, .115, .070), pelle=(199, 148, 122), sopra=None, alza=0., ombra=False):
     """Una foto disegnata: pelle, due narici scure (posto e semiassi in larghezze di naso), labbra. [sopra] = il colore di quello che copre il naso."""
     k = 1000 / largo
     f = np.stack([600 + (q[:, 0] - cen[0]) * k, 640 - (q[:, 1] - cen[1]) * k, -(q[:, 2] - cen[2]) * k], 1)
@@ -91,6 +91,8 @@ def foto_di(q, narice=(.24, .10, .115, .070), pelle=(199, 148, 122), sopra=None,
     for l in (-1, 1):
         x, y, a, c = np.array(narice) * L * k
         cv2.ellipse(im, (int(600 + l * x), int(640 - y - (alza * L * k if l > 0 else 0))), (int(a), int(c)), 0, 0, 360, (38, 16, 14), -1, cv2.LINE_AA)
+    if ombra:                                                       # mezzo viso all'ombra, col bordo netto lungo il dorso, e più arancio
+        im[:, 600:] = np.round(255 * O.schermo(O.lineare(im[:, 600:] / 255) * [.42, .26, .17]))
     if sopra:
         cv2.rectangle(im, (0, int(640 - .95 * L * k)), (1200, 1000), sopra, -1)
     dove.joinpath("foto.png").write_bytes(cv2.imencode(".png", im[..., ::-1])[1].tobytes())
@@ -190,6 +192,35 @@ err = np.linalg.norm(torna - q[:468, :2], axis=1)[s["lm"]] / L
 verso = cen + Z * (Rx @ Ry)[2] - cam.c                             # dalla testa alla macchina
 storta = float(np.degrees(np.arccos(np.clip(cam.v @ verso / np.linalg.norm(verso), -1, 1))))
 ok(storta < 2.5 and np.percentile(err, 95) < .01, f"testa girata di 18 gradi e presa da vicino: il punto di vista si ritrova, a meno di {storta:.1f} gradi, i punti tornano a posto (95%: {np.percentile(err, 95):.4f} di naso)")
+
+(_, _, rap), g2 = rifai(q, ombra=True)
+v2 = pezzi(g2)["Naso"]
+im2 = np.asarray(g2.immagine([y for y in g2.j["materials"] if y.get("name") == "Naso"][0]["pbrMetallicRoughness"]["baseColorTexture"]["index"])).astype(float)
+di_qua, di_la = (np.median([im2[int(b * (im2.shape[0] - 1)), int(a * (im2.shape[1] - 1))] for a, b in v2[2][(np.abs(v2[0][:, 0] - cen[0] - l * .25 * L) < .06 * L) & (np.abs(v2[0][:, 1] - cen[1] - .55 * L) < .08 * L)]], 0) for l in (-1, 1))
+ok(np.abs(di_qua - di_la).max() < 14 and np.abs(di_la - [199, 148, 122]).max() < 32, f"mezzo naso all'ombra nella foto: la pelle è una sola, {di_qua.astype(int).tolist()} e {di_la.astype(int).tolist()}")
+
+
+def apertura(g):
+    """Quanto è alta, vista di fronte, la bocca delle narici."""
+    v = pezzi(g)["Naso"]
+    om = np.asarray(g.immagine([y for y in g.j["materials"] if y.get("name") == "Naso"][0]["occlusionTexture"]["index"]))[..., 0]
+    o = om[(v[2][:, 1] * om.shape[0]).astype(int).clip(0, om.shape[0] - 1), (v[2][:, 0] * om.shape[1]).astype(int).clip(0, om.shape[1] - 1)]
+    return float(np.ptp(v[0][(o > 60) & (o < 190) & (v[0][:, 0] < cen[0]), 1])) / L
+
+
+(_, _, rap), g3 = rifai(q, narice=(.24, .10, .001, .001))
+ok(rap[1]["naso"]["narici"] == ["coperta", "coperta"] and apertura(g3) < .72 * apertura(g0), f"nella foto la punta copre le narici: si chiudono ({apertura(g0):.2f} → {apertura(g3):.2f} di naso)")
+
+# ---- i triangoli grandi della pelle vecchia si tagliano lungo il bordo della toppa
+class Piatto:
+    v, f = np.array([[-1., -1, 0], [1, -1, 0], [1, 1, 0], [-1, 1, 0]]), np.array([[0, 1, 2], [0, 2, 3]])
+    n, uv, tinta, parti = np.tile([0., 0, 1], (4, 1)), v[:, :2], None, [({"attributes": {"TEXCOORD_0": 0}, "material": 3}, 0, 2)]
+
+
+via = np.zeros(2, bool)
+(vt, ft, uvt, nt, _, mt), = O.taglia(Piatto, np.eye(3), Piatto.v, via, [(lambda X: np.hypot(X[:, 0], X[:, 1]) / .5 * O.TAGLIO, np.arange(2), .1)])
+area = float(np.abs(np.cross(vt[ft][:, 1] - vt[ft][:, 0], vt[ft][:, 2] - vt[ft][:, 0])[:, 2]).sum() / 2)
+ok(via.all() and mt == 3 and abs(area - (4 - np.pi / 4)) < .02 and np.hypot(*vt[:, :2].T).min() > .49 and np.allclose(uvt, vt[:, :2]), f"un buco tondo in due triangoli grandi: resta {area:.3f} di {4 - np.pi / 4:.3f}")
 
 # ---- quando non si deve
 (si, note, rap), g = rifai(q, avanti=.5)

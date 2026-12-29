@@ -54,12 +54,14 @@ class RealNoseTest {
         return q
     }
 
-    /** Una foto disegnata: pelle, due narici scure (quella di destra di chi guarda più alta di [lift]), labbra; [over] = il colore di quello che copre il naso. */
-    private fun photo(q: DoubleArray, lift: Double = 0.0, over: Int? = null): Pair<FloatArray, Pixels> {
+    /** Una foto disegnata: pelle, due narici scure (quella di destra di chi guarda più alta di [lift]), labbra; [over] = il colore di quello che copre il naso;
+     *  [shut] = le narici non si vedono; [dim] = mezzo viso all'ombra, più arancio, col bordo netto lungo il dorso. */
+    private fun photo(q: DoubleArray, lift: Double = 0.0, over: Int? = null, shut: Boolean = false, dim: Boolean = false): Pair<FloatArray, Pixels> {
         val k = 1000 / wide; val f = FloatArray(q.size) { when (it % 3) { 0 -> 600 + (q[it] - cx) * k; 1 -> 640 - (q[it] - cy) * k; else -> -(q[it] - cz) * k }.toFloat() }; val px = IntArray(1200 * 1200) { 0xFFC7947A.toInt() }
         val o = DoubleArray(40); for (i in 0..10) for (a in 0..1) o[i * 2 + a] = f[MouthFit.EDGE[0][i] * 3 + a].toDouble(); for (i in 0..8) for (a in 0..1) o[22 + i * 2 + a] = f[MouthFit.EDGE[1][9 - i] * 3 + a].toDouble()
         for (y in 0 until 1200) for (x in 0 until 1200) { val i = y * 1200 + x; if (y > 600 && EyeParts.inside(o, x.toDouble(), y.toDouble())) px[i] = 0xFF964A48.toInt()
-            for (l in -1..1 step 2) if (hypot((x - 600 - l * .24 * L * k) / (.115 * L * k), (y - 640 + (.10 + if (l > 0) lift else 0.0) * L * k) / (.070 * L * k)) < 1) px[i] = 0xFF26100E.toInt()
+            if (!shut) for (l in -1..1 step 2) if (hypot((x - 600 - l * .24 * L * k) / (.115 * L * k), (y - 640 + (.10 + if (l > 0) lift else 0.0) * L * k) / (.070 * L * k)) < 1) px[i] = 0xFF26100E.toInt()
+            if (dim && x >= 600) { var c = 255; for ((s, m) in listOf(16 to .42f, 8 to .26f, 0 to .17f)) c = (c shl 8) or (toScreen(toLight(((px[i] shr s) and 255) / 255f) * m) * 255 + .5f).toInt(); px[i] = c }
             if (over != null && y > 640 - .95 * L * k && y < 1000) px[i] = over }
         return f to Pixels(1200, 1200, px)
     }
@@ -103,6 +105,24 @@ class RealNoseTest {
         val f = FloatArray(q.size) { i -> val s = i / 3 * 3; val x = DoubleArray(3) { r -> (0..2).sumOf { R[r * 3 + it] * (q[s + it] - c[it]) } }; val d = 1 - x[2] / Z; when (i % 3) { 0 -> 600 + x[0] * k / d; 1 -> 640 - x[1] * k / d; else -> -x[2] * k }.toFloat() }
         val cam = RealNose.Camera(q, f, L); val e = mold.lm.map { val m = cam.model(f[it * 3].toDouble(), f[it * 3 + 1].toDouble(), q[it * 3 + 2]); hypot(m[0] - q[it * 3], m[1] - q[it * 3 + 1]) / L }; assertTrue("i punti tornano a posto (${e.max()})", Fields.percentile(e.toDoubleArray(), 95.0) < .01)
         val mid = DoubleArray(3) { a -> Fields.median((0 until 468).map { q[it * 3 + a] }.toDoubleArray()) }; val to = DoubleArray(3) { c[it] + Z * R[6 + it] - mid[it] }; val l = sqrt(to.sumOf { it * it }); val bad = Math.toDegrees(acos((0..2).sumOf { cam.look[it] * to[it] / l }.coerceIn(-1.0, 1.0))); assertTrue("il punto di vista si ritrova ($bad gradi)", bad < 2.5)
+    }
+
+    @Test fun lOmbraDellaFotoNonFinisceSullaPelle() {
+        val q = nose(); val n = run(q, photo(q, dim = true)).pieces.single { it.name == "Naso" }; val t = n.mat.tex!!
+        val (a, b) = listOf(-1, 1).map { l -> val z = (0 until n.v.size / 3).filter { abs(n.v[it * 3] - cx - l * .25 * L) < .06 * L && abs(n.v[it * 3 + 1] - cy - .55 * L) < .08 * L }; listOf(16, 8, 0).map { s -> Fields.median(z.map { texel(n, t, it, s) }.toDoubleArray()) } }
+        for (c in 0..2) { assertEquals("mezzo naso all'ombra: la pelle è una sola ($a e $b)", a[c], b[c], 14.0); assertEquals("ed è quella giusta", doubleArrayOf(199.0, 148.0, 122.0)[c], b[c], 32.0) }
+    }
+
+    @Test fun laPuntaCopreLeNarici() {
+        val q = nose(); fun tall(r: LayeredEyes.Result): Double { val n = r.pieces.single { it.name == "Naso" }; val o = (0 until n.v.size / 3).filter { texel(n, n.mat.wet!!, it, 16) in 61.0..189.0 && n.v[it * 3] < cx }.map { n.v[it * 3 + 1] }; return (o.max() - o.min()) / L }
+        val shut = run(q, photo(q, shut = true)); assertTrue(shut.report.toString(), shut.report.any { "coperta/coperta" in it }); val a = tall(run(q, photo(q))); val b = tall(shut); assertTrue("si chiudono ($a → $b di naso)", b < .75 * a)
+    }
+
+    @Test fun iTriangoliGrandiSiTaglianoLungoIlBordo() {
+        val v = floatArrayOf(-1f, -1f, 0f, 1f, -1f, 0f, 1f, 1f, 0f, -1f, 1f, 0f); val b = Body(v, intArrayOf(0, 1, 2, 0, 2, 3), FloatArray(12) { .5f }, FloatArray(12) { if (it % 3 == 2) 1f else 0f }, intArrayOf(0, 1)); val gone = BooleanArray(2)
+        val cut = LayeredEyes.Cut(b, v, intArrayOf(0, 1), .1, { x, y -> hypot(x, y) / .5 * .93 }) { _, _, _ -> true }; val p = LayeredEyes.trim(b, v, gone, listOf(cut), "Pelle attorno")!!; assertTrue("i due di prima sono tolti", gone.all { it } && cut.gone.isEmpty())
+        var area = 0.0; for (t in 0 until p.f.size / 3) { val i = t * 9; area += abs((p.v[i + 3] - p.v[i]) * (p.v[i + 7] - p.v[i + 1]) - (p.v[i + 6] - p.v[i]) * (p.v[i + 4] - p.v[i + 1])) / 2.0 }
+        assertEquals("resta tutto quello fuori dal buco tondo", 4 - Math.PI / 4, area, .02); assertTrue((0 until p.v.size / 3).all { hypot(p.v[it * 3], p.v[it * 3 + 1]) > .49 })
     }
 
     @Test fun quandoNonSiDeve() {

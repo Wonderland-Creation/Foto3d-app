@@ -77,7 +77,7 @@ class RealMouthTest {
     }
 
     @Test fun chiusaCiSonoSoloLeLabbraColColoreDellaFoto() {
-        val q = mouth(0.0); val r = run(q, photo(q)); assertEquals(r.report.toString(), 1, r.mouths); assertEquals(listOf("Labbra"), r.pieces.map { it.name }); assertTrue(r.note!!, "denti" !in r.note!!); sound(r)
+        val q = mouth(0.0); val r = run(q, photo(q)); assertEquals(r.report.toString(), 1, r.mouths); assertEquals(listOf("Labbra"), r.pieces.map { it.name }.filter { it != "Pelle attorno" }); assertTrue(r.note!!, "denti" !in r.note!!); sound(r)
         val l = r.pieces[0]; val t = l.mat.tex!!
         // il labbro di sotto, al centro
         val near = (0 until l.v.size / 3).sortedBy { hypot(l.v[it * 3] - cx, l.v[it * 3 + 1] - (cy - .10 * W)) + (if (l.v[it * 3 + 2] < cz - .05 * W) 1e9 else 0.0) }.take(40)
@@ -90,7 +90,7 @@ class RealMouthTest {
     }
 
     @Test fun apertaHaDentiCheNonBucanoLeLabbra() {
-        val q = mouth(.26); val r = run(q, photo(q)); assertEquals(r.report.toString(), 1, r.mouths); assertEquals(setOf("Labbra", "Denti", "Gengive", "Lingua", "Fondo"), r.pieces.map { it.name }.toSet()); assertTrue(r.note!!, "denti" in r.note!!); sound(r)
+        val q = mouth(.26); val r = run(q, photo(q)); assertEquals(r.report.toString(), 1, r.mouths); assertEquals(setOf("Labbra", "Denti", "Gengive", "Lingua", "Fondo"), r.pieces.map { it.name }.toSet() - "Pelle attorno"); assertTrue(r.note!!, "denti" in r.note!!); sound(r)
         val lips = r.pieces.first { it.name == "Labbra" }; val n = 300; val st = 1.4 * W / n; val x0 = cx - .7 * W; val y0 = cy - .7 * W; val none = FloatArray(0)
         val front = Body(lips.v, lips.f, none, none, IntArray(0)).front(lips.v, null, x0, y0, st, n); val gap = DoubleArray(40)
         for (i in 0..10) for (c in 0..1) gap[i * 2 + c] = q[MouthFit.LINE[0][i] * 3 + c]; for (i in 0..8) for (c in 0..1) gap[22 + i * 2 + c] = q[MouthFit.LINE[1][9 - i] * 3 + c]

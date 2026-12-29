@@ -82,9 +82,9 @@ def stampo():
     return s
 
 
-def griglia(M, w, tri, L, p, qm, lenti=()):
+def griglia(M, w, tri, L, p, qm, lenti=(), labbra=None):
     """Il viso del modello attorno al naso, su una griglia: quota, colore, normale, e dove non si può andare (occhi, occhiali e labbra). [lenti] = gli occhi che
-    hanno davanti un occhiale: lì sotto si lascia posto anche alla montatura."""
+    hanno davanti un occhiale: lì sotto si lascia posto anche alla montatura. [labbra] = il bordo del rosso come lo farà la bocca, se si rifà anche lei."""
     from scipy import ndimage as nd
     from scipy.spatial import cKDTree
     passo = L / 130
@@ -117,14 +117,19 @@ def griglia(M, w, tri, L, p, qm, lenti=()):
             d = cKDTree(C).query(XY)[0].reshape(n, n)
             d = np.where(dentro_a(C, X, Y), 0, d) - (.82 if l in lenti else ZONA + .06) * Lo
             vieta = np.maximum(vieta, 1 - d / (.16 * L))
-    lab = qm[LABBRO, :2]
+    lab, sotto = qm[LABBRO, :2], np.zeros((n, n))
+    if labbra is not None:                               # il bordo di sopra, da un angolo all'altro
+        a, b = labbra[labbra[:, 0].argmin()], labbra[labbra[:, 0].argmax()]
+        su = labbra[labbra[:, 1] >= np.interp(labbra[:, 0], [a[0], b[0]], [a[1], b[1]]) - 1e-9]
+        lab = su[np.argsort(su[:, 0])]
     if np.isfinite(lab).all():
         filtro = max(float(qm[BASE, 1] - lab[:, 1].max()), .02 * L)
-        fitto = np.stack([np.interp(np.linspace(0, 8, 90), np.arange(9), lab[:, k]) for k in (0, 1)], 1)
+        fitto = np.stack([np.interp(np.linspace(0, 1, 90), np.linspace(0, 1, len(lab)), lab[:, k]) for k in (0, 1)], 1)
         d = cKDTree(fitto).query(XY)[0].reshape(n, n)
-        d = np.where(Y < np.interp(X, fitto[:, 0], fitto[:, 1]), 0, d) - .30 * filtro
-        vieta = np.maximum(vieta, 1 - d / max(.34 * filtro, .02 * L))
-    return dict(X=X, Y=Y, z=z, col=col, nor=nor, lo=lo, passo=passo, n=n, cen=cen, pulito=pulito, vieta=vieta, ruvido=M.ruvido(qt[visto], pe[visto]))
+        d = np.where(Y < np.interp(X, fitto[:, 0], fitto[:, 1]), 0, d) - .45 * filtro            # il resto serve alla bocca, per raccordarsi
+        sotto = 1 - d / max(.35 * filtro, .02 * L)
+        vieta = np.maximum(vieta, sotto)
+    return dict(X=X, Y=Y, z=z, col=col, nor=nor, lo=lo, passo=passo, n=n, cen=cen, pulito=pulito, vieta=vieta, unito=liscio((sotto - .4) / .3) if labbra is not None else np.zeros((n, n)), ruvido=M.ruvido(qt[visto], pe[visto]))
 
 
 class Camera:
@@ -244,36 +249,58 @@ def adatta(T, g, L):
 
 
 # ------------------------------------------------------------------ le narici, lette nella foto
+COPERTA = .30         # quanto resta alta l'apertura di una narice che nella foto la punta copre
+
+
+def misura(im):
+    """Centro e semiassi (matrice) di una macchia."""
+    j, i = np.nonzero(im)
+    X = np.c_[i, j].astype(float)
+    w, U = np.linalg.eigh(np.cov(X.T))
+    return X.mean(0), U @ np.diag(np.sqrt(np.maximum(w, 1e-6))) @ U.T
+
+
 def narici(V, foto, rgb, cam, L):
-    """L'apertura di ogni narice com'è nella foto: di quanto spostare ogni punto dell'orlo dello stampo. [None, None] dove non si vedono."""
+    """L'apertura di ogni narice com'è nella foto: (di quanto spostare ogni punto dell'orlo dello stampo, come si è letta). None dove non si capisce."""
     import cv2
     from scipy import ndimage as nd
     s = stampo()
     f = foto[1]
     Lp = float(np.linalg.norm(f[ALI[0], :2] - f[ALI[1], :2]))
     if Lp < 40:
-        return [None, None]
+        return [None, None], ["stampo", "stampo"]
     S = 420
     tutti = cam.pixel(V[s["orlo"].astype(int)])
     cen = tutti.mean(0)
     k = S / (1.25 * Lp)
     im = cv2.warpAffine(rgb, np.float32([[k, 0, S / 2 - cen[0] * k], [0, k, S / 2 - cen[1] * k]]), (S, S), flags=cv2.INTER_CUBIC if k > 1 else cv2.INTER_AREA, borderMode=cv2.BORDER_REPLICATE)
     luce = lineare(cv2.GaussianBlur(im, (0, 0), max(1., .008 * S)).astype(float) / 255) @ [.3, .55, .15]
-    out, mezzo = [], len(s["orlo"]) // 2
+    out, come, mezzo = [], [], len(s["orlo"]) // 2
+
+    def chiudi(P, m):
+        """Dove dovrebbe esserci il buco si vede pelle: la punta o l'ala lo coprono, quindi l'orlo di sopra scende verso quello di sotto."""
+        c, C = misura(m)
+        w, U = np.linalg.eigh(C)
+        u = U[:, 0] * np.sign(U[1, 0] or 1)                         # il lato corto dell'apertura, verso il basso della foto
+        q = (P - c) @ u
+        sotto = np.percentile(q, 85)
+        return np.where(q < sotto, sotto + (q - sotto) * COPERTA, q)[:, None] * u + (P - c) - q[:, None] * u + c - P
     for orlo in (s["orlo"][:mezzo].astype(int), s["orlo"][mezzo:].astype(int)):
         P = (cam.pixel(V[orlo]) - cen) * k + S / 2
+        porta = lambda d: cam.modello((P + d - S / 2) / k + cen, V[orlo, 2]) - V[orlo, :2]
         o = P.mean(0)
         giro = np.argsort(np.arctan2(*(P - o).T[::-1]))
         m = np.zeros((S, S), np.uint8)
         cv2.fillPoly(m, [np.round(P[giro] * 16).astype(np.int32)], 1, cv2.LINE_8, 4)
         area = int(m.sum())
-        out.append(None)
+        out.append(None), come.append("stampo")
         if area < .004 * S * S:                                   # la punta scende: di fronte la narice non si vede
             continue
         largo = cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(.075 * S) | 1,) * 2)) > 0
         fuori = (cv2.dilate(m, cv2.getStructuringElement(cv2.MORPH_ELLIPSE, (int(.16 * S) | 1,) * 2)) > 0) & ~largo
         pelle, buio = float(np.median(luce[fuori])), float(np.percentile(luce[m > 0], 8))
         if buio > .55 * pelle:                                    # non c'è un'ombra vera
+            out[-1], come[-1] = porta(chiudi(P, m)), "coperta"
             continue
         nero = largo & (luce < buio + .40 * (pelle - buio))
         q, quanti = nd.label(nero)
@@ -288,19 +315,19 @@ def narici(V, foto, rgb, cam, L):
         if np.linalg.norm(c - o) > .10 * S:
             continue
         # l'orlo dello stampo prende il posto, la grandezza e l'inclinazione dell'ombra, ma resta un orlo liscio: il contorno esatto di un'ombra non è l'orlo
-        def misura(im):
-            j, i = np.nonzero(im)
-            X = np.c_[i, j].astype(float)
-            w, U = np.linalg.eigh(np.cov(X.T))
-            return X.mean(0), U @ np.diag(np.sqrt(np.maximum(w, 1e-6))) @ U.T
         (c1, C1), (c0, C0) = misura(nero), misura(m)
         w, U = np.linalg.eigh((lambda A: (A + A.T) / 2)(C1 @ np.linalg.inv(C0)))
         A = U @ np.diag(1 + (np.clip(w, .70, 1.35) - 1) * .8) @ U.T
         sposta = c1 - c0
         sposta *= min(1, .06 * S / max(np.linalg.norm(sposta), 1e-9))
         d = c0 + sposta + (P - c0) @ A.T - P
-        out[-1] = cam.modello((P + d - S / 2) / k + cen, V[orlo, 2]) - V[orlo, :2]
-    return out
+        out[-1], come[-1] = porta(d), "foto"
+    for a, b in ((0, 1), (1, 0)):                                   # quella che non si capisce segue l'altra
+        if come[a] == "coperta" and come[b] == "stampo":
+            X, Y = (s["P"][s["orlo"][q * mezzo:(q + 1) * mezzo].astype(int)].astype(float) for q in (a, b))
+            i = np.linalg.norm(Y[:, None] * [-1, 1, 1] - X[None], axis=2).argmin(1)
+            out[b], come[b] = out[a][i] * [-1, 1], "coperta"
+    return out, come
 
 
 # ------------------------------------------------------------------ sul viso del modello
@@ -388,7 +415,8 @@ def posa(V, g, L, k3):
     # vicino al bordo della toppa la pelle è quella del modello, e l'orlo le passa sotto
     zm = leggi(g, g["z"], P)
     w = liscio((e - .50) / .35) * (cp["cavo"] < .05)
-    P[:, 2] = P[:, 2] * (1 - w) + zm * w + L * np.interp(e, [.72, .90, .97, 1.10], [0, .0010, 0, -.012]) * (cp["cavo"] < .05)
+    giu = 1 - leggi(g, g["unito"], P)                                        # verso il labbro no: lì è la pelle della bocca che passa sotto a questa
+    P[:, 2] = P[:, 2] * (1 - w) + zm * w + L * np.interp(e, [.72, .90, .97, 1.10], [0, .0010, 0, -.012]) * np.where(e > .97, giu, 1) * (cp["cavo"] < .05)
     N = normali(P, T)
     dentro_la_pelle(P, N, cp, k3)
     N = normali(P, T)
@@ -488,32 +516,37 @@ def dipingi(P, N, T, at, g, L, foto, cam, qm, rgb, seme, rif=None):
             fot, fid = fot * k + sp * (1 - k), np.maximum(fid, fs)
             an = liscia & (fid > .6) & (fot.max(2) > .004) & (mod.max(2) > .004) & ~macchia & (e < .97)
             if an.sum() > 2500:
+                # la luce della foto si pareggia alla parte più grande che ha una luce sola: mezzo naso può essere al sole e mezzo in ombra, e la media non è di nessuno
                 y = np.log(np.maximum(sfuma(mod, 6), 2e-3)) - np.log(np.maximum(sfuma(fot, 6), 2e-3))
                 med = np.median(y[an], 0)
-                if rif is not None:
+                for _ in range(8):
+                    vic = np.abs(y[an] - med).max(1) < .30
+                    med = np.median(y[an][vic], 0) if vic.sum() > .1 * an.sum() else med
+                if rif is not None and np.abs(rif - med).max() < .30:
                     med = (med + rif) / 2
-                y = med + np.clip(y - med, -.35, .35)
-                r8, sg = 8, .34 * W * .56 / 8
-                m8 = an[::r8, ::r8].astype(float)
-                den = nd.gaussian_filter(m8, sg) + 1e-3
-                k8 = np.stack([(nd.gaussian_filter(np.where(m8 > 0, y[::r8, ::r8, q], 0), sg) + 1e-3 * med[q]) / den for q in range(3)], -1)
-                k = np.stack([nd.zoom(k8[..., q], (H / k8.shape[0], W / k8.shape[1]), order=1, grid_mode=True, mode="nearest") for q in range(3)], -1)[:H, :W]
-                fot = fot * np.exp(np.clip(k, -1.6, 1.6))
+                fot = fot * np.exp(np.clip(med, -1.6, 1.6))
                 rap["scarto_foto"] = round(float(np.median(np.abs(schermo(sfuma(fot, 20)[an]) - schermo(sfuma(mod, 20)[an])).mean(1))), 3)
                 if rap["scarto_foto"] <= .17:
-                    # riflessi: la lucentezza la fa la luce della scena, non la texture
                     ok = c_e & (fid > .45)
                     sicuro = sfuma(nd.minimum_filter(np.where(c_e, fid, 1), 9), 5)
                     a = liscio((sicuro - .40) / .35)[..., None]
                     fot = membrana_t(fot, ok) * (1 - a) + fot * a
-                    l = fot.mean(2)
-                    largo = sfuma(np.where(c_e, l, np.median(l[ok])), .05 * W)
-                    sopra = np.percentile(l[ok], 80)
-                    fot = fot * np.where(l > sopra, (sopra + (l - sopra) * .30) / np.maximum(l, 1e-6), 1)[..., None]
-                    # le ombre della stanza si alleggeriscono: quelle vere le fa la forma
-                    fot = fot * np.clip(np.median(l[ok]) / np.maximum(largo, 1e-5), 1, 2.4)[..., None] ** .45
+                    # dalla foto si prende il disegno della pelle (lentiggini, rossori, macchie), non la sua luce: dove è molto diversa dal modello è un'ombra o un
+                    # riflesso, e quelli li fa la forma. Il bordo di un'ombra è netto: lo sfumato lo segue (filtro guidato), sennò lascia una riga
+                    d = np.log(np.maximum(fot, 2e-3)) - np.log(np.maximum(base, 2e-3))
+                    guida, sg = d @ [.3, .55, .15], .012 * W
+                    mg = sfuma(guida, sg)
+                    var = sfuma(guida * guida, sg) - mg * mg + .10 ** 2
+                    largo = np.empty_like(d)
+                    for q in range(3):
+                        mq = sfuma(d[..., q], sg)
+                        a = (sfuma(guida * d[..., q], sg) - mg * mq) / var
+                        largo[..., q] = sfuma(a, sg) * guida + sfuma(mq - a * mg, sg)
+                    netto = sfuma(np.clip(sfuma(guida * guida, sg) - mg * mg, 0, None), sg)[..., None]
+                    fine = np.clip(d - largo, -.30, .20) * (.04 ** 2 / (netto + .04 ** 2))
+                    largo = sfuma(largo * np.exp(-(np.abs(largo).max(2) / .18) ** 2)[..., None], .012 * W)
                     k = (1 - liscio((e - .45) / .45))[..., None]
-                    col = base * (1 - k) + fot * k
+                    col = base * np.exp((fine + largo) * k)
                 else:
                     rap["nota"] = "la foto non somiglia al modello: colori del modello"
     k = liscio((e - .55) / .38)[..., None] * (cavo < -.05)[..., None]
@@ -592,8 +625,9 @@ def pallore(foto, rgb):
 
 
 # ------------------------------------------------------------------ tutto insieme
-def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0, lenti=()):
-    """Rifà il naso di un viso dentro al GLB [g]. Come bocca.metti; torna (rapporto o perché no, triangoli vecchi da togliere, contorno della zona presa)."""
+def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0, lenti=(), labbra=None):
+    """Rifà il naso di un viso dentro al GLB [g]. Come bocca.metti; torna (rapporto o perché no, triangoli vecchi da togliere, contorno della zona presa).
+    [labbra] = il bordo del rosso che farà la bocca."""
     if foto is not None and rgb is not None and pallore(foto, rgb) < ALTRO:
         return "coperto nella foto", None, None
     if avanti > OSTACOLO:
@@ -614,15 +648,15 @@ def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0, lenti=()):
     L = larga
     zm = float(np.nanmedian(p[[*ALI, BASE], 2]))
     tri = tri_attorno(c, T[np.isfinite(T).all(1)], .45 * L, zm, L)
-    gr = griglia(M, w, tri, L, p, qm, lenti)
+    gr = griglia(M, w, tri, L, p, qm, lenti, labbra)
     if gr is None:
         return "superficie mancante", None, None
     V, pose, resto, k3 = adatta(T, gr, L)
     if resto > STRANO:
         return f"forma troppo diversa ({resto:.2f})", None, None
-    letto = [None, None]
+    letto, come = [None, None], ["stampo", "stampo"]
     if cam is not None and rgb is not None and vista > .86:
-        letto = narici(V, foto, rgb, cam, L)
+        letto, come = narici(V, foto, rgb, cam, L)
         n = len(s["orlo"]) // 2
         for lato, d in enumerate(letto):
             if d is None:
@@ -643,7 +677,7 @@ def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0, lenti=()):
         return rap, None, None
     # ---- la pelle nuova
     e = at["e"]
-    tieni = ((e[T3] < FINE) | (at["cavo"][T3] > 0)).all(1)
+    tieni = ((e[T3] < FINE) | (at["cavo"][T3] > 0)).all(1) | (e[T3].min(1) < .97)
     us, ii = np.unique(T3[tieni], return_inverse=True)
     bene = (np.linalg.norm(at["sua"], axis=1) > .5) & (((N @ R) * at["sua"]).sum(1) > .2)
     k = (liscio((e - .55) / .30) * (at["cavo"] < 0) * bene)[:, None]
@@ -660,8 +694,9 @@ def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0, lenti=()):
     ee, zz = leggi(gr, zona, ce), leggi(gr, gr["z"], ce)
     fuori = leggi(gr, zona, c[tri].reshape(-1, 3)).reshape(-1, 3).max(1)
     nel = (np.abs(ce[:, :2] - gr["cen"]) < .87 * L).all(1)
-    q = (ee < .88) & (fuori < .94) & (ce[:, 2] - zz > -.75 * L) & (ce[:, 2] > zm - .28 * L) & nel
-    return dict(rap, larga=round(L, 4), resto=round(resto, 4), quota=round(quota, 4), narici=["foto" if x is not None else "stampo" for x in letto], pose=pose), tri[q], dict(bordo(zona, gr), pavimento=float(P[at["cavo"] > .15, 1].min()))
+    puo = (ce[:, 2] - zz > -.75 * L) & (ce[:, 2] > zm - .28 * L) & nel
+    q = (ee < .88) & (fuori < .94) & puo
+    return dict(rap, larga=round(L, 4), resto=round(resto, 4), quota=round(quota, 4), narici=come, pose=pose), tri[q], dict(bordo(zona, gr), quota=quote(P, T3, e, at["cavo"], gr), taglio=(lambda X: leggi(gr, zona, X), tri[puo], .03 * L), pavimento=float(P[at["cavo"] > .15, 1].min()))
 
 
 def copre(P, T, e, cavo, g):
@@ -675,6 +710,18 @@ def copre(P, T, e, cavo, g):
     from scipy import ndimage as nd
     buchi = nd.binary_fill_holes(im < 1) & (im >= 1)              # le narici viste di fronte
     im[buchi] = 0
+    return im.astype(np.float64)
+
+
+def quote(P, T, e, cavo, g):
+    """La quota della pelle nuova sulla griglia, prima che passi sotto a quella vecchia; nan dove non c'è."""
+    import cv2
+    t = T[(cavo[T] < 0).all(1) & (e[T] < .97).all(1)]
+    z = P[t][:, :, 2].mean(1)
+    i = np.argsort(z)
+    im = np.full((g["n"], g["n"]), np.nan, np.float32)
+    for a, x in zip(np.round((P[t[i]][:, :, :2] - g["lo"]) / g["passo"] * 16).astype(np.int32), z[i]):
+        cv2.fillConvexPoly(im, a, float(x), cv2.LINE_8, 4)
     return im.astype(np.float64)
 
 

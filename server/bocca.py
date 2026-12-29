@@ -393,7 +393,7 @@ def griglia_viso(M, w, tri, man, W, ap, p, zona_naso=None):
     d, i = cKDTree(C).query(XY)
     v = (XY[:, 1] - C[i, 1]) / np.maximum(d, 1e-9)
     # fin dove si può arrivare: sotto al naso e sopra al mento
-    fine = None
+    fine = stretto = None
     cima, fondo = C[:, 1].max(), C[:, 1].min()
     su = np.clip(.86 * (p[NASO, 1] - cima) / W, .10, .36) if np.isfinite(p[NASO, 1]) else .25
     giu = np.clip(.70 * (fondo - p[MENTO, 1]) / W, .12, .40) if np.isfinite(p[MENTO, 1]) else .30
@@ -407,11 +407,17 @@ def griglia_viso(M, w, tri, man, W, ap, p, zona_naso=None):
         alb = cKDTree(zona_naso["punti"])
         ij = np.round((XY - zona_naso["lo"]) / zona_naso["passo"]).astype(int)
         q = ((ij >= 0) & (ij < zona_naso["n"])).all(1)
+        quota = np.full(len(XY), np.nan)
+        quota[q] = zona_naso["quota"][ij[q, 1], ij[q, 0]]
         q[q] = zona_naso["dentro"][ij[q, 1], ij[q, 0]]
-        aria = .012 * W
-        largo = float(np.clip(alb.query(C)[0].min() - aria, .05 * W, .30 * W))
-        e = np.where(dentro, e, np.maximum(e, 1 + (aria - np.where(q, 0, alb.query(XY)[0])).reshape(n, n) / largo))
-        fine = 1 + .9 * aria / largo                  # lì il passaggio è stretto: la toppa va sotto alla pelle vecchia fino al naso, sennò resta una fessura
+        dn = alb.query(XY)[0].reshape(n, n)
+        q = q.reshape(n, n)
+        largo = float(np.clip(alb.query(C)[0].min(), .05 * W, .30 * W))
+        # la toppa arriva fino al naso alla stessa quota (.96: lì finisce di stare sopra), e scende solo quando gli è sotto: sennò fra i due resta un solco
+        e = np.where(dentro, e, np.maximum(e, np.where(q, .96 + .18 * np.minimum(dn / (.03 * W), 9), .96 - dn / largo)))
+        fine = 1.14
+        # fra naso e labbro c'è poco posto, e la pelle del motore lì ha le labbra impastate: si va dritti dall'uno all'altro
+        stretto = ~dentro & (dn + d.reshape(n, n) < .20 * W) | q & (dn < .04 * W)
     c0 = float(np.nanmedian(p[TUTTI, 2]))
     bene = np.isfinite(z) & (np.abs(z - c0) < 1.1 * W)
     if bene[(e > 0) & (e < 1)].mean() < .75:
@@ -420,12 +426,16 @@ def griglia_viso(M, w, tri, man, W, ap, p, zona_naso=None):
     med = nd.median_filter(z, 9)
     punta = np.abs(z - med) > .03 * W
     z = np.where(punta, med, z)
+    if stretto is not None:
+        quota = quota.reshape(n, n)
+        liscia = nd.gaussian_filter(z, 5)                      # la forma larga resta quella del motore: tirando dritto fra gli orli il labbro si sgonfierebbe
+        z = liscia + membrana(np.where(np.isfinite(quota), quota, z) - liscia, np.isfinite(quota) | ~(stretto | dentro))
     col, nor, visto = np.zeros((n, n, 3)), np.zeros((n, n, 3)), qt >= 0
     col[visto] = M.colore(qt[visto], pe[visto])
     nor[visto] = np.einsum("nk,nkc->nc", pe[visto], M.n[M.f[qt[visto]]])
     pulito = bene & ~nd.binary_dilation(punta)
     col = membrana(np.where(pulito[..., None], col, 0), pulito)
-    return dict(X=X, Y=Y, z=z, e=e, col=col, nor=nor, lo=lo, passo=passo, n=n, C=C, cen=cen, pulito=pulito, ruvido=M.ruvido(qt[visto], pe[visto]), **({"fine": fine} if fine else {}))
+    return dict(X=X, Y=Y, z=z, e=e, col=col, nor=nor, lo=lo, passo=passo, n=n, C=C, cen=cen, pulito=pulito, ruvido=M.ruvido(qt[visto], pe[visto]), **({"fine": fine, "stretto": stretto} if fine else {}))
 
 
 def leggi(g, a, xy):
@@ -455,6 +465,7 @@ def posa(V, g, W, naso):
     piena = nd.binary_fill_holes(piena > 0)
     orlo = nd.distance_transform_edt(piena) * g["passo"] / W
     g["e"] = np.maximum(g["e"], np.where(piena, 1 - np.clip(orlo - .012, 0, None) / .30, 1.2))
+    g["taglio"] = np.where(g["stretto"] & piena & (g["e"] < 1.10), .5, g["e"]) if "stretto" in g else g["e"]
     us = np.unique(F)
     pelle = us[lab[us] < 0]
     zt = LinearNDInterpolator(P[pelle, :2], P[pelle, 2])(g["X"], g["Y"])
@@ -950,38 +961,55 @@ def interno(V, P, at, g, W, man, dente, taglio, spazio, zona_naso=None):
 
 
 # ------------------------------------------------------------------ tutto insieme
+def coperta(P, T, g):
+    """Dove c'è davvero pelle nuova, visto di fronte (e l'apertura della bocca): solo lì si può togliere quella vecchia."""
+    import cv2
+    from scipy import ndimage as nd
+    im = np.zeros((g["n"], g["n"]), np.uint8)
+    for t in np.round((P[T][:, :, :2] - g["lo"]) / g["passo"] * 16).astype(np.int32):
+        cv2.fillConvexPoly(im, t, 1, cv2.LINE_8, 4)
+    return nd.binary_erosion(nd.binary_fill_holes(im > 0))
+
+
+def dove_labbra(p, foto, rgb):
+    """Il bordo del rosso come lo farà [metti], o None: serve al naso, che gli lascia il posto."""
+    qm = sul_modello(p, affina(foto, rgb)[0] if foto is not None and rgb is not None else foto)[0]
+    return traccia(qm)[0][:74] if np.isfinite(qm[TUTTI, :2]).all() else None
+
+
 def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0, zona_naso=None):
     """Rifà la bocca di un viso dentro al GLB [g]. [w], [c] = punti e triangoli del modello nella testa raddrizzata da [R]; [p] = i punti del viso lì;
-    [foto] = (punti di fronte, punti in pixel) o None; [zona_naso] = la zona del naso rifatto. Torna (rapporto o perché no, triangoli vecchi da togliere)."""
+    [foto] = (punti di fronte, punti in pixel) o None; [zona_naso] = la zona del naso rifatto. Torna (rapporto o perché no, triangoli vecchi da togliere, dove
+    tagliare quelli a metà)."""
     from occhi import tri_attorno
     r = rossore(foto, rgb) if foto is not None and rgb is not None else 0.
     if r < ALTRO:
-        return "coperta nella foto", None
+        return "coperta nella foto", None, None
     if avanti > (GONFIA if r > NUDA else OSTACOLO):
-        return "coperta", None
+        return "coperta", None, None
     ritocco = 0.
     if foto is not None and rgb is not None:
         foto, ritocco = affina(foto, rgb)
     qm, sim = sul_modello(p, foto)
     if not np.isfinite(qm[TUTTI, :2]).all() or not np.isfinite(p[TUTTI, 2]).any():
-        return "non si vede", None
+        return "non si vede", None, None
     dente, pieni = denti_della_foto(foto, rgb) if foto is not None and rgb is not None else (None, (0., None, None))
     man, W, ap = traccia(qm)
     if W < .18 * abs(p[454, 0] - p[234, 0]):
-        return "troppo di lato", None
+        return "troppo di lato", None, None
     V, _, pose, resto = adatta(man, qm, W, ap, pieni[0] > .5 and (pieni[1] or 0) > .85)
     zm = np.nanmedian(p[TUTTI, 2])
     tri = tri_attorno(c, man[:74], 1.1 * W, zm, W * .6)
     gr = griglia_viso(M, w, tri, man, W, ap, qm, zona_naso)
     if gr is None:
-        return "superficie mancante", None
+        return "superficie mancante", None, None
     P, N, T, F, at = posa(V, gr, W, qm[NASO] if np.isfinite(qm[NASO, 0]) else None)
     largo = tri_attorno(c, p[PELLE, :2][np.isfinite(p[PELLE, 0])], .3 * W, np.nanmedian(p[PELLE, 2]), W)
     rif = pelle_a_confronto(M, w, largo, p, foto, rgb) if foto is not None and rgb is not None and len(largo) else None
     tex, uv, luce, rap = dipingi(P, N, T, at, gr, W, ap, foto, sim, qm, rgb, seme, rif)
     # ---- la pelle nuova
     e = leggi(gr, gr["e"], P)
-    tieni = ((e[T] < gr.get("fine", 1.0)) | (at["lab"][T] > 0)).all(1)
+    tieni = ((e[T] < gr.get("fine", 1.0)) | (at["lab"][T] > 0)).all(1) | (e[T].min(1) < .97)      # chi è a cavallo resta: finisce sotto alla pelle vecchia
     us, ii = np.unique(T[tieni], return_inverse=True)
     F2 = ii.reshape(-1, 3)
     bene = (np.linalg.norm(at["sua"], axis=1) > .5) & (((N @ R) * at["sua"]).sum(1) > .2)
@@ -1008,7 +1036,9 @@ def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0, zona_naso=None):
             g.aggiungi(f"{k.capitalize()}{nome}", X @ R, T3, m, ombra=col)
     # ---- la pelle vecchia che sta sotto quella nuova
     ce = c[tri].mean(1)
-    ee, zz = leggi(gr, gr["e"], ce), leggi(gr, gr["z"], ce)
-    fuori = leggi(gr, gr["e"], c[tri].reshape(-1, 3)).reshape(-1, 3).max(1)           # un triangolo grande può uscire dalla toppa: lì resterebbe un buco
-    q = (ee < .88) & (fuori < .94) & (np.abs(ce[:, 2] - zz) < .35 * W) & (np.abs(ce[:, :2] - gr["cen"]) < 1.0 * W).all(1)
-    return dict(rap, apertura=round(ap, 3), larga=round(W, 4), resto=round(resto, 4), ritocco=round(ritocco, 4), pose=pose, denti=[round(x, 2) for x in pieni if x is not None]), tri[q]
+    gr["taglio"] = np.where(coperta(P, T[tieni], gr), gr["taglio"], 2.)
+    ee, zz = leggi(gr, gr["taglio"], ce), leggi(gr, gr["z"], ce)
+    fuori = leggi(gr, gr["taglio"], c[tri].reshape(-1, 3)).reshape(-1, 3).max(1)           # un triangolo grande può uscire dalla toppa: lì resterebbe un buco
+    puo = (np.abs(ce[:, 2] - zz) < .35 * W) & (np.abs(ce[:, :2] - gr["cen"]) < 1.0 * W).all(1)
+    q = (ee < .88) & (fuori < .94) & puo
+    return dict(rap, apertura=round(ap, 3), larga=round(W, 4), resto=round(resto, 4), ritocco=round(ritocco, 4), pose=pose, denti=[round(x, 2) for x in pieni if x is not None]), tri[q], (lambda X: leggi(gr, gr["taglio"], X), tri[puo], .02 * W)
