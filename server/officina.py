@@ -494,7 +494,7 @@ class Banchi:
                 raise RuntimeError(f"Formato {est or '?'} non supportato: {', '.join(x[1:].upper() for x in FORMATI)}")
             src = d / ("origine" + est)
             src.write_bytes(dati) if dati is not None else shutil.copyfile(da, src)
-            tinte, note, a_strati, con_bocca = None, [], False, False
+            tinte, note, a_strati, con_bocca, con_naso = None, [], False, False, False
             if est == ".bin":
                 v, t, tinte = libreria.leggi(src.read_bytes())
                 if fondi:
@@ -509,7 +509,7 @@ class Banchi:
                         note.append("Una delle parti è aperta: restano separate, e il programma di stampa le salda da solo. Non togliere i pezzetti staccati.")
                 m = trimesh.Trimesh(v, t, process=False)
             elif est == ".glb" and occhi.gia_fatti(src.read_bytes()):
-                a_strati, con_bocca = occhi.che_cosa(src.read_bytes())
+                a_strati, con_bocca, con_naso = occhi.che_cosa(src.read_bytes())
                 # in una superficie sola cornea e ciglia coprirebbero l'iride: si lavora sul modello com'era, e gli occhi tornano sul risultato
                 M = occhi.Modello(occhi.Glb(src.read_bytes()), a_strati=False)
                 usati, f = np.unique(M.f, return_inverse=True)
@@ -530,7 +530,7 @@ class Banchi:
             v = v - [*((v.min(0) + v.max(0)) / 2)[:2], v[:, 2].min()]
             if pelle_da is not None:
                 try:
-                    a_strati, con_bocca = occhi.che_cosa(Path(pelle_da).read_bytes())
+                    a_strati, con_bocca, con_naso = occhi.che_cosa(Path(pelle_da).read_bytes())
                     M = occhi.Modello(occhi.Glb(Path(pelle_da).read_bytes()), a_strati=False)
                     P, N, C = M.punti()
                     m = trimesh.Trimesh(v, m.faces, process=False)
@@ -544,7 +544,7 @@ class Banchi:
                     print(f"colori del lavoro: {e}", flush=True)
             scrivi_bin(d / "prima.bin", v, m.faces, colori(m) if tinte is None else tinte)
             b = {"id": bid, "nome": Path(nome).stem, "stato": "pronto", "passo": "", "avanti": 0, "errore": None, "note_apertura": note,
-                 "misure": [round(float(x), 1) for x in np.ptp(v, axis=0)], "fatto": None, "confronto": None, "foto": None, "grezzo": grezzo, "separati": bool(fondi and note), "occhi": a_strati, "bocca": con_bocca}
+                 "misure": [round(float(x), 1) for x in np.ptp(v, axis=0)], "fatto": None, "confronto": None, "foto": None, "grezzo": grezzo, "separati": bool(fondi and note), "occhi": a_strati, "bocca": con_bocca, "naso": con_naso}
             b["diagnosi"] = esegui(self.cfg, d, "diagnosi")
             b["sciolti"] = b["diagnosi"].get("doppi", 0)
             if b["sciolti"] and sana(d / "prima.bin"):
@@ -597,19 +597,19 @@ class Banchi:
             self.consegna(d, r, v, t, c, [(b["nome"], v, t, None)])
             if c is not None and self.occhi_veri(b, d, dillo):
                 ci = occhi.che_cosa((d / "dopo.glb").read_bytes())      # si dice quello che c'è davvero, non quello che si è chiesto
-                r["note"].append("Nel GLB sono tornati " + " e ".join(x for x, si in zip(("gli occhi a strati (iride, cornea, ciglia, sopracciglia)", "la bocca vera"), ci) if si) +
+                r["note"].append("Nel GLB sono tornati " + " e ".join(x for x, si in zip(("gli occhi a strati (iride, cornea, ciglia, sopracciglia)", "la bocca vera", "il naso vero"), ci) if si) +
                                  ". STL e 3MF hanno la forma sola.")
             b.update(fatto=dict(r, cosa=cosa), confronto=None)
         return self.fai(b, cosa, f)
 
     def occhi_veri(self, b, d, dillo) -> bool:
-        """Rimette gli occhi a strati e la bocca vera nel GLB del risultato, se il modello li aveva. La pulizia lavora su una superficie sola e non li può portare con sé."""
+        """Rimette gli occhi a strati, la bocca e il naso veri nel GLB del risultato, se il modello li aveva. La pulizia lavora su una superficie sola e non li può portare con sé."""
         import teste
-        strati, bocca = (bool(b.get(k)) and self.cfg.get(c, True) for k, c in (("occhi", "occhi_a_strati"), ("bocca", "bocca_vera")))
-        if not (strati or bocca) or teste.manca():
+        strati, bocca, naso = (bool(b.get(k)) and self.cfg.get(c, True) for k, c in (("occhi", "occhi_a_strati"), ("bocca", "bocca_vera"), ("naso", "naso_vero")))
+        if not (strati or bocca or naso) or teste.manca():
             return False
         try:
-            fatto, note, _ = occhi.rifai(d / "dopo.glb", d / "occhi.parte", d / b["foto"] if b.get("foto") else None, lambda x, p: dillo(x, .96 + .03 * p), strati=strati, con_bocca=bocca)
+            fatto, note, _ = occhi.rifai(d / "dopo.glb", d / "occhi.parte", d / b["foto"] if b.get("foto") else None, lambda x, p: dillo(x, .96 + .03 * p), strati=strati, con_bocca=bocca, con_naso=naso)
             if note:
                 (d / "occhi.parte").replace(d / "dopo.glb")
             (d / "occhi.parte").unlink(missing_ok=True)

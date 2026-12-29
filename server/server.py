@@ -56,7 +56,7 @@ for _u in (sys.stdout, sys.stderr):      # con la finestra nascosta Windows scri
         _u.reconfigure(errors="replace")
     except (AttributeError, ValueError):
         pass
-VERSIONE = "2026.12.29.2"
+VERSIONE = "2026.12.29.3"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -403,6 +403,7 @@ async def create(
     viste: str = Form(""),          # una per foto: 0 non so, 1 sinistra del soggetto, 2 destra, 3 dietro
     occhi: str = Form("auto"),      # «no» = gli occhi del modello a colori restano come li dipinge il motore; «auto» = come dice config.json
     bocca: str = Form("auto"),      # lo stesso per la bocca
+    naso: str = Form("auto"),       # e per il naso
     colori: str = Form("no"),       # «si» = colori dalle foto, se il motore non li dà già (l'app del telefono se li fa da sola)
     chiave: str = Form(""),         # uguale quando l'app ripete un invio di cui non ha avuto risposta: il lavoro è lo stesso, non un doppione
 ):
@@ -440,6 +441,7 @@ async def create(
         "colori": colori.strip().lower() not in ("no", "off", "false", "0"),
         "occhi": None if (o := occhi.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "bocca": None if (o := bocca.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
+        "naso": None if (o := naso.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "step": "In coda", "progress": 0.0,
         "gpu": "no" if gpu.strip().lower() in ("no", "off", "false", "0") else "auto",
         # «si» = chieste apposta, valgono anche dove di serie sono spente; «auto» = come dice config.json
@@ -702,9 +704,9 @@ banchi = officina.installa(app, CFG, ENGINES, JOBS.parent / "officina", lavoro_p
 
 @app.post("/api/jobs/{jid}/rifai")
 async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), colori: str = Form("no"), viste: str = Form(""), occhi: str = Form(""),
-                bocca: str = Form(""), files: list[UploadFile] = File([])):
+                bocca: str = Form(""), naso: str = Form(""), files: list[UploadFile] = File([])):
     """Sul modello già pronto, che resta se qualcosa va storto: teste a parte, mani a parte, colori dalle foto (con altre foto, se arrivano).
-    [occhi], [bocca] = «si» o «no»: rimette o toglie gli occhi a strati, o la bocca vera, dal modello a colori."""
+    [occhi], [bocca], [naso] = «si» o «no»: rimette o toglie gli occhi a strati, la bocca vera o il naso vero, dal modello a colori."""
     j = jobs.get(jid)
     if not j or not j.get("result"):
         raise HTTPException(404, "Questo lavoro non ha ancora un modello")
@@ -727,6 +729,8 @@ async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), color
         j["occhi"] = occhi == "si"
     if bocca in ("si", "no"):
         j["bocca"] = bocca == "si"
+    if naso in ("si", "no"):
+        j["naso"] = naso == "si"
     j["azione"] = {"teste": teste == "si", "mani": mani == "si", "colori": colori == "si" or bool(files)}
     j.pop("ferma", None)
     j.update(status="queued", step="In coda", progress=0.0)
@@ -1091,21 +1095,23 @@ def senza_lastra(jid, c, d, mesh):
 
 
 def occhi_su(j, r) -> list:
-    """Il modello a colori da guardare: pelle senza puntini, occhi a strati (occhi.py) e bocca vera (bocca.py). Il modello da stampare non cambia. Torna gli avvisi."""
-    d, strati, bocca = jdir(j["id"]), j.get("occhi"), j.get("bocca")
+    """Il modello a colori da guardare: pelle senza puntini, occhi a strati (occhi.py), bocca e naso veri (bocca.py, naso.py). Il modello da stampare non cambia.
+    Torna gli avvisi."""
+    d, strati, bocca, naso = jdir(j["id"]), j.get("occhi"), j.get("bocca"), j.get("naso")
     dst, fatto, note = d / "modello_colori.glb", d / "occhi.glb", d / "occhi.json"
     if "modello_colori.glb" not in r["files"]:
         return []
     strati, avvisi = CFG.get("occhi_a_strati", True) if strati is None else strati, []
     bocca = CFG.get("bocca_vera", True) if bocca is None else bocca
+    naso = CFG.get("naso_vero", True) if naso is None else naso
     try:
         import hashlib
         import occhi
         import teste
-        if (strati or bocca) and (why := teste.manca()):
-            strati, bocca, avvisi = False, False, [f"Occhi e bocca saltati: {why}"]
+        if (strati or bocca or naso) and (why := teste.manca()):
+            strati, bocca, naso, avvisi = False, False, False, [f"Occhi, naso e bocca saltati: {why}"]
         with open(dst, "rb") as h:
-            segno = [hashlib.file_digest(h, "sha1").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha1(h.read()).hexdigest(), bool(strati), occhi.VERSIONE, bool(bocca)]
+            segno = [hashlib.file_digest(h, "sha1").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha1(h.read()).hexdigest(), bool(strati), occhi.VERSIONE, bool(bocca), bool(naso)]
         v = json.loads(note.read_text(encoding="utf-8")) if note.exists() else {}
         if v.get("segno") != segno:      # cambiando solo misura o base i colori sono gli stessi: non si rifà
             fatto.unlink(missing_ok=True)
@@ -1114,7 +1120,7 @@ def occhi_su(j, r) -> list:
                 vivo(j["id"])
                 if j["status"] == "running":
                     j.update(step=t, beat=time.time())
-            _, a, rap = occhi.rifai(dst, fatto, prepare_photo(d / j["inputs"][j["main"]]), dillo, strati=strati, con_bocca=bocca)
+            _, a, rap = occhi.rifai(dst, fatto, prepare_photo(d / j["inputs"][j["main"]]), dillo, strati=strati, con_bocca=bocca, con_naso=naso)
             v = {"segno": segno, "avvisi": a, "rapporto": rap}
             note.write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
         if fatto.exists():
@@ -1125,7 +1131,7 @@ def occhi_su(j, r) -> list:
             raise
         import traceback
         traceback.print_exc()
-        return avvisi + [f"Occhi e bocca non riusciti ({str(e)[:120]}): resta il modello a colori del motore"]
+        return avvisi + [f"Occhi, naso e bocca non riusciti ({str(e)[:120]}): resta il modello a colori del motore"]
 
 
 def rifinisci(j):

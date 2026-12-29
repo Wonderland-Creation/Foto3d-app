@@ -104,7 +104,7 @@ def rifai(q, foto=True, avanti=0., **k):
     O.visi_del_modello = lambda M, det: [(np.eye(3), q, largo, {"destro": 9., "sinistro": 9., "bocca": avanti}, q)] if q is not None else []
     (dove / "esce.glb").unlink(missing_ok=True)
     f = foto_di(q, **k) if foto and q is not None else None
-    r = O.rifai(dove / "testa.glb", dove / "esce.glb", dove / "foto.png" if f is not None else None, det=Finto(f), strati=False)
+    r = O.rifai(dove / "testa.glb", dove / "esce.glb", dove / "foto.png" if f is not None else None, det=Finto(f), strati=False, con_naso=False)
     return r, (O.Glb((dove / "esce.glb").read_bytes()) if (dove / "esce.glb").exists() else None)
 
 
@@ -204,6 +204,6 @@ ok(si and "Labbra" in pezzi(g), "senza foto si usa quello che si vede sul modell
 # ---- chi vuole una superficie sola ritrova il modello di prima
 M = O.Modello(g, a_strati=False)
 ok(len(M.f) == len(T) and np.allclose(np.sort(M.v[M.f].sum(1), 0), np.sort(V[T].sum(1), 0), atol=1e-2), "senza bocca si ritrova il modello com'era")
-ok(O.che_cosa((dove / "esce.glb").read_bytes()) == (False, True), "si riconosce che cosa c'è già")
+ok(O.che_cosa((dove / "esce.glb").read_bytes()) == (False, True, False), "si riconosce che cosa c'è già")
 print("TUTTO OK" if not errori else f"{len(errori)} ERRORI")
 sys.exit(bool(errori))

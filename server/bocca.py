@@ -356,7 +356,7 @@ def campana(x, c, l):
     return np.exp(-((x - c) / l) ** 2)
 
 
-def scolpisci(V, N, lab, alto, giro, W, naso, cen):
+def scolpisci(V, N, lab, alto, giro, W, naso, cen, filtro=True):
     """Le forme che nella media di tante scansioni si spianano, dalla tavola dei piani: quanto spostare ogni punto lungo la sua normale."""
     su, giu = np.clip(alto, 0, 1), np.clip(-alto, 0, 1)
     fuori = np.clip(-lab, 0, None)
@@ -366,7 +366,7 @@ def scolpisci(V, N, lab, alto, giro, W, naso, cen):
     h += su * pieno(.25, 1.05) * (.0150 * campana(giro, .5, .055) - .0050 * (campana(giro, .385, .05) + campana(giro, .615, .05)))   # il tubercolo
     h += giu * pieno(.05, 1.0) * (.0140 * (campana(giro, .365, .085) + campana(giro, .635, .085)) - .0060 * campana(giro, .5, .030))  # i due cuscinetti
     # il filtro: un solco fra due colonne, dai picchi dell'arco di Cupido alla base del naso
-    if naso is not None:
+    if naso is not None and filtro:
         t = np.clip((V[:, 1] - cen[1]) / max(naso[1] - cen[1], 1e-9), 0, 1)
         x = (V[:, 0] - (cen[0] + (naso[0] - cen[0]) * t)) / W
         col = .098 - .030 * t
@@ -375,8 +375,9 @@ def scolpisci(V, N, lab, alto, giro, W, naso, cen):
     return h * W
 
 
-def griglia_viso(M, w, tri, man, W, ap, p):
-    """Il viso del modello attorno alla bocca, su una griglia: quota, colore, normale e quanto si è lontani dalle labbra (e: 0 bordo del rosso, 1 fine zona)."""
+def griglia_viso(M, w, tri, man, W, ap, p, zona_naso=None):
+    """Il viso del modello attorno alla bocca, su una griglia: quota, colore, normale e quanto si è lontani dalle labbra (e: 0 bordo del rosso, 1 fine zona).
+    [zona_naso] = dove finisce la pelle del naso rifatto (naso.py): la bocca si ferma un filo prima."""
     from scipy import ndimage as nd
     from scipy.spatial import cKDTree
 
@@ -392,6 +393,7 @@ def griglia_viso(M, w, tri, man, W, ap, p):
     d, i = cKDTree(C).query(XY)
     v = (XY[:, 1] - C[i, 1]) / np.maximum(d, 1e-9)
     # fin dove si può arrivare: sotto al naso e sopra al mento
+    fine = None
     cima, fondo = C[:, 1].max(), C[:, 1].min()
     su = np.clip(.86 * (p[NASO, 1] - cima) / W, .10, .36) if np.isfinite(p[NASO, 1]) else .25
     giu = np.clip(.70 * (fondo - p[MENTO, 1]) / W, .12, .40) if np.isfinite(p[MENTO, 1]) else .30
@@ -401,6 +403,15 @@ def griglia_viso(M, w, tri, man, W, ap, p):
     dentro = dentro_a(C, X, Y)
     e = np.where(dentro, -1, 1) * (d / W / r).reshape(n, n)
     e = np.where(dentro, e, nd.gaussian_filter(np.where(dentro, 0, e), 2))
+    if zona_naso is not None:
+        alb = cKDTree(zona_naso["punti"])
+        ij = np.round((XY - zona_naso["lo"]) / zona_naso["passo"]).astype(int)
+        q = ((ij >= 0) & (ij < zona_naso["n"])).all(1)
+        q[q] = zona_naso["dentro"][ij[q, 1], ij[q, 0]]
+        aria = .012 * W
+        largo = float(np.clip(alb.query(C)[0].min() - aria, .05 * W, .30 * W))
+        e = np.where(dentro, e, np.maximum(e, 1 + (aria - np.where(q, 0, alb.query(XY)[0])).reshape(n, n) / largo))
+        fine = 1 + .9 * aria / largo                  # lì il passaggio è stretto: la toppa va sotto alla pelle vecchia fino al naso, sennò resta una fessura
     c0 = float(np.nanmedian(p[TUTTI, 2]))
     bene = np.isfinite(z) & (np.abs(z - c0) < 1.1 * W)
     if bene[(e > 0) & (e < 1)].mean() < .75:
@@ -414,7 +425,7 @@ def griglia_viso(M, w, tri, man, W, ap, p):
     nor[visto] = np.einsum("nk,nkc->nc", pe[visto], M.n[M.f[qt[visto]]])
     pulito = bene & ~nd.binary_dilation(punta)
     col = membrana(np.where(pulito[..., None], col, 0), pulito)
-    return dict(X=X, Y=Y, z=z, e=e, col=col, nor=nor, lo=lo, passo=passo, n=n, C=C, cen=cen, pulito=pulito, ruvido=M.ruvido(qt[visto], pe[visto]))
+    return dict(X=X, Y=Y, z=z, e=e, col=col, nor=nor, lo=lo, passo=passo, n=n, C=C, cen=cen, pulito=pulito, ruvido=M.ruvido(qt[visto], pe[visto]), **({"fine": fine} if fine else {}))
 
 
 def leggi(g, a, xy):
@@ -456,7 +467,7 @@ def posa(V, g, W, naso):
     # le forme, dove è labbra e poco attorno
     N = normali(P, T)
     e = leggi(g, g["e"], P)
-    h = scolpisci(P, N, lab, alto, giro, W, naso, g["C"][np.argmin(np.abs(np.arange(74)))])
+    h = scolpisci(P, N, lab, alto, giro, W, naso, g["C"][0], "fine" not in g)
     P += N * (h * (1 - liscio((e - .45) / .40)))[:, None]
     # vicino al bordo della toppa la pelle è quella del modello, e l'orlo le passa sotto
     q = (lab < 0) & (e > .5)
@@ -508,22 +519,26 @@ def rumore(g, u, v, fx, fy):
     return nd.map_coordinates(a, [1 + np.clip(v, 0, 1) * fy, 1 + np.clip(u, 0, 1) * fx], order=1)
 
 
-def dalla_foto_ai_punti(foto, sim, qm, P, N, W, rgb, passo_px):
-    """Il colore della foto nei punti [P] della bocca posata: (rgb lineare, quanto fidarsi 0-1). Il modello non ha la profondità della foto, quindi dove cade
+def dalla_foto_ai_punti(foto, sim, qm, P, N, W, rgb, passo_px, punti=TUTTI, estremi=(61, 291), raggio=1.05, camera=None):
+    """Il colore della foto nei punti [P] della bocca (o del naso) posata: (rgb lineare, quanto fidarsi 0-1). Il modello non ha la profondità della foto, quindi dove cade
     ogni punto si corregge coi punti del viso che si conoscono in tutti e due."""
     import cv2
     from scipy.interpolate import RBFInterpolator
 
     from occhi import raddrizza
     q, f = foto
-    s, R, t = sim
-    Rf = raddrizza(np.stack([f[:, 0], -f[:, 1], -f[:, 2]], 1))
+    if camera is None:
+        s, R, t = sim
+        Rf = raddrizza(np.stack([f[:, 0], -f[:, 1], -f[:, 2]], 1))
+        vista = Rf @ np.array([0, 0, 1.])
 
-    def pixel(X):
-        u = np.c_[(X[:, :2] - t) @ R / s, X[:, 2] / s] @ Rf
-        return u[:, :2] * [1, -1]
-    cen = qm[TUTTI, :2].mean(0)
-    vic = np.flatnonzero(np.linalg.norm(qm[:468, :2] - cen, axis=1) < 1.05 * W)
+        def pixel(X):
+            u = np.c_[(X[:, :2] - t) @ R / s, X[:, 2] / s] @ Rf
+            return u[:, :2] * [1, -1]
+    else:
+        pixel, vista = camera.pixel, camera.v
+    cen = qm[punti, :2].mean(0)
+    vic = np.flatnonzero(np.linalg.norm(qm[:468, :2] - cen, axis=1) < raggio * W)
     # la quota di ogni punto noto è quella della bocca posata lì accanto
     from scipy.spatial import cKDTree
     davanti_ = N[:, 2] > .05
@@ -534,8 +549,8 @@ def dalla_foto_ai_punti(foto, sim, qm, P, N, W, rgb, passo_px):
     X = np.c_[qm[vic, :2], zz]
     resto = f[vic, :2] - pixel(X)
     medio = np.median(resto, 0)
-    lf = np.linalg.norm(f[61, :2] - f[291, :2])
-    buoni = np.linalg.norm(resto - medio, axis=1) < .35 * np.linalg.norm(q[61, :2] - q[291, :2])
+    lf = np.linalg.norm(f[estremi[0], :2] - f[estremi[1], :2])
+    buoni = np.linalg.norm(resto - medio, axis=1) < .35 * np.linalg.norm(q[estremi[0], :2] - q[estremi[1], :2])
     corr = RBFInterpolator((X[buoni, :2] - cen) / W, resto[buoni], smoothing=.02, kernel="thin_plate_spline")
     n = 48
     a = np.linspace(-1.1, 1.1, n)
@@ -554,11 +569,10 @@ def dalla_foto_ai_punti(foto, sim, qm, P, N, W, rgb, passo_px):
     im = im[y0:y1, x0:x1]
     px = px - [x0, y0]
     # la profondità di vista: quanto ogni punto guarda verso la macchina
-    vista = Rf @ np.array([0, 0, 1.])
     cos = N @ vista
     fid = liscio((cos - .12) / .38)
     fid = fid * ((px[:, 0] > 1) & (px[:, 1] > 1) & (px[:, 0] < im.shape[1] - 2) & (px[:, 1] < im.shape[0] - 2))
-    dens = np.linalg.norm(f[61, :2] - f[291, :2]) / passo_px             # pixel della foto per pixel della texture
+    dens = lf / passo_px             # pixel della foto per pixel della texture
     if dens > 1.6:
         im = cv2.GaussianBlur(im, (0, 0), .4 * dens)
     m = px.astype(np.float32).reshape(-1, 1, 2)
@@ -812,7 +826,7 @@ def denti_della_foto(foto, rgb):
     return lineare(np.median(a[d & (l >= np.percentile(l[d], 45))], 0)), (float(d.sum() / m.sum()), taglio, su)
 
 
-def interno(V, P, at, g, W, man, dente, taglio, spazio):
+def interno(V, P, at, g, W, man, dente, taglio, spazio, zona_naso=None):
     """Denti, gengive, lingua e fondo della bocca già adattati, arretrati quel che basta a non bucare le labbra: {nome: (vertici, triangoli, colore lineare)}."""
     from scipy import ndimage as nd
     from scipy.interpolate import LinearNDInterpolator
@@ -875,6 +889,11 @@ def interno(V, P, at, g, W, man, dente, taglio, spazio):
     # più in fondo c'è meno luce, ma si deve leggere: un foro nero non è una bocca
     buio = lambda X, k: .30 + .70 * np.exp(-np.clip(zr - .10 * W - X[:, 2], 0, None) / (k * W))
     out = {}
+    # il palato sta sotto al pavimento del naso: con le narici cave si vedrebbe dentro
+    tetto = zona_naso["pavimento"] - .05 * W if zona_naso else np.inf
+    piatto = lambda y, da: np.where(y > da, da + (tetto - da) * np.tanh((y - da) / max(tetto - da, 1e-9)), y) if tetto > da else np.minimum(y, tetto)
+    if zona_naso:
+        V[interni, 1] = piatto(V[interni, 1], max(cima, tetto - .14 * W))
     for nome in ("denti", "gengive", "lingua"):
         S, Q = s[nome]
         X, T = S @ V, triangoli(Q)
@@ -916,6 +935,8 @@ def interno(V, P, at, g, W, man, dente, taglio, spazio):
     X, C = [], []
     for av, mischia, stringe in ((0, 0, 1), (.03, .25, 1), (.08, .75, 1), (.20, 1, 1.0), (.35 * gola, 1, 1.0), (.75 * gola, 1, .95), (.95 * gola, 1, .7), (gola, 1, .02)):
         xy = L0[:, :2] * (1 - mischia) + (cen + (ell - cen) * stringe) * mischia
+        if zona_naso and av > .05:
+            xy[:, 1] = piatto(xy[:, 1], max(cima, tetto - .14 * W))
         X.append(np.c_[xy, L0[:, 2] * (1 - mischia) + zr * mischia - av * W])
         if av:
             k = nd.minimum_filter1d(sotto(X[-1], .10 * min(1, av / .08)), 7, mode="wrap")
@@ -929,9 +950,9 @@ def interno(V, P, at, g, W, man, dente, taglio, spazio):
 
 
 # ------------------------------------------------------------------ tutto insieme
-def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0):
+def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0, zona_naso=None):
     """Rifà la bocca di un viso dentro al GLB [g]. [w], [c] = punti e triangoli del modello nella testa raddrizzata da [R]; [p] = i punti del viso lì;
-    [foto] = (punti di fronte, punti in pixel) o None. Torna (rapporto o perché no, triangoli vecchi da togliere)."""
+    [foto] = (punti di fronte, punti in pixel) o None; [zona_naso] = la zona del naso rifatto. Torna (rapporto o perché no, triangoli vecchi da togliere)."""
     from occhi import tri_attorno
     r = rossore(foto, rgb) if foto is not None and rgb is not None else 0.
     if r < ALTRO:
@@ -951,7 +972,7 @@ def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0):
     V, _, pose, resto = adatta(man, qm, W, ap, pieni[0] > .5 and (pieni[1] or 0) > .85)
     zm = np.nanmedian(p[TUTTI, 2])
     tri = tri_attorno(c, man[:74], 1.1 * W, zm, W * .6)
-    gr = griglia_viso(M, w, tri, man, W, ap, qm)
+    gr = griglia_viso(M, w, tri, man, W, ap, qm, zona_naso)
     if gr is None:
         return "superficie mancante", None
     P, N, T, F, at = posa(V, gr, W, qm[NASO] if np.isfinite(qm[NASO, 0]) else None)
@@ -960,7 +981,7 @@ def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0):
     tex, uv, luce, rap = dipingi(P, N, T, at, gr, W, ap, foto, sim, qm, rgb, seme, rif)
     # ---- la pelle nuova
     e = leggi(gr, gr["e"], P)
-    tieni = ((e[T] < 1.0) | (at["lab"][T] > 0)).all(1)
+    tieni = ((e[T] < gr.get("fine", 1.0)) | (at["lab"][T] > 0)).all(1)
     us, ii = np.unique(T[tieni], return_inverse=True)
     F2 = ii.reshape(-1, 3)
     bene = (np.linalg.norm(at["sua"], axis=1) > .5) & (((N @ R) * at["sua"]).sum(1) > .2)
@@ -980,7 +1001,7 @@ def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0):
             dente = np.clip(dente, dente[0] * np.array([1, .80, .58]), dente[0] * np.array([1, .91, .77]))      # avorio: mai azzurri né gialli
         q = (np.abs(w[:, :2] - gr["cen"]) < .45 * W).all(1)
         spazio = float(zm - np.percentile(w[q, 2], 1)) if q.any() else W
-        for k, (X, T3, col) in interno(V, P, at, gr, W, man, dente, pieni[1:], spazio).items():
+        for k, (X, T3, col) in interno(V, P, at, gr, W, man, dente, pieni[1:], spazio, zona_naso).items():
             # nel fondo non arriva luce: senza riflessi suoi, sennò il buio diventa grigio
             m = g.materiale(k.capitalize(), ruvido=dict(denti=.18, gengive=.34, lingua=.42, fondo=1)[k], doubleSided=k != "denti",
                             **(dict(extensions={"KHR_materials_specular": {"specularFactor": 0.0}}) if k == "fondo" else {}))
