@@ -52,7 +52,7 @@ object LayeredEyes {
 
     /**
      * I triangoli grandi a cavallo del bordo di una toppa si tagliano lungo il bordo: interi sbordano sopra alla pelle nuova, tolti lasciano un buco. Segna in
-     * [gone] quelli tagliati e torna quel che ne resta, null se non c'è niente. Quelli piccoli (sotto il passo) vanno bene come sono.
+     * [gone] quelli tagliati e torna quel che ne resta, null se non c'è niente. Quelli piccoli (sotto il passo) o restano o se ne vanno.
      */
     internal fun trim(b: Body, w: FloatArray, gone: BooleanArray, cuts: List<Cut>, name: String): EyePiece? {
         val v = FloatList(1 shl 12); val nor = FloatList(1 shl 12); val col = FloatList(1 shl 12); var n = 0
@@ -60,8 +60,8 @@ object LayeredEyes {
             if (gone[t]) continue
             val mine = cuts.filter { t in it.near }; val i0 = b.f[t * 3] * 3; val i1 = b.f[t * 3 + 1] * 3; val i2 = b.f[t * 3 + 2] * 3; val step = mine.minOf { it.step }
             fun len(p: Int, q: Int): Double { val x = (w[p] - w[q]).toDouble(); val y = (w[p + 1] - w[q + 1]).toDouble(); val z = (w[p + 2] - w[q + 2]).toDouble(); return kotlin.math.sqrt(x * x + y * y + z * z) }
-            val long = max(len(i0, i1), max(len(i1, i2), len(i2, i0))); if (long < 1.3 * step) continue
-            fun e(p: Double, q: Double): Double { val r = 1 - p - q; val x = p * w[i0] + q * w[i1] + r * w[i2]; val y = p * w[i0 + 1] + q * w[i1 + 1] + r * w[i2 + 1]; return mine.minOf { it.far(x, y) } - EDGE }
+            val long = max(len(i0, i1), max(len(i1, i2), len(i2, i0)));             fun e(p: Double, q: Double): Double { val r = 1 - p - q; val x = p * w[i0] + q * w[i1] + r * w[i2]; val y = p * w[i0 + 1] + q * w[i1 + 1] + r * w[i2 + 1]; return mine.minOf { it.far(x, y) } - EDGE }
+            if (long < 1.3 * step) { if (e(1 / 3.0, 1 / 3.0) < 0) gone[t] = true; continue }          // uno piccolo sta tutto da una parte: basta il centro
             var hit = false; for (i in 0..6) for (j in 0..6 - i) if (!hit && e(i / 6.0, j / 6.0) < 0) hit = true
             if (!hit) continue
             gone[t] = true

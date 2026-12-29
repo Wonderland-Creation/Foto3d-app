@@ -507,6 +507,8 @@ internal object EyeParts {
     /** Dalla foto: colore dell'iride, quanto è chiaro il bianco, colore dei peli. null dove non si vede abbastanza. */
     class Tones(val iris: DoubleArray?, val white: Double?, val hair: DoubleArray?)
 
+    private val WHITE = doubleArrayOf(.86, .835, .80)          // il bianco dell'occhio, in una luce neutra
+
     fun tones(im: Pixels, f: FloatArray, l: Int): Tones {
         val u = DoubleArray(18) { f[UP[l][it / 2] * 3 + it % 2].toDouble() }; val d = DoubleArray(18) { f[DOWN[l][it / 2] * 3 + it % 2].toDouble() }
         val ix = f[IRIS[l] * 3].toDouble(); val iy = f[IRIS[l] * 3 + 1].toDouble()
@@ -515,23 +517,28 @@ internal object EyeParts {
         fun rgb(k: Int) = doubleArrayOf(im.r(k) / 255.0, im.g(k) / 255.0, im.b(k) / 255.0)
         if (r >= 2.5) {
             val poly = DoubleArray(32) { if (it < 18) u[it] else d[(16 - it / 2) * 2 + it % 2] }
-            val ring = ArrayList<DoubleArray>(); val hole = ArrayList<DoubleArray>(); val side = ArrayList<Double>()
+            val ring = ArrayList<DoubleArray>(); val hole = ArrayList<DoubleArray>(); val side = ArrayList<DoubleArray>()
             for (y in max(0, (min(u.filterIndexed { i, _ -> i % 2 == 1 }.min(), d.filterIndexed { i, _ -> i % 2 == 1 }.min()) - 2).toInt())..min(im.h - 1, (max(u.filterIndexed { i, _ -> i % 2 == 1 }.max(), d.filterIndexed { i, _ -> i % 2 == 1 }.max()) + 2).toInt()))
                 for (x in max(0, (min(u.filterIndexed { i, _ -> i % 2 == 0 }.min(), d.filterIndexed { i, _ -> i % 2 == 0 }.min()) - 2).toInt())..min(im.w - 1, (max(u.filterIndexed { i, _ -> i % 2 == 0 }.max(), d.filterIndexed { i, _ -> i % 2 == 0 }.max()) + 2).toInt())) {
                     if (!inside(poly, x + .5, y + .5)) continue
                     val q = hypot(x + .5 - ix, y + .5 - iy) / r; val c = rgb(y * im.w + x)
-                    if (q < .30) hole.add(c) else if (q > .45 && q < .92) ring.add(c) else if (q > 1.25) side.add(c.average())
+                    if (q < .30) hole.add(c) else if (q > .45 && q < .92) ring.add(c) else if (q > 1.25) side.add(c)
                 }
+            val tint = doubleArrayOf(1.0, 1.0, 1.0)
+            if (side.size >= 8) {                // che luce c'è lo dice il bianco lì accanto: sotto una lampadina un occhio grigio-verde sembra marrone
+                val s = DoubleArray(side.size) { side[it].average() }; white = Fields.percentile(s, 70.0)
+                val lim = Fields.percentile(s, 50.0); val k = side.indices.filter { s[it] >= lim }; val b = DoubleArray(3) { c -> Fields.median(DoubleArray(k.size) { side[k[it]][c] }) }
+                for (c in 0..2) tint[c] = (b.average() / max(b[c], .02) * WHITE[c] / WHITE.average()).coerceIn(.75, 1.4).pow(.8)
+            }
             if (ring.size >= 8) {
                 val s = ring.map { it.average() }.toDoubleArray(); val a = Fields.percentile(s, 12.0); val b = Fields.percentile(s, 88.0)       // via i riflessi e l'ombra delle ciglia
                 val k = ring.filter { it.average() > a && it.average() < b }
                 if (k.size >= 5) {
                     // la pupilla è nera: quello che si vede lì è luce sulla lente o sulla cornea
                     val veil = DoubleArray(3) { c -> if (hole.size > 3) Fields.percentile(DoubleArray(hole.size) { hole[it][c] }, 10.0) else 0.0 }
-                    if (veil.average() <= .35) iris = DoubleArray(3) { c -> (Fields.median(DoubleArray(k.size) { k[it][c] }) - max(0.0, veil[c] - .035)).coerceIn(.02, 1.0) }
+                    if (veil.average() <= .35) { val grey = max((0..2).sumOf { veil[it] * tint[it] } / 3 - .035, 0.0); iris = DoubleArray(3) { c -> (Fields.median(DoubleArray(k.size) { k[it][c] }) * tint[c] - grey).coerceIn(.02, 1.0) } }           // tolta la tinta della lampada, quella luce è bianca
                 }
             }
-            if (side.size >= 8) white = Fields.percentile(side.toDoubleArray(), 70.0)
         }
         // il colore dei peli, non della pelle che si vede fra uno e l'altro
         val e = max(1, (r / 3).toInt()); val h = ArrayList<DoubleArray>()

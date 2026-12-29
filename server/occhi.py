@@ -945,7 +945,7 @@ def tornio(prof, ru, n=128):
     return V, np.r_[np.c_[p, p + 1, q], np.c_[p + 1, q + 1, q]], U
 
 
-VERSIONE = 6          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
+VERSIONE = 7          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
 PUPILLA = .36         # raggio della pupilla / raggio dell'iride
 
 
@@ -1154,6 +1154,9 @@ def sopracciglia(M: Modello, w, tri, p, lato, L, C, seme=0):
 
 
 # ------------------------------------------------------------------ i colori dell'occhio
+BIANCO = np.array([.86, .835, .80])          # il bianco dell'occhio, in una luce neutra
+
+
 def tinte(foto_rgb, f, lato):
     """(iride, quanto è chiaro il bianco, ciglia) dalla foto, coi punti [f] in pixel. None dove non si vede abbastanza."""
     H, W = foto_rgb.shape[:2]
@@ -1168,6 +1171,12 @@ def tinte(foto_rgb, f, lato):
         den = dentro_a(np.r_[su, giu[::-1][1:-1]], X, Y)
         q = np.hypot(X - i[0, 0], Y - i[0, 1]) / r
         lum = a.mean(2)
+        # che luce c'è lo dice il bianco lì accanto: sotto una lampadina un occhio grigio-verde sembra marrone
+        k, luce = den & (q > 1.25), np.ones(3)
+        if k.sum() >= 8:
+            bianco = float(np.percentile(lum[k], 70))
+            b = np.median(a[k][lum[k] >= np.percentile(lum[k], 50)], 0)
+            luce = np.clip(b.mean() / np.maximum(b, .02) * BIANCO / BIANCO.mean(), .75, 1.4) ** .8
         k = den & (q > .45) & (q < .92)
         if k.sum() >= 8:
             k &= (lum < np.percentile(lum[k], 88)) & (lum > np.percentile(lum[k], 12))       # via i riflessi e l'ombra delle ciglia
@@ -1175,10 +1184,7 @@ def tinte(foto_rgb, f, lato):
                 ir = np.median(a[k], 0)
                 b = den & (q < .30)
                 velo = np.percentile(a[b], 10, 0) if b.sum() > 3 else np.zeros(3)      # la pupilla è nera: quello che si vede lì è luce sulla lente o sulla cornea
-                ir = None if velo.mean() > .35 else np.clip(ir - np.clip(velo - .035, 0, None), .02, 1)
-        k = den & (q > 1.25)
-        if k.sum() >= 8:
-            bianco = float(np.percentile(lum[k], 70))
+                ir = None if velo.mean() > .35 else np.clip(ir * luce - max(float((velo * luce).mean()) - .035, 0), .02, 1)      # tolta la tinta della lampada, quella luce è bianca
     c = f[list(CIGLIO[lato]), :2].astype(int)
     c = c[(c[:, 0] > 0) & (c[:, 1] > 0) & (c[:, 0] < W - 1) & (c[:, 1] < H - 1)]
     cig = None

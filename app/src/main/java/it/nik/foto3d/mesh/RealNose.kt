@@ -141,7 +141,7 @@ internal object RealNose {
 
     /** Come si è letta una narice ([how]: «foto», «coperta» dalla punta, «stampo» = non si capisce) e di quanto spostare ogni punto dell'orlo. */
     private class Hole(val how: String, val d: DoubleArray?)
-    private const val SHUT = .30            // quanto resta alta l'apertura di una narice che nella foto la punta copre
+    private const val SHUT = .08            // (poi [evenRim] la riapre un po') quanto resta alta l'apertura di una narice che nella foto la punta copre
 
     /** L'apertura di ogni narice com'è nella foto. */
     private fun nostrils(m: NoseMold, V: DoubleArray, photo: Pixels, f: FloatArray, cam: Camera): List<Hole> {
@@ -193,6 +193,16 @@ internal object RealNose {
             for (k in 0 until half) { val w = exp(-(e[k] - least) / (2 * .10 * .10)); s += w; for (c in 0..1) move[i * 2 + c] += w * d[k * 2 + c] }
             val f = exp(-least / (2 * .24 * .24)) / s; for (c in 0..1) move[i * 2 + c] *= f }
         NoseFit.shift(m, V, move)
+    }
+
+    /** Attorno alle narici lo spostamento dallo stampo passa liscio da un punto al vicino: ogni aggiustamento ha tirato per conto suo, e l'orlo usciva a spigoli. */
+    private fun evenRim(m: NoseMold, V: DoubleArray, k3: Double) {
+        var D = DoubleArray(V.size) { V[it] - m.P[it] * k3 }; val near = IntArray(m.n); for (i in m.pairs) near[i]++; val k = DoubleArray(m.n) { .7 * smooth((m.deep[it] + .45) / .25) }
+        repeat(12) {
+            val s = DoubleArray(V.size); for (e in 0 until m.pairs.size / 2) { val a = m.pairs[e * 2] * 3; val b = m.pairs[e * 2 + 1] * 3; for (c in 0..2) { s[a + c] += D[b + c]; s[b + c] += D[a + c] } }
+            D = DoubleArray(V.size) { val i = it / 3; D[it] * (1 - k[i]) + s[it] / max(near[i], 1) * k[i] }
+        }
+        for (i in V.indices) V[i] = m.P[i] * k3 + D[i]
     }
 
     // ------------------------------------------------------------------ sul viso del modello
@@ -399,11 +409,11 @@ internal object RealNose {
         val g = around(b, w, tri, L, p, qm, worn, sharp, R, lips) ?: return null to "superficie mancante"
         val fit = NoseFit.fit(m, T, L, Fields.median(DoubleArray(g.z.size) { g.z[it].toDouble() })) { x, y -> doubleArrayOf(g.at(g.z, x, y), g.at(g.clean, x, y)) }; if (fit.rest > STRANGE) return null to "forma troppo diversa (%.2f)".format(java.util.Locale.ROOT, fit.rest)
         val holes = if (cam != null && photo != null && view > .86) nostrils(m, fit.v, photo, ph!!.px, cam) else List(2) { Hole("stampo", null) }; for ((side, h) in holes.withIndex()) if (h.d != null) open(m, fit.v, side, h.d)
-        val a = lay(m, fit.v, g, L, fit.cm); val sk = intArrayOf(50, 280, 101, 330, 4)
+        evenRim(m, fit.v, fit.cm); val a = lay(m, fit.v, g, L, fit.cm); val sk = intArrayOf(50, 280, 101, 330, 4)
         val change = if (ph == null || photo == null || !EyeFaces.finite(p, *sk)) null else MouthPhoto.skinChange(b, w, LayeredEyes.around(b, w, none, sk.minOf { p[it * 3] } - .2 * L, sk.minOf { p[it * 3 + 1] } - .2 * L, sk.maxOf { p[it * 3] } + .2 * L, sk.maxOf { p[it * 3 + 1] } + .2 * L, zm - 2 * L), p, ph.px, photo)
         val tex = paint(m, a, g, L, photo, ph, cam, qm, change, seed) ?: return null to "pelle non leggibile"
         // ---- la pelle nuova
-        val np = a.P.size / 3; val keep = RealMouth.some(m.face.tris, { a.e[it] < END || m.deepF[it] > 0 }) { a.e[it] < .97f }; val id = IntArray(np) { -1 }; var nv = 0; for (i in keep) if (id[i] < 0) id[i] = nv++
+        val np = a.P.size / 3; val keep = RealMouth.some(m.face.tris, { a.e[it] < END || m.deepF[it] > 0 }) { a.e[it] < END }; val id = IntArray(np) { -1 }; var nv = 0; for (i in keep) if (id[i] < 0) id[i] = nv++
         val v = FloatArray(nv * 3); val nor = FloatArray(nv * 3); val uv = FloatArray(nv * 2)
         for (i in 0 until np) if (id[i] >= 0) { val k = id[i]; val q = EyeFaces.back(R, a.P[i * 3], a.P[i * 3 + 1], a.P[i * 3 + 2]); for (c in 0..2) v[k * 3 + c] = q[c].toFloat(); for (c in 0..1) uv[k * 2 + c] = m.uv[i * 2 + c]
             val x = EyeFaces.back(R, a.N[i * 3].toDouble(), a.N[i * 3 + 1].toDouble(), a.N[i * 3 + 2].toDouble()); var dot = 0.0; var l = 0.0; for (c in 0..2) { val s = a.own[i * 3 + c]; dot += s * x[c]; l += s * s }

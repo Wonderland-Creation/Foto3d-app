@@ -249,7 +249,7 @@ def adatta(T, g, L):
 
 
 # ------------------------------------------------------------------ le narici, lette nella foto
-COPERTA = .30         # quanto resta alta l'apertura di una narice che nella foto la punta copre
+COPERTA = .08         # quanto resta alta (poi [liscia_orlo] la riapre un po') l'apertura di una narice che nella foto la punta copre
 
 
 def misura(im):
@@ -339,6 +339,20 @@ def distendi(noto, peso, lati, mu, n):
     W = sparse.coo_matrix((np.ones(2 * len(a)), (np.r_[a, b], np.r_[b, a])), (n, n)).tocsr()
     Lap = sparse.diags(np.asarray(W.sum(1)).ravel()) - W
     return spsolve((sparse.diags(peso + 1e-6) + mu * Lap).tocsc(), peso * noto)
+
+
+def liscia_orlo(V, k3):
+    """Attorno alle narici lo spostamento dallo stampo passa liscio da un punto al vicino: ogni aggiustamento ha tirato per conto suo, e l'orlo usciva a spigoli."""
+    s = stampo()
+    X, (a, b) = s["P"].astype(float) * k3, s["lati"].T
+    D, n = V - X, len(V)
+    k = .7 * liscio((s["cavo"] + .45) / .25)[:, None]
+    vicini = (np.bincount(a, minlength=n) + np.bincount(b, minlength=n))[:, None]
+    for _ in range(12):
+        m = np.zeros_like(D)
+        np.add.at(m, a, D[b]), np.add.at(m, b, D[a])
+        D = D * (1 - k) + m / vicini * k
+    return X + D
 
 
 def scolpisci(X, cavo, solco):
@@ -670,14 +684,14 @@ def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0, lenti=(), labbra
             muovi[q] = (pw @ d) / pw.sum(1, keepdims=True) * np.exp(-d2.min(1) / (2 * .24 ** 2))[:, None]
             V[:, :2] += muovi
             V[s["sacca"], :2] += np.einsum("nk,nkc->nc", s["sacca_w"], muovi[s["sacca_i"]])
-    P, N, T3, at, quota = posa(V, gr, L, k3)
+    P, N, T3, at, quota = posa(liscia_orlo(V, k3), gr, L, k3)
     rif = pelle_a_confronto(M, w, tri_attorno(c, p[[50, 280, 101, 330, 4], :2], .2 * L, zm, L), p, foto, rgb) if foto is not None and rgb is not None and np.isfinite(p[[50, 280, 101, 330, 4], :2]).all() else None
     tex, rap = dipingi(P, N, T3, at, gr, L, foto, cam, qm, rgb, seme, rif)
     if tex is None:
         return rap, None, None
     # ---- la pelle nuova
     e = at["e"]
-    tieni = ((e[T3] < FINE) | (at["cavo"][T3] > 0)).all(1) | (e[T3].min(1) < .97)
+    tieni = ((e[T3] < FINE) | (at["cavo"][T3] > 0)).all(1) | (e[T3].min(1) < FINE)          # chi è a cavallo resta: la bocca conta di trovarla fin lì
     us, ii = np.unique(T3[tieni], return_inverse=True)
     bene = (np.linalg.norm(at["sua"], axis=1) > .5) & (((N @ R) * at["sua"]).sum(1) > .2)
     k = (liscio((e - .55) / .30) * (at["cavo"] < 0) * bene)[:, None]

@@ -181,5 +181,17 @@ x["attributes"]["NORMAL"] = g.accessorio(N2.astype("<f4"), "VEC3", 5126, 34962)
 ok(facce.nel_glb(g) == male.sum(), "anche dentro a un GLB")
 _, v3, f3, _, _ = next(g.pezzi())
 ok(np.allclose(v3[f3], v[f], atol=1e-6), "e la forma non si sposta")
+# ---- il colore dell'iride non è quello della lampadina
+import cv2  # noqa: E402
+k = 10.
+ff = np.stack([400 + (p[:, 0] - centri["destro"][0]) * k, 300 - (p[:, 1] - centri["destro"][1]) * k], 1)
+quadro = np.full((600, 800, 3), (199, 148, 122), np.uint8)
+cv2.fillPoly(quadro, [np.round(np.r_[ff[O.SU["destro"]], ff[O.GIU["destro"]][::-1]]).astype(np.int32)], (222, 216, 207))
+occhio = cv2.circle(cv2.circle(quadro.copy(), (400, 300), 56, (112, 128, 116), -1), (400, 300), 18, (8, 8, 8), -1)
+quadro = np.where(O.dentro_a(np.r_[ff[O.SU["destro"]], ff[O.GIU["destro"]][::-1][1:-1]], *np.meshgrid(np.arange(800) + .5, np.arange(600) + .5))[..., None], occhio, quadro)
+quadro = np.clip(quadro + np.random.default_rng(1).normal(0, 4, quadro.shape), 0, 255)
+bianca, calda = (O.tinte(np.round(quadro * np.array(c)).astype(np.uint8), ff, "destro")[0] for c in ((1, 1, 1), (1, .84, .66)))
+ok(bianca[1] > bianca[0] and calda[1] > calda[0] - .01 and np.abs(calda / calda.mean() - bianca / bianca.mean()).max() < .10, f"un occhio grigio-verde sotto una luce calda resta grigio-verde: {np.round(bianca, 2).tolist()} e {np.round(calda, 2).tolist()}")
+
 print("TUTTO OK" if not errori else f"{len(errori)} ERRORI")
 sys.exit(bool(errori))
