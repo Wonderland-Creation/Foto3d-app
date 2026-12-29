@@ -209,7 +209,7 @@ def apertura(g):
 
 
 (_, _, rap), g3 = rifai(q, narice=(.24, .10, .001, .001))
-ok(rap[1]["naso"]["narici"] == ["coperta", "coperta"] and apertura(g3) < .72 * apertura(g0), f"nella foto la punta copre le narici: si chiudono ({apertura(g0):.2f} → {apertura(g3):.2f} di naso)")
+ok(rap[1]["naso"]["narici"] == ["coperta", "coperta"] and apertura(g3) < .72 * apertura(g0), f"nella foto la punta copre le narici: si chiudono (da {apertura(g0):.2f} a {apertura(g3):.2f} di naso)")
 
 # ---- i triangoli grandi della pelle vecchia si tagliano lungo il bordo della toppa
 class Piatto:
