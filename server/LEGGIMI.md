@@ -123,14 +123,15 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   delle palpebre, lo sguardo e il colore dell'iride vengono dalla foto. La pelle attorno si rifà e dentro ci vanno pezzi separati: bulbo con l'iride incassata, pupilla,
   cornea trasparente (rifrazione 1,376), lacrima, ciglia; le sopracciglia diventano peli dove il motore le ha dipinte. Con gli occhiali la lente diventa
   vetro con la tinta della foto e l'occhio si fa sotto. Occhi chiusi, coperti da altro o troppo piccoli restano com'erano. L'app fa lo stesso da sola
-  sui modelli del telefono (`LayeredEyes.kt`). STL e 3MF non cambiano. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
+  sui modelli del telefono (`LayeredEyes.kt`). Con più persone nella foto, chi è chi lo dicono la forma del viso e il posto che ha accanto agli altri. STL e 3MF non cambiano. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
   `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `occhi=si` o `no`. La pelle tolta resta nel file in una mesh che nessun nodo usa
   (`extras.foto3d = "prima"`): Clean Studio e l'app la rimettono al suo posto quando serve una superficie sola, e dopo la pulizia gli occhi tornano nel GLB.
 - `bocca.py`: **bocca vera** nel modello a colori, nello stesso giro degli occhi (circa 6 secondi in più). La forma è quella media di scansioni vere (`bocca.bin`, da
   ICT-FaceKit): si cerca la posa che mette bordo del rosso e rima dove sono nella foto, poi ci si posa sul viso del modello e la pelle vecchia lì sotto si toglie. Il
   contorno di MediaPipe si corregge guardando dove la foto diventa più rossa. Colore e chiaroscuro vengono dalla foto alla luce del modello; solchi, pori e umido stanno
-  nelle mappe. Se è aperta ci sono denti uno per uno, gengive, lingua, palato e fondo. Una bocca coperta (mano, mascherina) resta com'era. STL e 3MF non cambiano. Si spegne
-  con `"bocca_vera": false` in config.json, per un lavoro con `bocca=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `bocca=si` o `no`.
+  nelle mappe. Se è aperta ci sono denti uno per uno, gengive, lingua, palato e fondo. Una bocca coperta (fiori, mano, mascherina) resta com'era: lo dicono quanto
+  sporge e il colore nella foto. L'app fa lo stesso da sola sui modelli del telefono (`RealMouth.kt`, `MouthShape.kt`, `MouthPhoto.kt`): chi cambia una misura qui la cambia
+  anche là, e `app/src/main/assets/bocca/bocca.bin` dev'essere una copia di `bocca.bin`. STL e 3MF non cambiano. Si spegne con `"bocca_vera": false` in config.json, per un lavoro con `bocca=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `bocca=si` o `no`.
 - `facce.py`: via i puntini scuri dalla pelle di TRELLIS.2. Il motore fa un guscio a due pareti distanti pochi decimi e dove si toccano la normale è quella della parete
   interna; si rifanno solo quelle sbagliate, senza spostare niente.
 - `stampa.py`: preparazione alla stampa, `POST /api/officina/{id}/stampa` con `che` = `teste` (staccate col perno, gioco 0,2 mm),

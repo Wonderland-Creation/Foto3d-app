@@ -469,19 +469,55 @@ def visi_del_modello(M: Modello, det) -> list:
     return out
 
 
+SIMILE = .075         # quanto può essere diversa, in larghezze di viso, la forma dello stesso viso nella foto e sul modello
+SIMILE_ACCANTO = .13  # lo stesso, se a dire che è lui c'è anche il posto che ha accanto a un altro
+
+
 def dalla_foto(p, foto_visi):
     """Il viso della foto che è quello del modello: i suoi punti visti di fronte, e quelli in pixel. None se non ce n'è uno che somigli."""
+    return abbina([(np.eye(3), p, 1.)], foto_visi)[0][0]
+
+
+def abbina(visi, foto_visi):
+    """Chi è chi: per ogni viso del modello (rotazione, punti, larghezza…) il suo nella foto, o None; e se nella foto non c'è proprio (una macchia che somiglia a
+    un viso). Ogni viso della foto vale per uno solo. Con più persone la forma da sola sbaglia, quindi conta anche come stanno messe fra loro."""
     from teste import errore, largo
-    meglio = None
-    for f in foto_visi:
-        e = errore(f, p)
-        if meglio is None or e < meglio[0]:
-            meglio = (e, f)
-    if meglio is None or meglio[0] > .075 or largo(meglio[1]) < 60:
-        return None
-    f = meglio[1]
-    q = np.stack([f[:, 0], -f[:, 1], -f[:, 2]], 1)
-    return q @ raddrizza(q).T, f
+    n, m = len(visi), len(foto_visi)
+    costo = np.array([[errore(f, v[1]) for f in foto_visi] for v in visi]).reshape(n, m)
+    costo = np.where(np.isfinite(costo), costo, 1e9)
+    dove = [np.nanmedian(v[1], 0) @ v[0] for v in visi]
+    lato = [float(np.ptp(f[:468, :2], axis=0).max()) for f in foto_visi]
+    mezzo = [f[:, :2].mean(0) for f in foto_visi]
+
+    def stona(i, a, j, b):
+        d = visi[i][0] @ (dove[j] - dove[i]) / ((visi[i][2] + visi[j][2]) / 2)
+        f = (mezzo[b] - mezzo[a]) / ((lato[a] + lato[b]) / 2)
+        return float(np.hypot(d[0] - f[0], d[1] + f[1]))
+    meglio, minimo, ora = [-1] * n, np.inf, [-1] * n
+
+    def prova(i, somma):
+        nonlocal meglio, minimo
+        if somma >= minimo:
+            return
+        if i == n:
+            meglio, minimo = list(ora), somma
+            return
+        for k in np.argsort(costo[i]):
+            if costo[i][k] < SIMILE_ACCANTO and int(k) not in ora[:i]:
+                ora[i] = int(k)
+                prova(i + 1, somma + costo[i][k] + sum(.03 * np.clip(stona(j, ora[j], i, int(k)) - .4, 0, 3) for j in range(i) if ora[j] >= 0))
+        ora[i] = -1
+        prova(i + 1, somma + SIMILE_ACCANTO)
+    prova(0, 0.)
+    certo = [k >= 0 and (costo[i][k] < SIMILE or any(j != i and meglio[j] >= 0 and stona(j, meglio[j], i, k) < .5 for j in range(n))) for i, k in enumerate(meglio)]
+    meglio = [k if c else -1 for k, c in zip(meglio, certo)]
+    tutti = m > 0 and sum(k >= 0 for k in meglio) == m
+    out = []
+    for k in meglio:
+        f = foto_visi[k] if k >= 0 and largo(foto_visi[k]) >= 60 else None
+        q = None if f is None else np.stack([f[:, 0], -f[:, 1], -f[:, 2]], 1)
+        out.append((None if f is None else (q @ raddrizza(q).T, f), k < 0 and tutti))
+    return out
 
 
 def punti_occhio(p, foto, lato):
@@ -908,7 +944,7 @@ def tornio(prof, ru, n=128):
     return V, np.r_[np.c_[p, p + 1, q], np.c_[p + 1, q + 1, q]], U
 
 
-VERSIONE = 3          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
+VERSIONE = 4          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
 PUPILLA = .36         # raggio della pupilla / raggio dell'iride
 
 
@@ -1277,11 +1313,15 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
     vetro = lambda ior: {"KHR_materials_transmission": {"transmissionFactor": 1.0}, "KHR_materials_ior": {"ior": ior}}
     materiale_di = lambda m, tri: next(p.get("material") for p, base, n in m.parti if base <= tri[0] < base + n)
     mat, peli, con_lenti, bocche = {}, 0, 0, 0
+    chi = abbina(visi, nella_foto)
     for nv, (R, p, larga, avanti, atteso) in enumerate(visi):
         fase(f"Occhi e bocca: viso {nv + 1} di {len(visi)}", .45 + .5 * nv / len(visi))
-        fv = dalla_foto(p, nella_foto)
+        fv, finto = chi[nv]
         r = {"viso": nv + 1, "dalla_foto": fv is not None}
         rap.append(r)
+        if finto:
+            r["nella_foto"] = "non c'è"
+            continue
         if con_bocca:                       # sul modello intero: gli occhiali non la riguardano
             import bocca
             try:

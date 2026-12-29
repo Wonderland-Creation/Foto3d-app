@@ -24,7 +24,7 @@ licenza) e l'obbligo di passare la licenza a chi riceve il modello.
 | MoGe-2 ViT-B «normal» (normali per il dettaglio degli oggetti) | `aiuti-v1` | [microsoft/MoGe](https://github.com/microsoft/MoGe), pesi [Ruicheng/moge-2-vitb-normal](https://huggingface.co/Ruicheng/moge-2-vitb-normal), convertita in ONNX da `tools/normali.py` | MIT | sì | sì |
 | MediaPipe Face/Hand Landmarker | `aiuti-v1` | Google | Apache 2.0 | sì | sì |
 | Testa deformabile e parti del corpo | `testa-v2`, `libreria-v6` | [MakeHuman](https://github.com/makehumancommunity/makehuman) (solo i dati, non il codice AGPL) | CC0 | sì | sì |
-| Stampo della bocca (`server/bocca.bin`: labbra, denti, gengive, lingua e pose) | nel repository | [ICT-FaceKit](https://github.com/ICT-VGL/ICT-FaceKit), USC Institute for Creative Technologies, ridotto da `tools/export_bocca.py` | MIT (testo in `server/bocca-LICENZA.txt`) | sì, con la nota MIT | sì |
+| Stampo della bocca (`server/bocca.bin` e la copia nell'app, `app/src/main/assets/bocca/bocca.bin`: labbra, denti, gengive, lingua e pose) | nel repository | [ICT-FaceKit](https://github.com/ICT-VGL/ICT-FaceKit), USC Institute for Creative Technologies, ridotto da `tools/export_bocca.py` | MIT (testo in `server/bocca-LICENZA.txt`) | sì, con la nota MIT | sì |
 | Libreria pronta (modelli 3D) | `libreria-v6`, `libreria-v5` | Objaverse 1.0 / LVIS (Sketchfab), Google Scanned Objects | solo CC0, CC-BY 4.0, CC-BY-SA 4.0 — autore e licenza di ogni modello in `ATTRIBUZIONI.txt` nella release | sì, con attribuzione (e stessa licenza per i CC-BY-SA) | sì |
 
 Condizione da rispettare: il generatore di immagini (OpenRAIL++-M) non va usato per gli scopi vietati

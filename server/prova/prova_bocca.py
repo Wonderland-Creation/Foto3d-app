@@ -184,8 +184,19 @@ prima, dopo = (np.abs(x[B.BORDO[1][2:-2] + B.BORDO[-1][2:-2], 1] - f[B.BORDO[1][
 ok(dopo < .45 * prima, f"contorno sbagliato di {prima:.1f} pixel, corretto a {dopo:.1f}")
 
 # ---- quando non si deve
-(si, note, rap), g = rifai(q, avanti=.4)
-ok(not note and rap[1]["bocca"] == "coperta", "una bocca coperta resta com'era")
+(si, note, rap), g = rifai(q, foto=False, avanti=.3)
+ok(not note and rap[1]["bocca"] == "coperta", "una mano davanti: resta com'era")
+(si, note, rap), g = rifai(q, avanti=.3)
+ok(len(note) == 1, "bocca gonfia ma nella foto le labbra si vedono: si rifà")
+(si, note, rap), g = rifai(q, avanti=.6)
+ok(not note and rap[1]["bocca"] == "coperta", "troppo avanti: resta com'era")
+(si, note, rap), g = rifai(q, labbra=(127, 160, 96), denti=False)
+ok(not note and rap[1]["bocca"] == "coperta nella foto", "fiori davanti alla bocca nella foto: resta com'era")
+# in due, uguali di forma: chi è chi lo dice il posto, e il terzo nella foto non c'è
+f1 = foto_di(q)
+f2 = f1 + [1500, 0, 0]
+chi = O.abbina([(np.eye(3), q + [x, 0, 0], largo) for x in (1.5 * largo, 0, 9 * largo)], [f1, f2])
+ok(chi[0][0][1] is f2 and chi[1][0][1] is f1 and chi[2] == (None, True), "in due ognuno prende il suo viso, e una macchia che somiglia a un viso si lascia stare")
 ok(rifai(None)[0][2][-1]["esito"] == "nessun viso sul modello", "senza visi non si fa niente")
 (si, note, _), g = rifai(q, foto=False)
 ok(si and "Labbra" in pezzi(g), "senza foto si usa quello che si vede sul modello")

@@ -342,18 +342,46 @@ internal object EyeFaces {
         return out
     }
 
-    /** Il viso della foto che è quello del modello. null se non ce n'è uno che somigli. */
-    fun inPhoto(p: DoubleArray, photo: List<FloatArray>): InPhoto? {
-        var best: FloatArray? = null; var be = .075
-        for (f in photo) {
-            if ((0 until 468).count { finite(p, it) } < 300) return null
-            // l'errore si misura nella foto: la forma del modello portata sui suoi punti
-            val b = shape(f); val a = fit(p, b, 3)
-            val e = (0 until 468).filter { finite(p, it) }.map { k -> sqrt((0..2).sumOf { (a[k * 3 + it] - b[k * 3 + it]).pow(2) }) }.average() / span(f)
-            if (e < be) { be = e; best = f }
+    private const val ALIKE = .075          // quanto può essere diversa, in larghezze di viso, la forma dello stesso viso nella foto e sul modello
+    private const val ALIKE_BESIDE = .13    // lo stesso, se a dire che è lui c'è anche il posto che ha accanto a un altro
+
+    /** Quanto il viso [p] del modello è diverso da quello [f] della foto: si misura nella foto, dove i punti sono giusti. */
+    private fun unlike(p: DoubleArray, f: FloatArray): Double {
+        if ((0 until 468).count { finite(p, it) } < 300) return 1e9
+        val b = shape(f); val a = fit(p, b, 3)
+        return (0 until 468).filter { finite(p, it) }.map { k -> sqrt((0..2).sumOf { (a[k * 3 + it] - b[k * 3 + it]).pow(2) }) }.average() / span(f)
+    }
+
+    /** Il viso della foto di uno del modello (null se non ce n'è uno che somigli); [extra] = nella foto quel viso non c'è: è una macchia che ci somiglia. */
+    class Match(val photo: InPhoto?, val extra: Boolean)
+
+    /**
+     * Chi è chi: ogni viso della foto vale per uno solo del modello. Con più persone la forma da sola sbaglia (un viso impastato somiglia a tutti), quindi conta
+     * anche come stanno messe fra loro: chi è a sinistra nella foto è a sinistra anche sul modello.
+     */
+    fun match(faces: List<Face>, photo: List<FloatArray>): List<Match> {
+        val nf = faces.size; val np = photo.size
+        val cost = Array(nf) { i -> DoubleArray(np) { unlike(faces[i].p, photo[it]) } }
+        val at = faces.map { f -> val c = center(f.p); back(f.R, c[0], c[1], c[2]) }; val mid = photo.map { mid(it) }
+        /** Quanto stonano le posizioni di due visi del modello con quelle dei due della foto a cui sono abbinati, in larghezze di viso. */
+        fun apart(i: Int, a: Int, j: Int, b: Int): Double {
+            val R = faces[i].R; val d = DoubleArray(3) { at[j][it] - at[i][it] }; val w = (faces[i].wide + faces[j].wide) / 2; val s = (span(photo[a]) + span(photo[b])) / 2
+            return hypot((R[0] * d[0] + R[1] * d[1] + R[2] * d[2]) / w - (mid[b][0] - mid[a][0]) / s, (R[3] * d[0] + R[4] * d[1] + R[5] * d[2]) / w + (mid[b][1] - mid[a][1]) / s)
         }
-        val f = best?.takeIf { span(it) >= 60 } ?: return null
-        val s = shape(f)
-        return InPhoto(apply(upright(s), s), f)
+        var best = IntArray(nf) { -1 }; var least = Double.MAX_VALUE; val now = IntArray(nf) { -1 }
+        fun go(i: Int, sum: Double) {
+            if (sum >= least) return
+            if (i == nf) { least = sum; best = now.copyOf(); return }
+            for (k in (0 until np).sortedBy { cost[i][it] }) {
+                if (cost[i][k] >= ALIKE_BESIDE || (0 until i).any { now[it] == k }) continue
+                now[i] = k; go(i + 1, sum + cost[i][k] + (0 until i).sumOf { if (now[it] < 0) 0.0 else .03 * (apart(it, now[it], i, k) - .4).coerceIn(0.0, 3.0) })
+            }
+            now[i] = -1; go(i + 1, sum + ALIKE_BESIDE)
+        }
+        go(0, 0.0)
+        val sure = BooleanArray(nf) { i -> best[i] >= 0 && (cost[i][best[i]] < ALIKE || (0 until nf).any { it != i && best[it] >= 0 && apart(it, best[it], i, best[i]) < .5 }) }
+        for (i in 0 until nf) if (!sure[i]) best[i] = -1
+        return List(nf) { i -> val f = best[i].takeIf { it >= 0 }?.let { photo[it] }?.takeIf { span(it) >= 60 }
+            Match(f?.let { val s = shape(it); InPhoto(apply(upright(s), s), it) }, best[i] < 0 && np > 0 && best.count { it >= 0 } == np) }
     }
 }

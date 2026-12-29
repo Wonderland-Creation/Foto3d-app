@@ -7,7 +7,7 @@
   4. i colori vengono dalla foto, portati alla luce del modello; solchi, umido e pori stanno nelle mappe, più fitti dove servono e mai uguali;
   5. se la bocca è aperta ci sono denti, gengive, lingua e fondo, pezzi separati.
 
-Gira insieme agli occhi (occhi.py), che gli passa i visi già trovati. L'STL non cambia. Una bocca coperta resta com'era.
+Gira insieme agli occhi (occhi.py), che gli passa i visi già trovati. Sul telefono lo stesso lavoro lo fa RealMouth.kt: chi cambia una misura qui la cambia anche là. L'STL non cambia. Una bocca coperta resta com'era.
 Misure in larghezze di bocca [W]: una bocca vera è larga 5 cm.
 """
 from __future__ import annotations
@@ -30,7 +30,9 @@ TUTTI = sorted({x for t in (BORDO, RIMA) for l in t.values() for x in l})
 NASO, MENTO = 2, 152
 CHIUSA = .030         # apertura / larghezza: sotto, le labbra si toccano
 OSTACOLO = .16        # quanto può stare più avanti del viso quello che c'è al posto della bocca: oltre è una mano, un fiore, una mascherina
-VERSIONE = 1
+GONFIA = .40          # lo stesso, se nella foto le labbra si vedono bene: è il motore che l'ha fatta gonfia
+ALTRO, NUDA = -.13, .15      # quanto le labbra sono più rosse della pelle nella foto (rossore): sotto c'è altro al posto della bocca, sopra si vedono di sicuro
+VERSIONE = 2
 
 
 # ------------------------------------------------------------------ la forma
@@ -637,8 +639,8 @@ def dipingi(P, N, T, at, g, W, ap, foto, sim, qm, rgb, seme, rif=None):
         rosso = np.median(fot[q], 0)
         # le labbra sono sempre un po' più rosse della pelle: se la luce della foto dice il contrario sbaglia la luce
         pel = lineare(np.clip(np.median(schermo(mod[pulita]).reshape(-1, 3), 0), 0, 1)) if rif is None else np.exp(rif) * lineare(np.median([rgb[y, x] / 255 for x, y in foto[1][PELLE, :2].astype(int) if 0 <= y < rgb.shape[0] and 0 <= x < rgb.shape[1]], 0))
-        for q, k in ((1, 1.16), (2, .80)):
-            rosso[q] = min(rosso[q], rosso[0] * pel[q] / max(pel[0], 1e-4) / k)
+        for q, k in ((1, 1.16), (2, .80)):                                    # guance bruciate dal sole sono bianche: conta anche la pelle attorno alla bocca
+            rosso[q] = min(rosso[q], rosso[0] * min(pel[q] / max(pel[0], 1e-4), tinta[q] / max(tinta[0], 1e-4)) / k)
         # il modello ha spesso la pelle più rossa o più gialla della foto: le labbra la seguono solo a metà
         cruda = rosso / np.exp(med0) if (med0 := rap.pop("_med", None)) is not None else rosso
         una = np.sqrt(np.maximum(rosso / rosso.mean(), 1e-4) * np.maximum(cruda / cruda.mean(), 1e-4))
@@ -747,6 +749,28 @@ def pelle_a_confronto(M, w, tri, p, foto, rgb):
         m = np.median(M.colore(k, np.full((len(k), 3), 1 / 3)), 0)
         d.append(np.log(np.maximum(lineare(m), 2e-3)) - np.log(np.maximum(lineare(np.median(z.reshape(-1, 3), 0) / 255), 2e-3)))
     return np.median(d, 0) if len(d) >= 5 else None
+
+
+ALTI = [151, 9, 108, 337, 6, 197, 195, 118, 347, 101, 330, 50, 280]      # fronte, naso e zigomi: quello che copre la bocca non ci arriva
+
+
+def rossore(foto, rgb):
+    """Quanto le labbra nella foto sono più rosse della pelle. Misurato il 29/12/2026: da -0,05 (controsole) a +0,53 su cinque bocche vere, -0,22 su un mazzo di
+    fiori. In mezzo può esserci una mano, che ha il colore della pelle: quella la dice quanto sporge."""
+    f = foto[1][:, :2]
+    r = max(1, int(np.linalg.norm(f[61] - f[291]) * .02))
+
+    def rosso(x):
+        i, j = x.astype(int)
+        if not (r <= i < rgb.shape[1] - r and r <= j < rgb.shape[0] - r):
+            return np.nan
+        c = lineare(rgb[j - r:j + r + 1, i - r:i + r + 1].reshape(-1, 3) / 255).mean(0)
+        return np.log((c[0] + .012) / (c[1] + .012))
+    pelle = np.array([rosso(f[k]) for k in ALTI])
+    labbra = np.array([rosso(f[a] * (1 - t) + f[b] * t) for l in (1, -1) for a, b in zip(BORDO[l][2:9], RIMA[l][2:9]) for t in (.3, .5, .7)])
+    if np.isfinite(pelle).sum() < 6 or np.isfinite(labbra).sum() < 21:
+        return 0.
+    return float(np.nanmedian(labbra) - np.nanmedian(pelle))
 
 
 # ------------------------------------------------------------------ dentro
@@ -909,7 +933,10 @@ def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0):
     """Rifà la bocca di un viso dentro al GLB [g]. [w], [c] = punti e triangoli del modello nella testa raddrizzata da [R]; [p] = i punti del viso lì;
     [foto] = (punti di fronte, punti in pixel) o None. Torna (rapporto o perché no, triangoli vecchi da togliere)."""
     from occhi import tri_attorno
-    if avanti > OSTACOLO:
+    r = rossore(foto, rgb) if foto is not None and rgb is not None else 0.
+    if r < ALTRO:
+        return "coperta nella foto", None
+    if avanti > (GONFIA if r > NUDA else OSTACOLO):
         return "coperta", None
     ritocco = 0.
     if foto is not None and rgb is not None:

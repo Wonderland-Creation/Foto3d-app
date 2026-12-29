@@ -664,14 +664,14 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
             }
             Hint("Il più bello da guardare: con gli occhi a strati (iride, cornea, ciglia) e la bocca vera se il computer li ha fatti. L'anteprima e i file da stampare hanno la forma sola.")
         }
-        if (remember(j.id, vm.meshVersion, vm.layeredEyes, j.status) { vm.canEyes(j.id) }) {
-            Text("Con occhi, ciglia e sopracciglia (GLB)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+        if (remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, j.status) { vm.canEyes(j.id) }) {
+            Text(if (!vm.realMouth) "Con occhi veri (GLB)" else if (!vm.layeredEyes) "Con la bocca vera (GLB)" else "Con occhi e bocca veri (GLB)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button({ vm.openEyes(j.id) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text("Apri nel visore") }
                 OutlinedButton({ vm.openEyes(j.id, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text("Invia GLB") }
             }
-            Hint("Li fa il telefono, senza rete: occhi veri con iride e cornea, ciglia e sopracciglia a peli, e gli occhiali con le lenti di vetro. Vale per i modelli con un viso, " +
-                "anche per quelli già fatti: la prima volta ci mette qualche secondo. L'anteprima e i file da stampare restano com'erano.")
+            Hint("Li fa il telefono, senza rete: occhi con iride e cornea, ciglia e sopracciglia a peli, occhiali con le lenti di vetro, e la bocca con labbra vere e, se è aperta, denti, " +
+                "gengive e lingua. Vale per i modelli con un viso, anche per quelli già fatti: la prima volta ci mette un po'. L'anteprima e i file da stampare restano com'erano.")
         }
         var reportPreview by remember(j.id) { mutableStateOf<String?>(null) }
         Button({ reportPreview = vm.reportText(j.id) }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Copia rapporto (da incollare in chat)") }
@@ -1347,11 +1347,11 @@ private fun SettingsScreen(vm: AppViewModel) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.realMouth, { vm.updateRealMouth(it) })
                 Spacer(Modifier.width(10.dp))
-                Text("Bocca vera nei modelli a colori (PC e Mac)")
+                Text("Bocca vera nei modelli a colori")
             }
-            Hint("Il motore dipinge la bocca su una superficie impastata: così le labbra hanno la forma di una bocca vera, con contorno, posa e colore della foto, i solchi e " +
-                "l'umido dove servono. Se è aperta ci sono anche denti, gengive, lingua e palato. Una bocca coperta resta com'era. Si vede nel GLB a colori originale; il modello " +
-                "da stampare non cambia. Lo fa il computer, con il server aggiornato: sui modelli fatti dal telefono non c'è ancora.")
+            Hint("Per i modelli del telefono, del PC e del Mac. Il motore dipinge la bocca su una superficie impastata: così le labbra hanno la forma di una bocca vera, con contorno, posa e colore della foto, i solchi e " +
+                "l'umido dove servono. Se è aperta ci sono anche denti, gengive, lingua e palato. Una bocca coperta (fiori, mano, mascherina) o troppo " +
+                "piccola resta com'era. Si vede nei file GLB, anche dopo Clean Studio e Statua; il modello da stampare non cambia. Sul telefono servono gli «aiuti per la forma».")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.headsPick != "no", { vm.updateHeads(if (it) "auto" else "no") })
                 Spacer(Modifier.width(10.dp))
