@@ -115,6 +115,11 @@ class FaceShapeTest {
         val shut = b.v[i] - (fit(b, hid, photo(X)).first?.v?.get(i) ?: b.v[i]); assertTrue("coperta $shut, libera $free", free > .5 * SC && shut < .6 * free)
     }
 
+    @Test fun gliOcchiVenutiAvantiNonSonoOcchiali() {
+        val f = face(body()); val g = EyeFaces.Face(f.R, f.p, f.wide, doubleArrayOf(.3, .3), DoubleArray(f.p.size) { f.p[it] - (if (it / 3 == 13) 1.0 else 0.0) }, f)
+        assertArrayEquals("quello che ha davanti si giudica prima di correggere", f.ahead, g.ahead, 0.0); assertArrayEquals("anche per bocca e naso", f.cover, g.cover, 0.0)
+    }
+
     @Test fun iPuntiRestanoScrittiNelGlb() {
         val b = body(); val fc = face(b); val (m, _) = fit(b, fc, photo(person())); val mesh = Mesh(FloatArray(b.v.size) { when (it % 3) { 0 -> m!!.v[it]; 1 -> -m!!.v[it + 1]; else -> m!!.v[it - 1] } * 1000 }, f, col)
         val now = face(Body(FloatArray(b.v.size) { m!!.v[it] * 1000 }, f, col, b.nor, b.from)); val card = FaceShape.card(now, m, "")

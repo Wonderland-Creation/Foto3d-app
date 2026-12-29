@@ -194,6 +194,36 @@ ok(not any("Fisionomia" in n for n in note) and (dati is None or uguali(O.Modell
 (si, note, _), dati = rifai(foto=False)
 ok(not any("Fisionomia" in n for n in note), "senza foto anche")
 
+# ---- quello che c'è davanti agli occhi si giudica prima della correzione: dopo stanno più avanti, e sembrerebbero dietro a un paio di occhiali
+vista_dopo = O.di_fronte
+O.di_fronte = lambda *a: (lambda v: (*v[:3], dict(v[3], sinistro=.3), v[4]))(vista_dopo(*a))
+g = O.Glb((dove / "viso.glb").read_bytes())
+Mg = O.Modello(g)
+v0 = O.visi_del_modello(Mg, None)
+_, v1, _, fatte = O.la_forma(g, Mg, v0, [((f478, f478), False)], None, lambda *a: None, True)
+O.di_fronte = vista_dopo
+ok(len(fatte) == 1 and v1[0][3]["sinistro"] == 0, "gli occhi venuti in avanti non diventano occhiali")
+
+# ---- in due, uno accanto all'altro: ognuno prende la forma del suo viso nella foto, e l'ordine non conta
+DUE = np.r_[V, V + [21, 0, 0]] * SC
+O.scrivi_colorato(dove / "due.glb", DUE, np.r_[T, T + len(V)], np.r_[col, col])
+KK = [K, K + len(V)]
+di_chi = lambda c: int(c[0] > 10.5 * SC)
+viso_di = lambda m, i: (np.eye(3), np.r_[m.v[KK[i]], m.v[KK[i][:10]]], W * SC, {"destro": 0., "sinistro": 0., "bocca": 0., "naso": 0.}, np.r_[m.v[KK[i]], m.v[KK[i][:10]]])
+O.di_fronte = lambda m, det, R, c, w: viso_di(m, di_chi(c))
+F.come_nella_foto = lambda M, w, cam, f, det, S=900: (cam.vista(w[KK[di_chi(cam.c)]]), None, None)
+altra = foto(media + 1.2 * modi[0] - 1.1 * modi[1] + .9 * modi[2] - 1.0 * modi[3], (4., -9., 0.))
+altra = np.r_[altra[:468], altra[:10]]
+insieme = []
+for o in ((0, 1), (1, 0)):
+    g = O.Glb((dove / "due.glb").read_bytes())
+    Mg = O.Modello(g)
+    insieme.append(O.la_forma(g, Mg, [viso_di(Mg, i) for i in o], [(((f478, altra)[i],) * 2, False) for i in o], None, lambda *a: None, True))
+O.di_fronte, F.come_nella_foto = vista_dopo, finta
+v2, schede2 = insieme[0][0].v, insieme[0][2]
+ok(all(x["prima_dopo_foto"] for x in schede2) and max(x["esito"]["dopo"] / x["esito"]["prima"] for x in schede2) < .6, "in due: " + ", ".join(f"{x['esito']['prima']:.4f} → {x['esito']['dopo']:.4f}" for x in schede2))
+ok(np.abs(insieme[1][0].v - v2).max() < .02 * W * SC and np.abs((v2[len(V):] - DUE[len(V):]) - (v2[:len(V)] - DUE[:len(V)])).max() > .01 * W * SC, "ognuno la sua forma, in qualunque ordine")
+
 # ---- un pezzo girato e ingrandito nel file: il posto e le normali restano giusti
 g = O.Glb((dove / "viso.glb").read_bytes())
 G = F.ruota(np.radians([20, 0, 90]))

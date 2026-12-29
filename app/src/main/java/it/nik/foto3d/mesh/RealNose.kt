@@ -426,7 +426,7 @@ internal object RealNose {
      *  [lips] = il bordo del rosso come lo farà la bocca, se si rifà anche lei; [shut] = quanto resta aperta una narice che nella foto la punta copre; [flat] = se spianare la rampa sotto al naso (non quando la pelle nuova si cuce alla vecchia: lì devono combaciare). */
     fun build(m: NoseMold, b: Body, w: FloatArray, fc: EyeFaces.Face, photo: Pixels?, ph: EyeFaces.InPhoto?, sharp: ((FloatArray, FloatArray) -> FloatArray)?, worn: BooleanArray, tag: String, seed: Long, lips: DoubleArray? = null, shut: Double = SHUT, flat: Boolean = true): Pair<Made?, String> {
         val p = fc.p; val R = fc.R; if (ph != null && photo != null && redder(ph.px, photo) < OTHER) return null to "coperto nella foto"
-        if (ahead(p, fc.expect) > COVER) return null to "coperto"
+        if (fc.cover[1] > COVER) return null to "coperto"
         val qm = p.copyOf(); var cam: Camera? = null
         if (ph != null && EyeFaces.finite(p, WINGS[0], WINGS[1], TIP)) { cam = Camera(p, ph.px, hypot(p[WINGS[0] * 3] - p[WINGS[1] * 3], p[WINGS[0] * 3 + 1] - p[WINGS[1] * 3 + 1])); for (k in 0 until 468) cam.model(ph.px[k * 3].toDouble(), ph.px[k * 3 + 1].toDouble(), p[k * 3 + 2]).copyInto(qm, k * 3) }
         // dove devono andare i punti: la foto se il viso guarda avanti, il modello se nella foto è girato (lì la punta del naso copre un lato)

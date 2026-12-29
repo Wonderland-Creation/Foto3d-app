@@ -214,8 +214,8 @@ internal object FaceShape {
         val hidden = ArrayList<DoubleArray>()    // occhi coperti da occhiali: centro e raggio
         for (l in 0..1) if (fc.ahead[l] > EyeGlasses.AHEAD) { val a = EyeFaces.UP[l][0]; val c = EyeFaces.UP[l][8]; hidden.add(doubleArrayOf((Y[a * 3] + Y[c * 3]) / 2, (Y[a * 3 + 1] + Y[c * 3 + 1]) / 2, 1.15 * dist(a, c))) }
         val shut = ArrayList<DoubleArray>()      // bocca o naso dietro a una mano, un fiore, una mascherina
-        if (RealMouth.ahead(fc.p, fc.expect) > .22) shut.add(doubleArrayOf(Y[13 * 3], Y[13 * 3 + 1], 1.1 * dist(61, 291)))
-        if (RealNose.ahead(fc.p, fc.expect) > .26) shut.add(doubleArrayOf(Y[2 * 3], Y[2 * 3 + 1], 1.2 * dist(129, 358)))
+        if (fc.cover[0] > .22) shut.add(doubleArrayOf(Y[13 * 3], Y[13 * 3 + 1], 1.1 * dist(61, 291)))
+        if (fc.cover[1] > .26) shut.add(doubleArrayOf(Y[2 * 3], Y[2 * 3 + 1], 1.2 * dist(129, 358)))
         fun out(x: Double, y: Double, a: List<DoubleArray>) = if (a.all { hypot(x - it[0], y - it[1]) > it[2] }) 1.0 else 0.0
         // ---- di lato: ogni punto dov'è nella foto (e un po' dove lo vuole la forma, che non balla)
         val D = DoubleArray(468 * 3); val weight = DoubleArray(468); val from = DoubleArray(468 * 3)

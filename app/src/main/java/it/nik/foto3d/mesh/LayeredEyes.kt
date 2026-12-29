@@ -137,7 +137,7 @@ object LayeredEyes {
                     else {
                         // chi gli sta accanto si è mosso un filo anche lui
                         fun carried(o: EyeFaces.Face, p: DoubleArray): DoubleArray { val q = DoubleArray(p.size); for (i in 0 until p.size / 3) { val t = EyeFaces.back(o.R, p[i * 3], p[i * 3 + 1], p[i * 3 + 2]); x.move(t, 0); for (r in 0..2) q[i * 3 + r] = o.R[r * 3] * t[0] + o.R[r * 3 + 1] * t[1] + o.R[r * 3 + 2] * t[2] }; return q }
-                        for (k in now.indices) now[k] = if (k == nv) g else now[k].let { EyeFaces.Face(it.R, carried(it, it.p), it.wide, it.ahead, carried(it, it.expect)) }
+                        for (k in now.indices) now[k] = if (k == nv) EyeFaces.Face(g.R, g.p, g.wide, g.ahead, g.expect, f) else now[k].let { EyeFaces.Face(it.R, carried(it, it.p), it.wide, it.ahead, carried(it, it.expect), it) }
                         b = nb; m = x; made.add(x)
                     }
                 }

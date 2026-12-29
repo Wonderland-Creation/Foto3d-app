@@ -387,7 +387,7 @@ internal object RealMouth {
     /** La bocca di un viso: i pezzi nuovi e i triangoli vecchi da togliere, oppure perché no. [w] = i punti del modello girati come il viso; [groove] = se il filtro lo deve fare lei. */
     fun build(m: MouthMold, b: Body, w: FloatArray, fc: EyeFaces.Face, photo: Pixels?, seen: EyeFaces.InPhoto?, sharp: ((FloatArray, FloatArray) -> FloatArray)?, tag: String, seed: Long, nose: RealNose.Zone? = null, groove: Boolean = nose == null): Pair<Made?, String> {
         val p = fc.p; val R = fc.R
-        val far = ahead(p, fc.expect); val red = if (seen != null && photo != null) MouthPhoto.redder(seen.px, photo) else 0.0
+        val far = fc.cover[0]; val red = if (seen != null && photo != null) MouthPhoto.redder(seen.px, photo) else 0.0
         if (red < MouthPhoto.HIDDEN) return null to "coperta nella foto"
         if (far > (if (red > MouthPhoto.PLAIN) SWOLLEN else COVER)) return null to "coperta (sporge %.2f)".format(java.util.Locale.ROOT, far)
         val ph = if (seen != null && photo != null) MouthPhoto.refine(seen, photo) else null

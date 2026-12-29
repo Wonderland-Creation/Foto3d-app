@@ -1423,7 +1423,7 @@ def la_forma(g, M, visi, chi, det, fase, correggere):
                     for k, (Ra, pa, la, av, at) in enumerate(visi):      # chi gli sta accanto si è mosso un filo anche lui
                         if k != nv:
                             visi[k] = (Ra, porta(pa @ Ra) @ Ra.T, la, av, porta(at @ Ra) @ Ra.T)
-                    visi[nv] = nuovo
+                    visi[nv] = (*nuovo[:3], avanti, nuovo[4])       # quello che ha davanti si giudica prima: dopo gli occhi stanno più avanti, e sembrerebbero occhiali
                     corrette.append(fis.parole(misure))
         s = {} if finto else fis.scheda(visi[nv][1], visi[nv][0])
         schede.append(dict(s, esito=esito, **({"prima_dopo_foto": misure} if misure else {})))

@@ -178,8 +178,13 @@ internal object EyeFaces {
     val BROW_LOW = arrayOf(intArrayOf(46, 53, 52, 65, 55), intArrayOf(276, 283, 282, 295, 285))
 
     /** [R] raddrizza la testa; [p] i punti nella testa raddrizzata; [ahead] quanto sporge quello che c'è al posto di ogni occhio (in larghezze
-     *  d'occhio); [expect] dove starebbero i punti secondo la forma del viso, anche sotto gli occhiali. */
-    class Face(val R: DoubleArray, val p: DoubleArray, val wide: Double, val ahead: DoubleArray, val expect: DoubleArray)
+     *  d'occhio); [expect] dove starebbero i punti secondo la forma del viso, anche sotto gli occhiali.
+     *  [was] = lo stesso viso prima di correggerne la forma: quello che ha davanti si giudica lì, perché dopo gli occhi stanno più avanti e sembrerebbero occhiali. */
+    class Face(val R: DoubleArray, val p: DoubleArray, val wide: Double, ahead: DoubleArray, val expect: DoubleArray, was: Face? = null) {
+        val ahead: DoubleArray = was?.ahead ?: ahead
+        /** Lo stesso per bocca e naso. */
+        val cover: DoubleArray by lazy { was?.cover ?: doubleArrayOf(RealMouth.ahead(p, expect), RealNose.ahead(p, expect)) }
+    }
 
     /** Un viso della foto: [flat] visto di fronte, [px] in pixel. */
     class InPhoto(val flat: DoubleArray, val px: FloatArray)
