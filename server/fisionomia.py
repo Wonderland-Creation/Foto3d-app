@@ -326,7 +326,7 @@ def correggi(M, R, p, f, det, avanti=None):
             P = g(P)
         return P @ R
     X2 = cam.torna(v[0])
-    rap.update(dopo=dopo, profondita=len(passi) > 1, misure=confronta(X0, X2, cam.torna(meta)))
+    rap.update(dopo=dopo, profondita=len(passi) > 1, misure=confronta(X, X2, cam.torna(meta)))      # X, non X0: un punto che non si vede non è zero, e la mascella usciva «più larga del 99%»
     return spostato(M, w2 @ R), rap, porta
 
 

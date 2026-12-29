@@ -226,7 +226,7 @@ internal object EyeParts {
         val pink = floatArrayOf(1.03f, .86f, .83f); val inA = floatArrayOf(.86f, .74f, .72f); val inB = floatArrayOf(.90f, .70f, .67f)
         for (k in 0 until nn) {
             val odd = smooth((sqrt((0..2).sumOf { (live[it][k] - tone[it]).toDouble().pow(2) }) - .07) / .14)        // il bianco, le ciglia e i contorni dipinti dal motore non si allargano sulla palpebra
-            val q1 = (smooth((.16 - s[k]) / .09) * (.35 + .65 * odd)).toFloat()
+            val q1 = max(smooth((.16 - s[k]) / .09) * (.35 + .65 * odd), smooth((.20 - s[k]) / .05) * odd).toFloat()      // il contorno nero del motore sta anche più in là
             val q2 = (smooth((.030 - abs(s[k] - .004)) / .026) * .55).toFloat()
             val nose = smooth(((x0 + st * (k % n) - cx) * (if (l == 0) 1 else -1) / L - .30) / .10).toFloat()               // la caruncola è solo verso il naso
             val q3 = smooth(-s[k] / .03).toFloat()

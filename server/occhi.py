@@ -1018,7 +1018,7 @@ def palpebre(M: Modello, w, tri, lato, su, giu, ir, viso_z):
     tinta = np.median(col[pulito & (s > .10) & (s < .30)], 0)
     viva = membrana(np.where(fuori[..., None], col, 0), fuori)
     strano = liscio((np.linalg.norm(viva - tinta, axis=2) - .07) / .14)       # il bianco, le ciglia e i contorni dipinti dal motore non si allargano sulla palpebra
-    q = (liscio((.16 - s) / .09) * (.35 + .65 * strano))[..., None]
+    q = np.maximum(liscio((.16 - s) / .09) * (.35 + .65 * strano), liscio((.20 - s) / .05) * strano)[..., None]      # il contorno nero del motore sta anche più in là
     viva = viva * (1 - q) + tinta * q
     rosa = np.clip(tinta * [1.03, .86, .83], 0, 1)
     q = (liscio((.030 - np.abs(s - .004)) / .026) * .55)[..., None]
@@ -1074,7 +1074,7 @@ def tornio(prof, ru, n=128):
     return V, np.r_[np.c_[p, p + 1, q], np.c_[p + 1, q + 1, q]], U
 
 
-VERSIONE = 10         # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
+VERSIONE = 11         # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
 PUPILLA = .36         # raggio della pupilla / raggio dell'iride
 
 
