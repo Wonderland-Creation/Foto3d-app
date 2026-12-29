@@ -56,7 +56,7 @@ for _u in (sys.stdout, sys.stderr):      # con la finestra nascosta Windows scri
         _u.reconfigure(errors="replace")
     except (AttributeError, ValueError):
         pass
-VERSIONE = "2026.12.29.6"
+VERSIONE = "2026.12.29.7"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -404,6 +404,7 @@ async def create(
     occhi: str = Form("auto"),      # «no» = gli occhi del modello a colori restano come li dipinge il motore; «auto» = come dice config.json
     bocca: str = Form("auto"),      # lo stesso per la bocca
     naso: str = Form("auto"),       # e per il naso
+    viso_stampa: str = Form("auto"),     # «si» = naso, bocca e occhi veri anche dentro a STL e 3MF; «auto» = come dice config.json (di serie no)
     colori: str = Form("no"),       # «si» = colori dalle foto, se il motore non li dà già (l'app del telefono se li fa da sola)
     chiave: str = Form(""),         # uguale quando l'app ripete un invio di cui non ha avuto risposta: il lavoro è lo stesso, non un doppione
 ):
@@ -442,6 +443,7 @@ async def create(
         "occhi": None if (o := occhi.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "bocca": None if (o := bocca.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "naso": None if (o := naso.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
+        "viso_stampa": None if (o := viso_stampa.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "step": "In coda", "progress": 0.0,
         "gpu": "no" if gpu.strip().lower() in ("no", "off", "false", "0") else "auto",
         # «si» = chieste apposta, valgono anche dove di serie sono spente; «auto» = come dice config.json
@@ -704,9 +706,10 @@ banchi = officina.installa(app, CFG, ENGINES, JOBS.parent / "officina", lavoro_p
 
 @app.post("/api/jobs/{jid}/rifai")
 async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), colori: str = Form("no"), viste: str = Form(""), occhi: str = Form(""),
-                bocca: str = Form(""), naso: str = Form(""), files: list[UploadFile] = File([])):
+                bocca: str = Form(""), naso: str = Form(""), viso_stampa: str = Form(""), files: list[UploadFile] = File([])):
     """Sul modello già pronto, che resta se qualcosa va storto: teste a parte, mani a parte, colori dalle foto (con altre foto, se arrivano).
-    [occhi], [bocca], [naso] = «si» o «no»: rimette o toglie gli occhi a strati, la bocca vera o il naso vero, dal modello a colori."""
+    [occhi], [bocca], [naso] = «si» o «no»: rimette o toglie gli occhi a strati, la bocca vera o il naso vero, dal modello a colori;
+    [viso_stampa] = li mette o li toglie dal modello da stampare."""
     j = jobs.get(jid)
     if not j or not j.get("result"):
         raise HTTPException(404, "Questo lavoro non ha ancora un modello")
@@ -731,6 +734,8 @@ async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), color
         j["bocca"] = bocca == "si"
     if naso in ("si", "no"):
         j["naso"] = naso == "si"
+    if viso_stampa in ("si", "no"):
+        j["viso_stampa"] = viso_stampa == "si"
     j["azione"] = {"teste": teste == "si", "mani": mani == "si", "colori": colori == "si" or bool(files)}
     j.pop("ferma", None)
     j.update(status="queued", step="In coda", progress=0.0)
@@ -1095,8 +1100,8 @@ def senza_lastra(jid, c, d, mesh):
 
 
 def occhi_su(j, r) -> list:
-    """Il modello a colori da guardare: pelle senza puntini, occhi a strati (occhi.py), bocca e naso veri (bocca.py, naso.py). Il modello da stampare non cambia.
-    Torna gli avvisi."""
+    """Il modello a colori da guardare: pelle senza puntini, occhi a strati (occhi.py), bocca e naso veri (bocca.py, naso.py). Quello da stampare è a parte
+    (viso_in_stampa). Torna gli avvisi."""
     d, strati, bocca, naso = jdir(j["id"]), j.get("occhi"), j.get("bocca"), j.get("naso")
     dst, fatto, note = d / "modello_colori.glb", d / "occhi.glb", d / "occhi.json"
     if "modello_colori.glb" not in r["files"]:
@@ -1134,8 +1139,41 @@ def occhi_su(j, r) -> list:
         return avvisi + [f"Occhi, naso e bocca non riusciti ({str(e)[:120]}): resta il modello a colori del motore"]
 
 
+def viso_in_stampa(j):
+    """Chi mette naso, bocca e occhi veri dentro al modello da stampare (viso_stampa.py), per post.finish; None se non è acceso."""
+    acceso = CFG.get("viso_in_stampa", False) if j.get("viso_stampa") is None else j["viso_stampa"]
+    parti = {k: CFG.get(c, True) if j.get(k) is None else j[k] for k, c in (("occhi", "occhi_a_strati"), ("bocca", "bocca_vera"), ("naso", "naso_vero"))}
+    if not acceso or not any(parti.values()):
+        return None
+
+    def viso(m, T):
+        d = jdir(j["id"])
+        try:
+            import viso_stampa
+            if (why := viso_stampa.manca(CFG)):
+                return m, [f"Naso, bocca e occhi nella stampa saltati: {why}"]
+
+            def dillo(t, p):
+                vivo(j["id"])
+                if j["status"] == "running":
+                    j.update(step=t, beat=time.time())
+            pelle = next((c for c in (d / "colorato.glb", d / "motore" / "colorato.glb.pronto") if c.exists()), None)
+            nuovo, nota, rap = viso_stampa.fondi(CFG, m, prepare_photo(d / j["inputs"][j["main"]]), d / "viso_stampa", viso_stampa.colori_su(m, pelle, T), dillo, **parti)
+            (d / "viso_stampa" / "rapporto.json").write_text(json.dumps(rap, ensure_ascii=False, indent=1), encoding="utf-8")
+            if nuovo is None:
+                return m, [f"Naso, bocca e occhi nella stampa: {nota}. Resta la forma del motore"]
+            return nuovo, [nota]
+        except Exception as e:
+            if j.get("ferma"):
+                raise
+            import traceback
+            traceback.print_exc()
+            return m, [f"Naso, bocca e occhi nella stampa non riusciti ({str(e)[:120]}): resta la forma del motore"]
+    return viso
+
+
 def rifinisci(j):
-    r = post.finish(jdir(j["id"]), j["params"], j.get("raw", "grezzo.glb"), up_of(j["engine"]), post_cfg(j["engine"]))
+    r = post.finish(jdir(j["id"]), j["params"], j.get("raw", "grezzo.glb"), up_of(j["engine"]), post_cfg(j["engine"]), viso_in_stampa(j))
     r["avvisi"] = list(j.get("avvisi_teste") or []) + occhi_su(j, r) + r["avvisi"]
     if j.get("sagoma"):     # quanto la sagoma del modello è quella della foto, su 100: per scegliere fra due motori
         r["sagoma"] = j["sagoma"]

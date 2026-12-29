@@ -207,16 +207,22 @@ def flat_cut(m: trimesh.Trimesh, cut: float, warn: list) -> trimesh.Trimesh:
     return out
 
 
-def finish(d: Path, p: dict, raw: str = "grezzo.glb", up: str = "y", cfg: dict | None = None) -> dict:
+def finish(d: Path, p: dict, raw: str = "grezzo.glb", up: str = "y", cfg: dict | None = None, viso=None) -> dict:
+    """[viso](modello, T) = chi rifà naso, bocca e occhi nel modello finito (viso_stampa.py): torna (modello, avvisi). T porta dal posto del grezzo a quello del modello finito."""
     cfg = cfg or {}
     m = load(d / raw)
-    warn = []
+    warn, T = [], np.eye(4)
+
+    def muovi(A):
+        nonlocal T
+        m.apply_transform(A)
+        T = A @ T
     # glTF e i motori lavorano con Y in alto; per la stampa Z in alto
     if str(up).lower() == "y":
-        m.apply_transform(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
+        muovi(trimesh.transformations.rotation_matrix(np.pi / 2, [1, 0, 0]))
     if p["rotate"] in ROT:
         ax, deg = ROT[p["rotate"]]
-        m.apply_transform(trimesh.transformations.rotation_matrix(np.radians(deg), ax))
+        muovi(trimesh.transformations.rotation_matrix(np.radians(deg), ax))
 
     if cfg.get("togli_briciole", True):
         m = drop_crumbs(sciogli(m), warn)
@@ -239,16 +245,17 @@ def finish(d: Path, p: dict, raw: str = "grezzo.glb", up: str = "y", cfg: dict |
         warn.append(f"Nessuna quota: lato più lungo portato a {target:.0f} mm")
     # con la base piana il taglio toglie cut_mm in basso: per l'altezza si misura dopo il taglio
     if axis == 2 and p["dim_mm"] and p["flat_base"] and p["cut_mm"] > 0:
-        m.apply_scale((target + p["cut_mm"]) / ref)
+        muovi(np.diag([(target + p["cut_mm"]) / ref] * 3 + [1.0]))
     else:
-        m.apply_scale(target / ref)
+        muovi(np.diag([target / ref] * 3 + [1.0]))
 
     # appoggio: centro in XY, fondo a Z=0
     b = m.bounds
-    m.apply_translation([-(b[0][0] + b[1][0]) / 2, -(b[0][1] + b[1][1]) / 2, -b[0][2]])
+    muovi(trimesh.transformations.translation_matrix([-(b[0][0] + b[1][0]) / 2, -(b[0][1] + b[1][1]) / 2, -b[0][2]]))
 
     if p["flat_base"] and p["cut_mm"] > 0:
         m = sciogli(flat_cut(m, p["cut_mm"], warn))
+        T = trimesh.transformations.translation_matrix([0, 0, -p["cut_mm"]]) @ T
 
     mf = int(cfg.get("max_faces") or 0)
     if mf and len(m.faces) > mf:
@@ -259,6 +266,9 @@ def finish(d: Path, p: dict, raw: str = "grezzo.glb", up: str = "y", cfg: dict |
             pass
 
     m.remove_unreferenced_vertices()
+    if viso:
+        m, avv = viso(m, T)
+        warn = avv + warn
     m.export(d / "modello.stl")
     files = ["modello.stl"]
     try:

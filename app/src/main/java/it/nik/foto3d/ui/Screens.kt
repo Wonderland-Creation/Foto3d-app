@@ -673,6 +673,13 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
             Hint("Li fa il telefono, senza rete: occhi con iride e cornea, ciglia e sopracciglia a peli, occhiali con le lenti di vetro, il naso con le narici cave, e la bocca con labbra vere e, se è aperta, denti, " +
                 "gengive e lingua. Vale per i modelli con un viso, anche per quelli già fatti: la prima volta ci mette un po'. L'anteprima e i file da stampare restano com'erano.")
         }
+        remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, vm.realNose, j.status, j.stats) { vm.facePrinted(j.id) }?.let { on ->
+            Text("${vm.faceParts.replaceFirstChar { it.uppercase() }} nella stampa (STL e 3MF)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
+            OutlinedButton({ vm.setFacePrint(j.id, !on) }, Modifier.fillMaxWidth(), enabled = !vm.exportBusy) { Text(if (on) "Togli dal modello da stampare" else "Fondi nel modello da stampare") }
+            Hint(if (on) "L'anteprima, l'STL e il 3MF hanno il viso rifatto, in un pezzo solo. Se non ti piace, togliendolo torna la forma di prima."
+                else "Cambia la forma, non solo i colori: narici cave, labbra vere (coi denti se la bocca è aperta), palpebre e occhi in rilievo con l'iride incisa, fusi in un pezzo solo e chiuso. " +
+                    "Rende sui busti e sulle teste; su una figura intera il viso è troppo piccolo per vedersi. Ci mette un minuto o due, e si può togliere.")
+        }
         var reportPreview by remember(j.id) { mutableStateOf<String?>(null) }
         Button({ reportPreview = vm.reportText(j.id) }, Modifier.fillMaxWidth().padding(top = 6.dp)) { Text("Copia rapporto (da incollare in chat)") }
         reportPreview?.let { txt ->
@@ -1343,7 +1350,7 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint("Per i modelli del telefono, del PC e del Mac. Il motore dipinge gli occhi su una superficie impastata: così diventano veri, con l'iride " +
                 "incassata sotto la cornea trasparente, la pupilla, le palpebre, le ciglia e le sopracciglia a peli; forma, colore e sguardo vengono dalla foto. Gli occhiali hanno " +
                 "lenti di vetro con la tinta della foto, e sotto gli occhi ci sono. Occhi chiusi o troppo piccoli restano com'erano. Si vedono nei file GLB, anche dopo Clean Studio e " +
-                "Statua; il modello da stampare non cambia. Sul telefono servono gli «aiuti per la forma».")
+                "Statua; nel modello da stampare solo con l'interruttore qui sotto. Sul telefono servono gli «aiuti per la forma».")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.realNose, { vm.updateRealNose(it) })
                 Spacer(Modifier.width(10.dp))
@@ -1351,7 +1358,7 @@ private fun SettingsScreen(vm: AppViewModel) {
             }
             Hint("Per i modelli del telefono, del PC e del Mac. Il motore fa la punta tonda e dipinge le narici di scuro: così punta, ali e dorso hanno la forma di un naso vero, larghi e storti come nella foto, " +
                 "le narici sono cave, ognuna aperta come nella foto, e i pori sono più larghi e lucidi sulla punta e sulle ali. Un naso coperto (mano, mascherina) o visto troppo di lato " +
-                "resta com'era. Si vede nei file GLB, anche dopo Clean Studio e Statua; il modello da stampare non cambia. Sul telefono servono gli «aiuti per la forma».")
+                "resta com'era. Si vede nei file GLB, anche dopo Clean Studio e Statua; nel modello da stampare solo con l'interruttore qui sotto. Sul telefono servono gli «aiuti per la forma».")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.realMouth, { vm.updateRealMouth(it) })
                 Spacer(Modifier.width(10.dp))
@@ -1359,7 +1366,15 @@ private fun SettingsScreen(vm: AppViewModel) {
             }
             Hint("Per i modelli del telefono, del PC e del Mac. Il motore dipinge la bocca su una superficie impastata: così le labbra hanno la forma di una bocca vera, con contorno, posa e colore della foto, i solchi e " +
                 "l'umido dove servono. Se è aperta ci sono anche denti, gengive, lingua e palato. Una bocca coperta (fiori, mano, mascherina) o troppo " +
-                "piccola resta com'era. Si vede nei file GLB, anche dopo Clean Studio e Statua; il modello da stampare non cambia. Sul telefono servono gli «aiuti per la forma».")
+                "piccola resta com'era. Si vede nei file GLB, anche dopo Clean Studio e Statua; nel modello da stampare solo con l'interruttore qui sotto. Sul telefono servono gli «aiuti per la forma».")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.facePrint, { vm.updateFacePrint(it) }, enabled = vm.layeredEyes || vm.realNose || vm.realMouth)
+                Spacer(Modifier.width(10.dp))
+                Text("Anche nel modello da stampare")
+            }
+            Hint("Le parti accese qui sopra vengono fuse anche nella forma di STL e 3MF, in un pezzo solo e chiuso: narici cave ma poco profonde, labbra vere (coi denti attaccati se la bocca è aperta), " +
+                "palpebre e occhi in rilievo con l'iride incisa; niente ciglia né cornee, che una stampante non può fare. Rende sui busti e sulle teste; su una figura intera il viso è troppo piccolo " +
+                "per vedersi. Vale dai prossimi modelli; su quelli già fatti si mette, o si toglie, da Esporta.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.headsPick != "no", { vm.updateHeads(if (it) "auto" else "no") })
                 Spacer(Modifier.width(10.dp))

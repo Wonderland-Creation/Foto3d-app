@@ -125,7 +125,7 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   vetro con la tinta della foto e l'occhio si fa sotto; se invece il motore al posto della lente ha fatto un bozzo color pelle, e la foto dice che lì c'è un occhio, il bozzo
   si toglie. Occhi chiusi, coperti da altro o troppo piccoli restano com'erano. L'app fa lo stesso da sola
   sui modelli del telefono (`LayeredEyes.kt`). Con più persone nella foto, chi è chi lo dicono la forma del viso, il posto che ha accanto agli altri e da che
-  parte guardava la macchina: chi china la testa o è mezzo nascosto si ritrova, un viso finto fra i capelli no. STL e 3MF non cambiano. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
+  parte guardava la macchina: chi china la testa o è mezzo nascosto si ritrova, un viso finto fra i capelli no. In STL e 3MF ci va solo con `viso_stampa`. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
   `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `occhi=si` o `no`. La pelle tolta resta nel file in una mesh che nessun nodo usa
   (`extras.foto3d = "prima"`): Clean Studio e l'app la rimettono al suo posto quando serve una superficie sola, e dopo la pulizia gli occhi tornano nel GLB.
 - `bocca.py`: **bocca vera** nel modello a colori, nello stesso giro degli occhi (circa 6 secondi in più). La forma è quella media di scansioni vere (`bocca.bin`, da
@@ -133,15 +133,22 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   contorno di MediaPipe si corregge guardando dove la foto diventa più rossa. Colore e chiaroscuro vengono dalla foto alla luce del modello; solchi, pori e umido stanno
   nelle mappe. Se è aperta ci sono denti uno per uno, gengive, lingua, palato e fondo. Una bocca coperta (fiori, mano, mascherina) resta com'era: lo dicono quanto
   sporge e il colore nella foto. L'app fa lo stesso da sola sui modelli del telefono (`RealMouth.kt`, `MouthShape.kt`, `MouthPhoto.kt`): chi cambia una misura qui la cambia
-  anche là, e `app/src/main/assets/bocca/bocca.bin` dev'essere una copia di `bocca.bin`. STL e 3MF non cambiano. Si spegne con `"bocca_vera": false` in config.json, per un lavoro con `bocca=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `bocca=si` o `no`.
+  anche là, e `app/src/main/assets/bocca/bocca.bin` dev'essere una copia di `bocca.bin`. In STL e 3MF ci va solo con `viso_stampa`. Si spegne con `"bocca_vera": false` in config.json, per un lavoro con `bocca=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `bocca=si` o `no`.
 - `naso.py`: **naso vero** nel modello a colori, nello stesso giro di occhi e bocca (circa 8 secondi in più) e prima della bocca, che si ferma dove comincia lui. La forma è
   quella media di scansioni vere (`naso.bin`, da ICT-FaceKit: dorso, punta, ali, columella e due narici cave) con le forme che può prendere: i punti del viso dicono dove
   stanno ali, punta e narici, la superficie del modello quanto sporgono. Il naso sporge, quindi prima si ricava da dove è stata scattata la foto: senza, punta e narici
   finivano un paio di millimetri più su. L'apertura di ogni narice si legge nella foto, una per una; se lì si vede pelle vuol dire che la punta la copre, e si chiude. Dalla
   foto si prende il disegno della pelle, non la luce: mezzo naso in ombra non lascia macchie. I baffi arrivano fino alla base del naso, e la rampa che i motori del telefono fanno dal labbro alla punta si spiana. I triangoli grandi della pelle vecchia si tagliano lungo il bordo (`occhi.taglia`); pori, lucido e ombra dentro le
   narici stanno nelle mappe. Un naso coperto, troppo di lato o che non è di persona resta com'era. L'app fa lo stesso da sola sui modelli del telefono (`RealNose.kt`,
-  `NoseShape.kt`): chi cambia una misura qui la cambia anche là, e `app/src/main/assets/naso/naso.bin` dev'essere una copia di `naso.bin`. STL e 3MF non cambiano. Si spegne
+  `NoseShape.kt`): chi cambia una misura qui la cambia anche là, e `app/src/main/assets/naso/naso.bin` dev'essere una copia di `naso.bin`. In STL e 3MF ci va solo con `viso_stampa`. Si spegne
   con `"naso_vero": false` in config.json, per un lavoro con `naso=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `naso=si` o `no`.
+- `viso_stampa.py`: gli stessi **naso, bocca e occhi dentro al modello da stampare** (STL, 3MF e `modello.glb`), da 25 a 40 secondi in più. Di serie è **spento**, perché cambia la forma
+  delle stampe: si accende con `"viso_in_stampa": true` in config.json, per un lavoro con `viso_stampa=si` in `POST /api/jobs` (l'app lo manda se l'interruttore in Opzioni è acceso), e su un
+  modello già fatto con `POST /api/jobs/{id}/rifai` e `viso_stampa=si` o `no`. Le parti sono quelle accese per il modello a colori. La pelle del motore si taglia lungo il bordo della
+  parte nuova e questa si cuce al suo posto, con gli stessi punti sui due lati: resta una superficie sola, chiusa. Le narici sono cave ma si fermano a mezzo centimetro (su un naso
+  vero), in una bocca aperta denti, gengive e lingua sono attaccati al fondo, gli occhi sono in rilievo con l'iride e la pupilla incise di qualche decimo; niente ciglia, cornee e lenti,
+  che una stampante non può fare. Una parte che non si riesce a cucire resta com'era: succede coi modelli che sono un guscio bucato, e lì prima va rifatta la superficie con Clean Studio. Il perché sta in `viso_stampa/rapporto.json` nella cartella del lavoro. Il calcolo è codice dell'app
+  (`PrintFace.kt` e `MeshSeam.kt`, dentro `pc/rifinitura.jar`): quando gli servono i visi di un'immagine li chiede a MediaPipe di qui (`officina.esegui`, `visi=`).
 - `facce.py`: via i puntini scuri dalla pelle di TRELLIS.2. Il motore fa un guscio a due pareti distanti pochi decimi e dove si toccano la normale è quella della parete
   interna; si rifanno solo quelle sbagliate, senza spostare niente.
 - `stampa.py`: preparazione alla stampa, `POST /api/officina/{id}/stampa` con `che` = `teste` (staccate col perno, gioco 0,2 mm),

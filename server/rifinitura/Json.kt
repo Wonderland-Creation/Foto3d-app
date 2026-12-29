@@ -1,9 +1,10 @@
 package org.json
 
-/** Il poco di org.json (che su Android c'è già) che serve all'app sul PC: HeadFit.kt ci legge l'intestazione della testa deformabile. */
+/** Il poco di org.json (che su Android c'è già) che serve all'app sul PC: HeadFit.kt ci legge l'intestazione della testa deformabile, MoldFile quella degli stampi di naso e bocca. */
 class JSONObject internal constructor(private val m: Map<String, Any?>) {
     @Suppress("UNCHECKED_CAST") constructor(s: String) : this(Lettore(s).valore() as Map<String, Any?>)
     fun getInt(k: String): Int = (m.getValue(k) as Number).toInt()
+    fun getDouble(k: String): Double = (m.getValue(k) as Number).toDouble()
     fun getString(k: String): String = m.getValue(k).toString()
     fun getJSONArray(k: String): JSONArray = JSONArray(m.getValue(k) as List<*>)
     @Suppress("UNCHECKED_CAST") fun getJSONObject(k: String): JSONObject = JSONObject(m.getValue(k) as Map<String, Any?>)
@@ -13,6 +14,7 @@ class JSONArray internal constructor(private val l: List<*>) {
     fun length(): Int = l.size
     fun getString(i: Int): String = l[i].toString()
     fun getInt(i: Int): Int = (l[i] as Number).toInt()
+    fun getDouble(i: Int): Double = (l[i] as Number).toDouble()
     fun getJSONArray(i: Int): JSONArray = JSONArray(l[i] as List<*>)
 }
 
