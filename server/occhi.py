@@ -1,4 +1,5 @@
 """Occhi a strati, e bocca e naso veri (bocca.py, naso.py), sul modello a colori (GLB): il motore li dipinge su una superficie impastata, qui si rifanno come sono.
+Prima di tutto il viso prende le proporzioni di quello della foto (fisionomia.py): i pezzi nuovi si posano su un viso già giusto.
 
   1. il modello a colori si guarda da più lati e MediaPipe trova i visi; la testa si raddrizza, così si lavora di fronte;
   2. la forma delle palpebre, lo sguardo e il colore dell'iride vengono dalla foto (che è più nitida), messi sugli angoli degli occhi del modello;
@@ -173,6 +174,14 @@ class Glb:
         vecchia = dict(p, attributes=dict(p["attributes"]), indices=self.accessorio(f[via].astype("<u4").ravel(), "SCALAR", 5125, 34963))
         self.j["meshes"].append(dict(name="Pelle di prima", primitives=[vecchia], extras={"foto3d": PRIMA, "matrice": self.mondo[id(p)].T.ravel().tolist()}))
         p["indices"] = self.accessorio(f[~via].astype("<u4").ravel(), "SCALAR", 5125, 34963)
+
+    def sposta(self, p: dict, v: np.ndarray, n: np.ndarray):
+        """I vertici della primitiva [p] vanno in [v], con le normali [n] (tutti e due nel mondo). Le altre primitive restano com'erano, anche se dividevano i dati."""
+        A = self.mondo[id(p)]
+        n = n @ A[:3, :3]
+        p["attributes"] = dict(p["attributes"], POSITION=self.accessorio(((v - A[:3, 3]) @ np.linalg.inv(A[:3, :3]).T).astype("<f4"), "VEC3", 5126, 34962, True),
+                               NORMAL=self.accessorio((n / np.maximum(np.linalg.norm(n, axis=1, keepdims=True), 1e-20)).astype("<f4"), "VEC3", 5126, 34962))
+        p["attributes"].pop("TANGENT", None)
 
     def compatta(self):
         """Via i dati che nessuno usa più (i vertici e gli indici riscritti): il file raddoppiava."""
@@ -449,27 +458,27 @@ def visi_del_modello(M: Modello, det) -> list:
                 trovati.append([c, w, sg, dritto])
             elif dritto > vicino[3]:
                 vicino[:] = [c, w, sg, dritto]
-    out = []
-    for c, w, R, dritto in trovati:
-        if dritto < .5:
-            continue
-        buono = None
-        for _ in range(2):        # la seconda volta la testa è già dritta
-            cc = R @ c
-            im, z, o, k = M.vista(R, cc[:2], 1.7 * w, 1100, 2_500_000)
-            f = det(im)
-            if not f:
-                break
-            p = min(f, key=lambda p: np.hypot(*(p[:, :2].mean(0) - 550)))
-            q = nel_modello(p, z, o, k)
-            buono = (R, q, largo(p) / k, stacco(p, q), attesi(p, q))
-            R2 = raddrizza(q @ R)
-            if not np.isfinite(R2).all() or np.trace(R2 @ R.T) > 2.996:
-                break
-            c, R = np.nanmedian(q @ R, 0), R2
-        if buono:
-            out.append(buono)
-    return out
+    return [v for v in (di_fronte(M, det, R, c, w) for c, w, R, dritto in trovati if dritto >= .5) if v]
+
+
+def di_fronte(M: Modello, det, R, c, w):
+    """Il viso che sta attorno a [c] (nel mondo), largo circa [w], raddrizzato da [R]: come lo dà visi_del_modello, o None."""
+    from teste import largo
+    buono = None
+    for _ in range(2):        # la seconda volta la testa è già dritta
+        cc = R @ c
+        im, z, o, k = M.vista(R, cc[:2], 1.7 * w, 1100, 2_500_000)
+        f = det(im)
+        if not f:
+            break
+        p = min(f, key=lambda p: np.hypot(*(p[:, :2].mean(0) - 550)))
+        q = nel_modello(p, z, o, k)
+        buono = (R, q, largo(p) / k, stacco(p, q), attesi(p, q))
+        R2 = raddrizza(q @ R)
+        if not np.isfinite(R2).all() or np.trace(R2 @ R.T) > 2.996:
+            break
+        c, R = np.nanmedian(q @ R, 0), R2
+    return buono
 
 
 SIMILE = .075         # quanto può essere diversa, in larghezze di viso, la forma dello stesso viso nella foto e sul modello
@@ -973,7 +982,7 @@ def tornio(prof, ru, n=128):
     return V, np.r_[np.c_[p, p + 1, q], np.c_[p + 1, q + 1, q]], U
 
 
-VERSIONE = 8          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
+VERSIONE = 9          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
 PUPILLA = .36         # raggio della pupilla / raggio dell'iride
 
 
@@ -1343,13 +1352,14 @@ def taglia(M, R, w, via, zone):
 
 def gia_fatti(dati: bytes) -> bool:
     try:
-        return any((n.get("extras") or {}).get("foto3d") == SEGNO for n in Glb(dati).j.get("nodes", []))
+        j = Glb(dati).j
+        return any((n.get("extras") or {}).get("foto3d") == SEGNO for n in j.get("nodes", [])) or any("foto3d_viso" in (s.get("extras") or {}) for s in j.get("scenes", []))
     except Exception:
         return False
 
 
 def che_cosa(dati: bytes) -> tuple[bool, bool, bool]:
-    """(ci sono già gli occhi a strati, c'è già la bocca vera, c'è già il naso vero)"""
+    """(ci sono già gli occhi a strati, c'è già la bocca vera, c'è già il naso vero). La fisionomia non si chiede: sta nei vertici, e ci resta."""
     try:
         nomi = [n.get("name", "") for n in Glb(dati).j.get("nodes", []) if (n.get("extras") or {}).get("foto3d") == SEGNO]
     except Exception:
@@ -1357,9 +1367,10 @@ def che_cosa(dati: bytes) -> tuple[bool, bool, bool]:
     return tuple(any(n.startswith(x) for n in nomi) for x in ("Occhio", "Labbra", "Naso"))
 
 
-def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia=True, det=None, strati=True, con_bocca=True, con_naso=True) -> tuple[bool, list, list]:
-    """Mette gli occhi a strati ([strati]), la bocca vera ([con_bocca]) e il naso vero ([con_naso]) nel GLB a colori [entra] e scrive [esce]. [foto] = la foto principale (percorso),
-    facoltativa. Senza niente restano solo le normali sbagliate della pelle (facce.py). Torna (cambiato qualcosa, avvisi, rapporto); se non è cambiato niente [esce] non si scrive."""
+def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia=True, det=None, strati=True, con_bocca=True, con_naso=True,
+          con_forma=True) -> tuple[bool, list, list]:
+    """Porta il viso alla fisionomia della foto ([con_forma]) e mette gli occhi a strati ([strati]), la bocca vera ([con_bocca]) e il naso vero ([con_naso]) nel GLB a colori
+    [entra]; scrive [esce]. [foto] = la foto principale (percorso), facoltativa: senza, la fisionomia resta quella del motore. Senza niente restano solo le normali sbagliate della pelle (facce.py). Torna (cambiato qualcosa, avvisi, rapporto); se non è cambiato niente [esce] non si scrive."""
     import facce
     import teste
     dati = Path(entra).read_bytes()
@@ -1374,17 +1385,62 @@ def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia
         if rap[0]["normali_rifatte"]:
             Path(esce).write_bytes(g.dati())
         return bool(rap[0]["normali_rifatte"]), avvisi, rap
-    if not (strati or con_bocca or con_naso):
+    if not (strati or con_bocca or con_naso or con_forma and foto is not None):
         return basta()
     aperto = det or teste.Visi()
     try:
-        return _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strati, con_bocca, con_naso)
+        return _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strati, con_bocca, con_naso, con_forma)
     finally:
         if det is None:
             aperto.det.close()
 
 
-def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strati, con_bocca, con_naso):
+def la_forma(g, M, visi, chi, det, fase, correggere):
+    """La fisionomia di ogni viso (fisionomia.py): il modello coi vertici spostati, i visi riletti, una scheda per viso (punti e misure), e le parole di quelli corretti."""
+    import fisionomia as fis
+    schede, corrette, prima = [], [], M
+    visi = list(visi)
+    for nv, (R, p, larga, avanti, atteso) in enumerate(visi):
+        fv, finto = chi[nv]
+        esito = "viso che nella foto non c'è" if finto else "spenta" if not correggere else "senza foto" if fv is None else None
+        misure = None
+        if esito is None:
+            fase(f"Fisionomia: viso {nv + 1} di {len(visi)}", .38 + .07 * nv / len(visi))
+            try:
+                M2, esito, porta = fis.correggi(M, R, p, fv[1], det, avanti)
+            except Exception as x:              # senza, il resto si fa sul viso del motore, come prima
+                import traceback
+                traceback.print_exc()
+                M2, esito = None, f"non riuscita: {str(x)[:120]}"
+            if M2 is not None:
+                misure = esito.pop("misure")
+                c = np.nanmedian(p, 0) @ R
+                nuovo = di_fronte(M2, det, R, porta(c[None])[0], larga)
+                if nuovo is None or not np.isfinite(nuovo[1][[33, 263, 10, 152]]).all():
+                    esito = "col viso corretto i punti non si ritrovano"
+                else:
+                    M = M2
+                    for k, (Ra, pa, la, av, at) in enumerate(visi):      # chi gli sta accanto si è mosso un filo anche lui
+                        if k != nv:
+                            visi[k] = (Ra, porta(pa @ Ra) @ Ra.T, la, av, porta(at @ Ra) @ Ra.T)
+                    visi[nv] = nuovo
+                    corrette.append(fis.parole(misure))
+        s = {} if finto else fis.scheda(visi[nv][1], visi[nv][0])
+        schede.append(dict(s, esito=esito, **({"prima_dopo_foto": misure} if misure else {})))
+    if M is not prima:
+        base = 0
+        for i, (p, _, _) in enumerate(M.parti):
+            n = g.j["accessors"][p["attributes"]["POSITION"]]["count"]
+            v = M.v[base:base + n]
+            if (np.abs(v - prima.v[base:base + n]) > 1e-9).any():
+                A = g.mondo[id(p)][:3, :3]
+                dritto = np.allclose(A, np.eye(3) * A[0, 0], atol=1e-6 * abs(A[0, 0]) + 1e-12) and A[0, 0] > 0     # un pezzo girato non ha le normali nel mondo: si rifanno
+                g.sposta(p, v, M.n[base:base + n] if dritto else normali(v, M.f[M.t == i] - base))
+            base += n
+    return M, visi, schede, corrette
+
+
+def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strati, con_bocca, con_naso, con_forma):
     from PIL import Image, ImageOps
     M = Modello(g)
     fatti = 0
@@ -1402,15 +1458,20 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
             im = b.convert("RGB")
         rgb = np.asarray(im)
         nella_foto = aperto.cerca(rgb)
+    chi = abbina(visi, nella_foto)
+    M, visi, schede, corrette = la_forma(g, M, visi, chi, aperto, fase, con_forma)
+    if schede:
+        g.j["scenes"][g.j.get("scene", 0)].setdefault("extras", {})["foto3d_viso"] = [x for x in schede if "punti" in x]
+    if corrette:
+        avvisi.append("Fisionomia corretta sui punti della foto" + (f" ({len(corrette)} visi)" if len(corrette) > 1 else "") + (": " + ", ".join(corrette[0]) if corrette[0] else ""))
     via, intero = np.zeros(len(M.f), bool), M
     vetro = lambda ior: {"KHR_materials_transmission": {"transmissionFactor": 1.0}, "KHR_materials_ior": {"ior": ior}}
     materiale_di = lambda m, tri: next(p.get("material") for p, base, n in m.parti if base <= tri[0] < base + n)
     mat, peli, con_lenti, bocche, nasi, tagli = {}, 0, 0, 0, 0, []
-    chi = abbina(visi, nella_foto)
     for nv, (R, p, larga, avanti, atteso) in enumerate(visi):
         fase(f"Occhi, naso e bocca: viso {nv + 1} di {len(visi)}", .45 + .5 * nv / len(visi))
         fv, finto = chi[nv]
-        r = {"viso": nv + 1, "dalla_foto": fv is not None}
+        r = {"viso": nv + 1, "dalla_foto": fv is not None, "fisionomia": schede[nv].get("esito")}
         rap.append(r)
         if finto:
             r["nella_foto"] = "non c'è"
@@ -1584,7 +1645,8 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
             r[lato] = {"apertura": round(o["ap"], 3), "sguardo": [round(float(x), 2) for x in (o["c"] - o["o"][:2]) / o["R"]]}
             fatti += 1
         con_lenti += len(lenti)
-    if not fatti and not con_lenti and not bocche and not nasi:
+    if not fatti and not con_lenti and not bocche and not nasi and not corrette:
+        g.j["scenes"][g.j.get("scene", 0)].get("extras", {}).pop("foto3d_viso", None)
         return basta()
     for R, bordi, quale in tagli:           # per ultimi: gli occhi possono aver già tolto qualche triangolo
         for V, F, uv, N, tinta, materiale in taglia(intero, R, intero.v @ R.T, via, bordi):

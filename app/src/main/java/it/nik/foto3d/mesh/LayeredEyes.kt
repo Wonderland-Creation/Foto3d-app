@@ -11,7 +11,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Occhi, naso ([RealNose]) e bocca ([RealMouth]) veri su un modello a colori: il motore li dipinge su una superficie impastata, qui si rifanno a strati (iride incassata, pupilla, cornea
+ * Occhi, naso ([RealNose]) e bocca ([RealMouth]) veri su un modello a colori, dopo averne corretto la fisionomia ([FaceShape]): il motore li dipinge su una superficie impastata, qui si rifanno a strati (iride incassata, pupilla, cornea
  * trasparente, lacrima), con ciglia e sopracciglia a peli e, se c'è, gli occhiali di vetro. Tutto sul telefono, senza rete. Sul PC lo stesso lavoro lo fa
  * server/occhi.py. Occhi chiusi o coperti da qualcosa che non è una lente restano com'erano. Il modello da stampare qui non si tocca: quello è lavoro di [PrintFace].
  */
@@ -21,11 +21,12 @@ object LayeredEyes {
     internal const val SKIN_ROUGH = .85f
     private const val LENS_ALPHA = .30f    // quanto la lente copre il vetro della cornea che ha dietro
 
-    /** [mesh] = il modello di prima (mm, Z in su); [gone] = i suoi triangoli da non mostrare; [pieces] = i pezzi nuovi (mm, Y in su). */
+    /** [mesh] = il modello (mm, Z in su), col viso già corretto se si è potuto ([shaped] = cosa è cambiato; [cards] = i punti e le misure di ogni viso); [gone] = i suoi triangoli da non mostrare; [pieces] = i pezzi nuovi (mm, Y in su). */
     class Result(val mesh: Mesh, val gone: BooleanArray, val pieces: List<EyePiece>, val eyes: Int, val glasses: Boolean, val brows: Int, val report: List<String>,
-                 val mouths: Int = 0, val teeth: Boolean = false, val noses: Int = 0, val nostrils: Boolean = false) {
-        val changed get() = eyes > 0 || glasses || mouths > 0 || noses > 0
+                 val mouths: Int = 0, val teeth: Boolean = false, val noses: Int = 0, val nostrils: Boolean = false, val shaped: List<String> = emptyList(), val cards: List<Map<String, Any?>> = emptyList()) {
+        val changed get() = eyes > 0 || glasses || mouths > 0 || noses > 0 || shaped.isNotEmpty()
         val note get() = if (!changed) null else listOfNotNull(
+            if (shaped.isEmpty()) null else if (shaped.size == 1) shaped[0] else "Fisionomia corretta sui punti della foto (${shaped.size} visi)",
             if (eyes > 0) "Occhi rifatti a strati ($eyes): iride, cornea, ciglia" + (if (brows > 0) ", sopracciglia a peli" else "") else null,
             if (glasses) "Occhiali: le lenti sono di vetro e sotto ci sono gli occhi" else null,
             if (noses > 0) "Naso rifatto" + (if (noses > 1) " ($noses)" else "") + ": punta, ali e narici cave" + (if (nostrils) ", aperte come nella foto" else "") else null,
@@ -86,13 +87,16 @@ object LayeredEyes {
     private var noseMold: NoseMold? = null
     @Synchronized internal fun noseMold(read: () -> ByteArray) = noseMold ?: NoseMold.read(read()).also { noseMold = it }
 
+    private var faceMold: FaceMold? = null
+    @Synchronized internal fun faceMold(read: () -> ByteArray) = faceMold ?: FaceMold.read(read()).also { faceMold = it }
+
     /**
      * [photo] = la foto principale; [find] = i visi di un'immagine, 478 punti in pixel; [sharp] = i colori della foto per punti del modello in mm (punti,
      * colori di base → colori), se si hanno: la pelle nuova viene più nitida. [mouth] = legge lo stampo della bocca (assets/bocca/bocca.bin); null = la bocca
-     * resta com'è; [nose] lo stesso per il naso (assets/naso/naso.bin). [eyes] = false: gli occhi restano com'erano.
+     * resta com'è; [nose] lo stesso per il naso (assets/naso/naso.bin); [shape] per la fisionomia (assets/viso/viso.bin). [eyes] = false: gli occhi restano com'erano.
      */
     fun build(mesh: Mesh, photo: Pixels?, find: (Pixels) -> List<FloatArray>, sharp: ((FloatArray, FloatArray) -> FloatArray)? = null,
-              mouth: (() -> ByteArray)? = null, eyes: Boolean = true, nose: (() -> ByteArray)? = null, progress: (String, Float) -> Unit = { _, _ -> }): Result {
+              mouth: (() -> ByteArray)? = null, eyes: Boolean = true, nose: (() -> ByteArray)? = null, shape: (() -> ByteArray)? = null, progress: (String, Float) -> Unit = { _, _ -> }): Result {
         val none = { why: String -> Result(mesh, BooleanArray(mesh.tCount), emptyList(), 0, false, 0, listOf(why)) }
         if (mesh.col == null) return none("modello senza colori")
         val whole = body(mesh)
@@ -104,7 +108,44 @@ object LayeredEyes {
         progress("$what: cerco i visi sul modello…", .15f)
         val faces = EyeFaces.onModel(whole, find)
         if (faces.isEmpty()) return none("nessun viso sul modello")
-        return onFaces(mesh, whole, faces, photo, seen, find, sh, progress, mouth?.let { mold(it) }, eyes, nose?.let { noseMold(it) })
+        val s = reshape(mesh, whole, faces, seen, shape?.let { faceMold(it) }, find, true) { t -> progress(t, .30f) }
+        // la foto dà i colori alla pelle dov'era prima che il viso si spostasse
+        val from = if (sh == null || s.made.isEmpty()) sh else { p: FloatArray, c: FloatArray -> sh(s.made.foldRight(p) { m, q -> m.source(q) }, c) }
+        val r = onFaces(s.mesh, s.whole, s.faces, photo, seen, find, from, progress, mouth?.let { mold(it) }, eyes, nose?.let { noseMold(it) })
+        return Result(r.mesh, r.gone, r.pieces, r.eyes, r.glasses, r.brows, s.report + r.report, r.mouths, r.teeth, r.noses, r.nostrils, s.made.map { it.note }, s.cards)
+    }
+
+    /** Il modello coi visi corretti ([made]), i visi riletti e una scheda per ognuno. */
+    internal class Shaped(val mesh: Mesh, val whole: Body, val faces: List<EyeFaces.Face>, val made: List<FaceShape.Made>, val cards: List<Map<String, Any?>>, val report: List<String>)
+
+    /** La fisionomia di ogni viso ([FaceShape]), prima di rifarne i pezzi. [mold] = null: resta quella del motore, ma i punti si scrivono lo stesso. */
+    internal fun reshape(mesh: Mesh, whole: Body, faces: List<EyeFaces.Face>, seen: List<FloatArray>, mold: FaceMold?, find: (Pixels) -> List<FloatArray>, painted: Boolean, progress: (String) -> Unit): Shaped {
+        val who = EyeFaces.match(faces, seen); val now = faces.toMutableList(); var b = whole; val made = ArrayList<FaceShape.Made>(); val cards = ArrayList<Map<String, Any?>>(); val rep = ArrayList<String>()
+        for (nv in faces.indices) {
+            if (who[nv].extra) continue
+            val ph = who[nv].photo; var m: FaceShape.Made? = null; var why = if (mold == null) "spenta" else "senza foto"
+            if (mold != null && ph != null) {
+                progress("Fisionomia: viso ${nv + 1} di ${faces.size}…")
+                val (x, no) = try { FaceShape.build(mold, b, now[nv], ph.px, find, painted) } catch (e: OutOfMemoryError) { null to "memoria piena" } catch (e: RuntimeException) { null to "non riuscita ($e)" }
+                why = no
+                if (x != null) {
+                    val old = b.v; val nor = b.nor.copyOf(); val a = Body.normals(old, b.f); val c = Body.normals(x.v, b.f)          // le normali girano quanto è girata la superficie
+                    for (i in 0 until old.size / 3) if (a[i * 3] != c[i * 3] || a[i * 3 + 1] != c[i * 3 + 1] || a[i * 3 + 2] != c[i * 3 + 2]) { var l = 0f; for (q in 0..2) { nor[i * 3 + q] += c[i * 3 + q] - a[i * 3 + q]; l += nor[i * 3 + q] * nor[i * 3 + q] }; l = kotlin.math.sqrt(l); if (l > 1e-6f) for (q in 0..2) nor[i * 3 + q] /= l }
+                    val nb = Body(x.v, b.f, b.col, nor, b.from); val f = now[nv]; val at = EyeFaces.center(f.p).let { EyeFaces.back(f.R, it[0], it[1], it[2]) }; x.move(at, 0)
+                    val g = EyeFaces.facing(nb, f.R, at, f.wide, find)
+                    if (g == null || !EyeFaces.finite(g.p, 33, 263, 10, 152)) why = "col viso corretto i punti non si ritrovano"
+                    else {
+                        // chi gli sta accanto si è mosso un filo anche lui
+                        fun carried(o: EyeFaces.Face, p: DoubleArray): DoubleArray { val q = DoubleArray(p.size); for (i in 0 until p.size / 3) { val t = EyeFaces.back(o.R, p[i * 3], p[i * 3 + 1], p[i * 3 + 2]); x.move(t, 0); for (r in 0..2) q[i * 3 + r] = o.R[r * 3] * t[0] + o.R[r * 3 + 1] * t[1] + o.R[r * 3 + 2] * t[2] }; return q }
+                        for (k in now.indices) now[k] = if (k == nv) g else now[k].let { EyeFaces.Face(it.R, carried(it, it.p), it.wide, it.ahead, carried(it, it.expect)) }
+                        b = nb; m = x; made.add(x)
+                    }
+                }
+            }
+            cards.add(FaceShape.card(now[nv], m, why)); rep.add("fisionomia${if (faces.size == 1) "" else " ${nv + 1}"}: ${m?.report ?: why}")
+        }
+        if (made.isEmpty()) return Shaped(mesh, whole, faces, made, cards, rep)
+        return Shaped(Mesh(FloatArray(b.v.size) { when (it % 3) { 0 -> b.v[it]; 1 -> -b.v[it + 1]; else -> b.v[it - 1] } }, mesh.idx, mesh.col), b, now, made, cards, rep)       // Y in su → Z in su
     }
 
     internal fun body(mesh: Mesh): Body {

@@ -130,7 +130,7 @@ object LayeredGlb {
         if (r.gone.any { it }) meshes.add(mapOf("name" to "Pelle di prima", "primitives" to listOf(mapOf("attributes" to at, "indices" to part(true), "material" to 0)),
             "extras" to mapOf("foto3d" to "prima", "matrice" to List(16) { if (it % 5 == 0) 1 else 0 })))
 
-        val json = linkedMapOf<String, Any>("asset" to mapOf("version" to "2.0", "generator" to "Foto3D"), "scene" to 0, "scenes" to listOf(mapOf("nodes" to roots)), "nodes" to nodes, "meshes" to meshes,
+        val json = linkedMapOf<String, Any>("asset" to mapOf("version" to "2.0", "generator" to "Foto3D"), "scene" to 0, "scenes" to listOf(mapOf("nodes" to roots) + (if (r.cards.isEmpty()) emptyMap() else mapOf("extras" to mapOf("foto3d_viso" to r.cards)))), "nodes" to nodes, "meshes" to meshes,
             "materials" to mats, "accessors" to acc, "bufferViews" to views, "buffers" to listOf(mapOf("byteLength" to off)))
         if (images.isNotEmpty()) { json["images"] = images; json["textures"] = textures; json["samplers"] = listOf(mapOf("magFilter" to 9729, "minFilter" to 9987, "wrapS" to 33071, "wrapT" to 33071)) }
         if (used.isNotEmpty()) json["extensionsUsed"] = used.toList()

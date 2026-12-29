@@ -2947,6 +2947,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var realMouth by mutableStateOf(prefs.getBoolean("realMouth", true))
         private set
     fun updateRealMouth(v: Boolean) { realMouth = v; prefs.edit().putBoolean("realMouth", v).apply() }
+    /** Il viso prende le proporzioni di quello della foto, prima di rifarne i pezzi. */
+    var faceShape by mutableStateOf(prefs.getBoolean("faceShape", true))
+        private set
+    fun updateFaceShape(v: Boolean) { faceShape = v; prefs.edit().putBoolean("faceShape", v).apply() }
     /** Naso vero (punta e ali con la forma della foto, narici cave, pori) nei modelli a colori, del computer e del telefono. */
     var realNose by mutableStateOf(prefs.getBoolean("realNose", true))
         private set
@@ -2958,7 +2962,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** Le parti del viso accese in Opzioni, a parole: «occhi, naso e bocca veri». */
     val faceParts: String get() {
         val a = listOfNotNull(if (layeredEyes) "occhi" else null, if (realNose) "naso" else null, if (realMouth) "bocca" else null)
-        return when { a.size > 1 -> a.dropLast(1).joinToString(", ") + " e " + a.last() + " veri"; realNose -> "naso vero"; realMouth -> "bocca vera"; else -> "occhi veri" }
+        return when { a.isEmpty() -> "la fisionomia della foto"; a.size > 1 -> a.dropLast(1).joinToString(", ") + " e " + a.last() + " veri"; realNose -> "naso vero"; realMouth -> "bocca vera"; else -> "occhi veri" }
     }
     /** Vale la scelta fatta quando il lavoro è partito: cambiarla dopo non tocca i lavori in coda né quelli finiti. */
     private fun headsMode(id: String) = jobs[id]?.heads ?: headsPick
@@ -4118,7 +4122,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                 }
                 val extra = (if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()) +
                     ("teste_a_parte" to headsMode(id)) + ("occhi" to if (layeredEyes) "si" else "no") +
-                    ("bocca" to if (realMouth) "si" else "no") + ("naso" to if (realNose) "si" else "no") + ("viso_stampa" to if (facePrint) "si" else "no")
+                    ("bocca" to if (realMouth) "si" else "no") + ("naso" to if (realNose) "si" else "no") + ("fisionomia" to if (faceShape) "si" else "no") + ("viso_stampa" to if (facePrint) "si" else "no")
                 if (attempt > 1 && j.engine.startsWith("pc:")) findPc(false)
                 rid = remote(j.engine).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask, key) { p ->
                     Stop.check()
@@ -4398,9 +4402,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ------------------------------------------------------------------ occhi, naso e bocca fatti dal telefono
-    private val realFaces get() = layeredEyes || realMouth || realNose
+    private val realFaces get() = layeredEyes || realMouth || realNose || faceShape
     /** Il modello coi pezzi scelti in Opzioni: un nome per ogni scelta, così cambiandola si rifà. */
-    private fun faceFile(id: String) = store.file(id, FACES + (if (layeredEyes) "_occhi" else "") + (if (realMouth) "_bocca" else "") + (if (realNose) "_naso" else "") + ".glb")
+    private fun faceFile(id: String) = store.file(id, FACES + (if (layeredEyes) "_occhi" else "") + (if (realMouth) "_bocca" else "") + (if (realNose) "_naso" else "") + (if (faceShape) "_viso" else "") + ".glb")
     private fun dropFaces(id: String) { store.dir(id).listFiles()?.forEach { if (it.name.startsWith(FACES) || it.name == "modello_occhi.glb") it.delete() } }
     private fun pixels(b: Bitmap): Pixels {
         val px = IntArray(b.width * b.height); b.getPixels(px, 0, b.width, 0, 0, b.width, b.height)
@@ -4414,9 +4418,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** [m] con occhi, naso e bocca veri, o null se non si può: senza colori, senza gli aiuti (i punti del viso), nessun viso, o spenti in Opzioni. */
     private fun layered(m: Mesh, photo: Bitmap?, sharp: ((FloatArray, FloatArray) -> FloatArray)? = null, show: (String) -> Unit): LayeredEyes.Result? {
         if (m.col == null || !depthEng.hasLandmarks || !realFaces) return null
-        return onFaces { find -> LayeredEyes.build(m, photo?.let(::pixels), find, sharp, mouthMold(), layeredEyes, noseMold()) { s, _ -> show(s) } }?.takeIf { it.changed }
+        return onFaces { find -> LayeredEyes.build(m, photo?.let(::pixels), find, sharp, mouthMold(), layeredEyes, noseMold(), shapeMold()) { s, _ -> show(s) } }?.takeIf { it.changed }
     }
     private fun mouthMold(): (() -> ByteArray)? = if (realMouth) ({ ctx.assets.open("bocca/bocca.bin").use { it.readBytes() } }) else null
+    private fun shapeMold(): (() -> ByteArray)? = if (faceShape) ({ ctx.assets.open("viso/viso.bin").use { it.readBytes() } }) else null
     private fun noseMold(): (() -> ByteArray)? = if (realNose) ({ ctx.assets.open("naso/naso.bin").use { it.readBytes() } }) else null
     private fun <T> onFaces(block: ((Pixels) -> List<FloatArray>) -> T): T? = Landmarks(ctx, depthEng.faceTask, depthEng.handTask).facesMany(6) { faces ->
         block { p -> val b = Bitmap.createBitmap(p.argb, p.w, p.h, Bitmap.Config.ARGB_8888); faces(b).also { b.recycle() } } }
@@ -4424,7 +4429,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     /** [m], il modello da stampare, con occhi, naso e bocca veri fusi dentro; null senza gli aiuti (i punti del viso) o se sono spenti in Opzioni. */
     private fun fused(m: Mesh, photo: Bitmap?, show: (String) -> Unit): PrintFace.Result? {
         if (!depthEng.hasLandmarks || !realFaces) return null
-        return onFaces { find -> PrintFace.build(m, photo?.let(::pixels), find, mouthMold(), noseMold(), layeredEyes) { s, _ -> show(s) } }
+        return onFaces { find -> PrintFace.build(m, photo?.let(::pixels), find, mouthMold(), noseMold(), layeredEyes, shapeMold()) { s, _ -> show(s) } }
     }
     /** Il modello com'era prima di fonderci il viso, se è ancora quello: chi riscrive l'anteprima lo fa scadere. */
     private fun plainFile(id: String): File? = store.file(id, PLAIN).takeIf { it.exists() && it.lastModified() >= store.file(id, "preview.bin").lastModified() }

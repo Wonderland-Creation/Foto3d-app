@@ -404,6 +404,7 @@ async def create(
     occhi: str = Form("auto"),      # «no» = gli occhi del modello a colori restano come li dipinge il motore; «auto» = come dice config.json
     bocca: str = Form("auto"),      # lo stesso per la bocca
     naso: str = Form("auto"),       # e per il naso
+    fisionomia: str = Form("auto"), # e per le proporzioni del viso, riportate a quelle della foto (fisionomia.py)
     viso_stampa: str = Form("auto"),     # «si» = naso, bocca e occhi veri anche dentro a STL e 3MF; «auto» = come dice config.json (di serie no)
     colori: str = Form("no"),       # «si» = colori dalle foto, se il motore non li dà già (l'app del telefono se li fa da sola)
     chiave: str = Form(""),         # uguale quando l'app ripete un invio di cui non ha avuto risposta: il lavoro è lo stesso, non un doppione
@@ -443,6 +444,7 @@ async def create(
         "occhi": None if (o := occhi.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "bocca": None if (o := bocca.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "naso": None if (o := naso.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
+        "fisionomia": None if (o := fisionomia.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "viso_stampa": None if (o := viso_stampa.strip().lower()) == "auto" else o not in ("no", "off", "false", "0"),
         "step": "In coda", "progress": 0.0,
         "gpu": "no" if gpu.strip().lower() in ("no", "off", "false", "0") else "auto",
@@ -706,9 +708,9 @@ banchi = officina.installa(app, CFG, ENGINES, JOBS.parent / "officina", lavoro_p
 
 @app.post("/api/jobs/{jid}/rifai")
 async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), colori: str = Form("no"), viste: str = Form(""), occhi: str = Form(""),
-                bocca: str = Form(""), naso: str = Form(""), viso_stampa: str = Form(""), files: list[UploadFile] = File([])):
+                bocca: str = Form(""), naso: str = Form(""), fisionomia: str = Form(""), viso_stampa: str = Form(""), files: list[UploadFile] = File([])):
     """Sul modello già pronto, che resta se qualcosa va storto: teste a parte, mani a parte, colori dalle foto (con altre foto, se arrivano).
-    [occhi], [bocca], [naso] = «si» o «no»: rimette o toglie gli occhi a strati, la bocca vera o il naso vero, dal modello a colori;
+    [occhi], [bocca], [naso], [fisionomia] = «si» o «no»: rimette o toglie gli occhi a strati, la bocca vera, il naso vero o le proporzioni della foto, dal modello a colori;
     [viso_stampa] = li mette o li toglie dal modello da stampare."""
     j = jobs.get(jid)
     if not j or not j.get("result"):
@@ -734,6 +736,8 @@ async def rifai(jid: str, teste: str = Form("no"), mani: str = Form("no"), color
         j["bocca"] = bocca == "si"
     if naso in ("si", "no"):
         j["naso"] = naso == "si"
+    if fisionomia in ("si", "no"):
+        j["fisionomia"] = fisionomia == "si"
     if viso_stampa in ("si", "no"):
         j["viso_stampa"] = viso_stampa == "si"
     j["azione"] = {"teste": teste == "si", "mani": mani == "si", "colori": colori == "si" or bool(files)}
@@ -1100,7 +1104,7 @@ def senza_lastra(jid, c, d, mesh):
 
 
 def occhi_su(j, r) -> list:
-    """Il modello a colori da guardare: pelle senza puntini, occhi a strati (occhi.py), bocca e naso veri (bocca.py, naso.py). Quello da stampare è a parte
+    """Il modello a colori da guardare: pelle senza puntini, viso nelle proporzioni della foto (fisionomia.py), occhi a strati (occhi.py), bocca e naso veri (bocca.py, naso.py). Quello da stampare è a parte
     (viso_in_stampa). Torna gli avvisi."""
     d, strati, bocca, naso = jdir(j["id"]), j.get("occhi"), j.get("bocca"), j.get("naso")
     dst, fatto, note = d / "modello_colori.glb", d / "occhi.glb", d / "occhi.json"
@@ -1109,14 +1113,15 @@ def occhi_su(j, r) -> list:
     strati, avvisi = CFG.get("occhi_a_strati", True) if strati is None else strati, []
     bocca = CFG.get("bocca_vera", True) if bocca is None else bocca
     naso = CFG.get("naso_vero", True) if naso is None else naso
+    forma = CFG.get("fisionomia_foto", True) if j.get("fisionomia") is None else j["fisionomia"]
     try:
         import hashlib
         import occhi
         import teste
-        if (strati or bocca or naso) and (why := teste.manca()):
-            strati, bocca, naso, avvisi = False, False, False, [f"Occhi, naso e bocca saltati: {why}"]
+        if (strati or bocca or naso or forma) and (why := teste.manca()):
+            strati, bocca, naso, forma, avvisi = False, False, False, False, [f"Fisionomia, occhi, naso e bocca saltati: {why}"]
         with open(dst, "rb") as h:
-            segno = [hashlib.file_digest(h, "sha1").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha1(h.read()).hexdigest(), bool(strati), occhi.VERSIONE, bool(bocca), bool(naso)]
+            segno = [hashlib.file_digest(h, "sha1").hexdigest() if hasattr(hashlib, "file_digest") else hashlib.sha1(h.read()).hexdigest(), bool(strati), occhi.VERSIONE, bool(bocca), bool(naso), bool(forma)]
         v = json.loads(note.read_text(encoding="utf-8")) if note.exists() else {}
         if v.get("segno") != segno:      # cambiando solo misura o base i colori sono gli stessi: non si rifà
             fatto.unlink(missing_ok=True)
@@ -1125,7 +1130,7 @@ def occhi_su(j, r) -> list:
                 vivo(j["id"])
                 if j["status"] == "running":
                     j.update(step=t, beat=time.time())
-            _, a, rap = occhi.rifai(dst, fatto, prepare_photo(d / j["inputs"][j["main"]]), dillo, strati=strati, con_bocca=bocca, con_naso=naso)
+            _, a, rap = occhi.rifai(dst, fatto, prepare_photo(d / j["inputs"][j["main"]]), dillo, strati=strati, con_bocca=bocca, con_naso=naso, con_forma=forma)
             v = {"segno": segno, "avvisi": a, "rapporto": rap}
             note.write_text(json.dumps(v, ensure_ascii=False), encoding="utf-8")
         if fatto.exists():
@@ -1142,7 +1147,8 @@ def occhi_su(j, r) -> list:
 def viso_in_stampa(j):
     """Chi mette naso, bocca e occhi veri dentro al modello da stampare (viso_stampa.py), per post.finish; None se non è acceso."""
     acceso = CFG.get("viso_in_stampa", False) if j.get("viso_stampa") is None else j["viso_stampa"]
-    parti = {k: CFG.get(c, True) if j.get(k) is None else j[k] for k, c in (("occhi", "occhi_a_strati"), ("bocca", "bocca_vera"), ("naso", "naso_vero"))}
+    parti = {k: CFG.get(c, True) if j.get(x) is None else j[x] for k, x, c in (("occhi", "occhi", "occhi_a_strati"), ("bocca", "bocca", "bocca_vera"), ("naso", "naso", "naso_vero"),
+                                                                             ("forma", "fisionomia", "fisionomia_foto"))}
     if not acceso or not any(parti.values()):
         return None
 

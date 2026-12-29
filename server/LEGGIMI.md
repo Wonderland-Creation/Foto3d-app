@@ -142,6 +142,15 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   narici stanno nelle mappe. Un naso coperto, troppo di lato o che non è di persona resta com'era. L'app fa lo stesso da sola sui modelli del telefono (`RealNose.kt`,
   `NoseShape.kt`): chi cambia una misura qui la cambia anche là, e `app/src/main/assets/naso/naso.bin` dev'essere una copia di `naso.bin`. In STL e 3MF ci va solo con `viso_stampa`. Si spegne
   con `"naso_vero": false` in config.json, per un lavoro con `naso=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `naso=si` o `no`.
+- `fisionomia.py`: **fisionomia e punti del viso**, il primo passo sui visi del modello a colori, prima di occhi, naso e bocca (circa 15 secondi in più). I motori azzeccano i colori ma non le
+  proporzioni: viso largo, mento corto, naso di un altro, profilo piatto. Il modello si guarda dallo stesso punto da cui è stata scattata la foto e i 468 punti di MediaPipe si confrontano lì,
+  così i suoi errori si annullano; dai punti della foto si ricava la forma intera, profondità compresa, con una regola imparata su 5200 teste disegnate dalle scansioni di ICT-FaceKit (`viso.bin`,
+  fatto da `tools/export_viso.py`). La pelle si sposta in modo liscio, prima di lato e poi in profondità: triangoli, texture e chiusura non cambiano, rughe, barba e asimmetrie restano. Capelli,
+  barba, occhiali e quello che copre il viso non contano; un cartone si corregge solo di lato; se riguardando il modello i punti non sono al loro posto, resta com'era. Nel GLB restano scritti
+  (`scenes[0].extras.foto3d_viso`) i punti anatomici (glabella, nasion, pronasale, subnasale, cheilion, pogonion, menton, zygion, gonion…) e le proporzioni prima, dopo e nella foto: il visore
+  li mostra con «Punti del viso». L'app fa lo stesso da sola sui modelli del telefono (`FaceShape.kt`): chi cambia una misura qui la cambia anche là, e `app/src/main/assets/viso/viso.bin` dev'essere
+  una copia di `viso.bin`. In STL e 3MF ci va solo con `viso_stampa`. Si spegne con `"fisionomia_foto": false` in config.json, per un lavoro con `fisionomia=no` in `POST /api/jobs`, e su un modello
+  già fatto con `POST /api/jobs/{id}/rifai` e `fisionomia=si` o `no`.
 - `viso_stampa.py`: gli stessi **naso, bocca e occhi dentro al modello da stampare** (STL, 3MF e `modello.glb`), da 25 a 40 secondi in più. Di serie è **spento**, perché cambia la forma
   delle stampe: si accende con `"viso_in_stampa": true` in config.json, per un lavoro con `viso_stampa=si` in `POST /api/jobs` (l'app lo manda se l'interruttore in Opzioni è acceso), e su un
   modello già fatto con `POST /api/jobs/{id}/rifai` e `viso_stampa=si` o `no`. Le parti sono quelle accese per il modello a colori. La pelle del motore si taglia lungo il bordo della
@@ -193,5 +202,5 @@ Motori «a comando» nella sezione `engines` (il formato del vecchio server del 
 Il resto: `nome`, `porta` (Mac 8000, PC 8010), `lavori`, `mobile_dir`, `postprocess.default_max_mm`.
 
 ## Prova
-`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_occhi.py`: gli occhi a strati sulla testa dell'app. `python prova/prova_bocca.py`: la bocca vera, chiusa, aperta e coperta. `python prova/prova_naso.py`: il naso vero, le narici, il punto di vista della foto e quando non si deve fare. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_stampa.py`: perni, tagli, busto, 3MF. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
+`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_fisionomia.py`: la fisionomia su una testa deformata apposta. `python prova/prova_occhi.py`: gli occhi a strati sulla testa dell'app. `python prova/prova_bocca.py`: la bocca vera, chiusa, aperta e coperta. `python prova/prova_naso.py`: il naso vero, le narici, il punto di vista della foto e quando non si deve fare. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_stampa.py`: perni, tagli, busto, 3MF. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
 macOS, Windows e Linux a ogni modifica della cartella `server`.

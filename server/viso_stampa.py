@@ -1,4 +1,4 @@
-"""Naso, bocca e occhi veri dentro al modello da stampare (STL e 3MF), fusi in un pezzo solo e chiuso.
+"""Naso, bocca e occhi veri dentro al modello da stampare (STL e 3MF), fusi in un pezzo solo e chiuso, sul viso riportato alle proporzioni della foto.
 
 occhi.py, naso.py e bocca.py li appoggiano sul modello a colori come fogli a parte: belli da vedere, ma una stampante non può farli. Qui la pelle del motore si
 taglia e la nuova si cuce al suo posto: narici cave ma poco profonde, bocca aperta coi denti attaccati al fondo, occhi in rilievo con l'iride incisa; niente ciglia,
@@ -15,7 +15,7 @@ ROOT = Path(__file__).resolve().parent
 def manca(cfg):
     import officina
     import teste
-    return officina.manca(cfg) or teste.manca() or next((f"manca {x}" for x in ("naso.bin", "bocca.bin") if not (ROOT / x).exists()), None)
+    return officina.manca(cfg) or teste.manca() or next((f"manca {x}" for x in ("naso.bin", "bocca.bin", "viso.bin") if not (ROOT / x).exists()), None)
 
 
 def colori_su(m: trimesh.Trimesh, pelle, T):
@@ -35,7 +35,7 @@ def _lati_male(f):
     return int((np.unique(e[:, 0] << 32 | e[:, 1], return_counts=True)[1] != 2).sum())
 
 
-def fondi(cfg, m: trimesh.Trimesh, foto, d: Path, colori=None, dillo=lambda t, p: None, occhi=True, bocca=True, naso=True, det=None):
+def fondi(cfg, m: trimesh.Trimesh, foto, d: Path, colori=None, dillo=lambda t, p: None, occhi=True, bocca=True, naso=True, forma=True, det=None):
     """[m] = il modello finito (mm, Z in alto, davanti −Y); [foto] = la foto principale; [d] = una cartella di lavoro. Torna (modello nuovo o None, cosa ha fatto
     o perché no, rapporto)."""
     import officina
@@ -54,7 +54,7 @@ def fondi(cfg, m: trimesh.Trimesh, foto, d: Path, colori=None, dillo=lambda t, p
     aperto = det or teste.Visi()
     try:
         r = officina.esegui(cfg, d, "viso", dillo, visi=lambda im: aperto(np.asarray(im.convert("RGB"))), occhi=int(occhi),
-                            bocca=ROOT / "bocca.bin" if bocca else None, naso=ROOT / "naso.bin" if naso else None)
+                            bocca=ROOT / "bocca.bin" if bocca else None, naso=ROOT / "naso.bin" if naso else None, forma=ROOT / "viso.bin" if forma else None)
         if not r["nota"]:
             return None, r["perche"], r["rapporto"]
         v, f, _ = officina.leggi_bin(d / "dopo.bin")

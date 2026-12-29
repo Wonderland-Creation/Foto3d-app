@@ -373,7 +373,7 @@ internal object RealMouth {
 
     // ------------------------------------------------------------------ tutto insieme
     /** Quanto quello che c'è al posto della bocca sta più avanti di dove dovrebbe, in larghezze di bocca. */
-    private fun ahead(q: DoubleArray, expect: DoubleArray): Double {
+    fun ahead(q: DoubleArray, expect: DoubleArray): Double {
         val e = DoubleArray(468) { q[it * 3 + 2] - expect[it * 3 + 2] }; val m = Fields.median(e.filter { it.isFinite() }.toDoubleArray())
         val k = ALL.map { e[it] - m }.filter { it.isFinite() }; return if (k.isEmpty()) 1e9 else Fields.median(k.toDoubleArray()) / hypot(q[61 * 3] - q[291 * 3], q[61 * 3 + 1] - q[291 * 3 + 1])
     }

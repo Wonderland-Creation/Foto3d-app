@@ -38,24 +38,28 @@ object PrintFace {
     /** Come comincia la nota di un modello col viso già fuso: la scrive anche il computer. */
     const val DONE = "Rifatti anche nella forma da stampare:"
 
-    class Result(val mesh: Mesh, val noses: Int, val mouths: Int, val teeth: Boolean, val eyes: Int, val report: List<String>) {
-        val changed get() = noses + mouths + eyes > 0
+    class Result(val mesh: Mesh, val noses: Int, val mouths: Int, val teeth: Boolean, val eyes: Int, val report: List<String>, val shaped: List<List<String>> = emptyList()) {
+        val changed get() = noses + mouths + eyes + shaped.size > 0
         /** Perché non è cambiato niente, da dire a chi l'ha chiesto. */
         val why get() = if (changed) null else if (report.any { SHELL in it }) SHELL else "su questo modello non c'è un viso da rifare"
         val note get() = if (!changed) null else "$DONE " + listOfNotNull(
+            if (shaped.isEmpty()) null else "fisionomia" + (if (shaped.size == 1 && shaped[0].isNotEmpty()) shaped[0].joinToString(", ", " (", ")") else ""),
             if (noses > 0) (if (noses > 1) "$noses nasi" else "naso") else null, if (mouths > 0) (if (mouths > 1) "$mouths bocche" else "bocca") + (if (teeth) " coi denti" else "") else null,
             if (eyes > 0) "occhi ($eyes)" else null).joinToString(", ")
     }
 
     /** [mesh] = il modello chiuso da stampare (mm, Z in su, davanti −Y), coi colori se ci sono; [photo] = la foto principale; [find] = i visi di un'immagine (478 punti in pixel). */
-    fun build(mesh: Mesh, photo: Pixels?, find: (Pixels) -> List<FloatArray>, mouth: (() -> ByteArray)?, nose: (() -> ByteArray)?, eyes: Boolean = true, progress: (String, Float) -> Unit = { _, _ -> }): Result {
+    fun build(mesh: Mesh, photo: Pixels?, find: (Pixels) -> List<FloatArray>, mouth: (() -> ByteArray)?, nose: (() -> ByteArray)?, eyes: Boolean = true, shape: (() -> ByteArray)? = null, progress: (String, Float) -> Unit = { _, _ -> }): Result {
         val none = { why: String -> Result(mesh, 0, 0, false, 0, listOf(why)) }
         val m = if (mesh.col == null) Mesh(mesh.pos, mesh.idx, clay(mesh)) else mesh; val whole = LayeredEyes.body(m)
         progress("Viso da stampare: guardo la foto…", .02f)
         val seen = if (photo == null) emptyList() else EyeFaces.search(photo, intArrayOf(2, 3), find); if (photo != null && seen.isEmpty()) return none("nessun viso nella foto")
         progress("Viso da stampare: cerco i visi sul modello…", .15f)
         val faces = EyeFaces.onModel(whole, find); if (faces.isEmpty()) return none("nessun viso sul modello")
-        return onFaces(mesh, whole, faces, photo, seen, mouth?.let { LayeredEyes.mold(it) }, nose?.let { LayeredEyes.noseMold(it) }, eyes, progress)
+        val s = LayeredEyes.reshape(m, whole, faces, seen, shape?.let { LayeredEyes.faceMold(it) }, find, mesh.col != null) { t -> progress("Viso da stampare: ${t.replaceFirstChar { it.lowercase() }}", .25f) }
+        val now = if (s.made.isEmpty()) mesh else Mesh(s.mesh.pos, mesh.idx, mesh.col)
+        val r = onFaces(now, s.whole, s.faces, photo, seen, mouth?.let { LayeredEyes.mold(it) }, nose?.let { LayeredEyes.noseMold(it) }, eyes, progress)
+        return Result(r.mesh, r.noses, r.mouths, r.teeth, r.eyes, s.report + r.report, s.made.map { it.words })
     }
 
     /** Un modello senza colori si guarda come una statua illuminata da davanti: i visi si trovano lo stesso. */

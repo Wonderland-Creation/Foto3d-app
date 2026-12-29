@@ -108,6 +108,11 @@ header h1 span { color: var(--accent); }
 .stat b { display: block; font: 500 15px var(--f-mono); font-variant-numeric: tabular-nums; margin-top: 3px; overflow-wrap: anywhere; }
 .stat.wide { grid-column: 1 / -1; }
 .row { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+#face-out { overflow-x: auto; }
+#face-out table { border-collapse: collapse; width: 100%; font-size: 13px; }
+#face-out th, #face-out td { text-align: right; padding: 5px 6px; border-bottom: 1px solid var(--line); font-variant-numeric: tabular-nums; white-space: nowrap; }
+#face-out th { color: var(--muted); font-weight: 600; }
+#face-out th:first-child, #face-out td:first-child { text-align: left; white-space: normal; }
 .row label { font-size: 13px; color: var(--muted); }
 .chip {
   appearance: none; border: 1px solid var(--line); background: var(--chip); color: var(--ink);
@@ -237,6 +242,11 @@ input[type=number], input[type=text] {
       <button class="chip" id="t-clear" hidden>Cancella misura</button>
     </div>
     <p class="hint" id="measure-hint">Attiva «Misura», poi tocca due punti sul modello: la distanza compare in alto a destra, in mm.</p>
+    <div class="row" id="face-row" hidden>
+      <button class="chip" id="t-face">Punti del viso</button>
+      <span class="hint" id="face-hint">I punti anatomici e le proporzioni del viso.</span>
+    </div>
+    <div id="face-out" hidden></div>
   </div>
   <div class="pane" id="p-edit" hidden>
     <p class="hint" id="ed-state">–</p>
@@ -909,6 +919,7 @@ async function setModel(obj, info = {}) {
   state.origColors = state.hasOrig;
   $('#t-orig').classList.toggle('on', state.origColors);
   pivot.add(model);
+  setFace(model.userData?.foto3d_viso);
   applyMaterial();
   // file enormi: versione leggera automatica sul telefono
   const big = single && tris > LIGHT_ABOVE();
@@ -1123,7 +1134,49 @@ function clearMeasure() {
   mGroup.children.slice().forEach(c => { mGroup.remove(c); c.geometry.dispose() });
   mPts = []; $('#measure-out').hidden = true; $('#t-clear').hidden = true;
 }
+
+/* ====================================================================== i punti del viso (scritti nel GLB da fisionomia.py e FaceShape.kt) */
+const faceGroup = new THREE.Group(); faceGroup.visible = false; pivot.add(faceGroup);
+const FACE_LINES = [['zygion destro', 'zygion sinistro'], ['gonion destro', 'gonion sinistro'], ['frontotemporale destro', 'frontotemporale sinistro'], ['endocanthion destro', 'endocanthion sinistro'],
+  ['alare destro', 'alare sinistro'], ['cheilion destro', 'cheilion sinistro'], ['glabella', 'nasion', 'pronasale', 'subnasale', 'labiale superius', 'stomion', 'labiale inferius', 'pogonion', 'menton'],
+  ['exocanthion destro', 'endocanthion destro'], ['endocanthion sinistro', 'exocanthion sinistro']];
+let faceCards = [];
+function showFace(on) { faceGroup.visible = on; $('#t-face').classList.toggle('on', on); $('#face-out').hidden = !on; if (!on) $('#measure-out').hidden = true }
+function setFace(cards) {      // chiamata a ogni modello nuovo
+  faceGroup.children.slice().forEach(c => { faceGroup.remove(c); c.geometry.dispose() });
+  faceCards = (Array.isArray(cards) ? cards : []).filter(c => c && c.punti && Object.keys(c.punti).length > 5);
+  $('#face-row').hidden = !faceCards.length; showFace(false);
+  if (!faceCards.length) return;
+  const dot = new THREE.MeshBasicMaterial({color: 0xe07b1c, depthTest: false}), wire = new THREE.LineBasicMaterial({color: 0x2f9fd0, depthTest: false, transparent: true, opacity: .8});
+  let rows = '';
+  faceCards.forEach((c, n) => {
+    const P = Object.fromEntries(Object.entries(c.punti).map(([k, v]) => [k, new THREE.Vector3(...v)]));
+    const a = P['zygion destro'], b = P['zygion sinistro'], r = (a && b ? a.distanceTo(b) : new THREE.Box3().setFromPoints(Object.values(P)).getSize(new THREE.Vector3()).length() / 1.6) / 55;
+    for (const l of FACE_LINES) { const q = l.filter(k => P[k]).map(k => P[k]); if (q.length < 2) continue; const g = new THREE.Line(new THREE.BufferGeometry().setFromPoints(q), wire); g.renderOrder = 8; faceGroup.add(g) }
+    for (const k in P) { const s = new THREE.Mesh(new THREE.SphereGeometry(r, 14, 10), dot); s.position.copy(P[k]); s.renderOrder = 9; s.userData.name = k + (faceCards.length > 1 ? ` (viso ${n + 1})` : ''); faceGroup.add(s) }
+    const m = c.prima_dopo_foto, pc = x => (x * 100).toFixed(1).replace('.', ',');
+    if (faceCards.length > 1) rows += `<tr><td colspan="4"><b>Viso ${n + 1}</b></td></tr>`;
+    rows += m ? '<tr><th>Proporzioni, %</th><th>Prima</th><th>Ora</th><th>Foto</th></tr>' + Object.entries(m).map(([k, v]) => `<tr><td>${escapeHtml(k)}</td>${v.map(x => `<td>${pc(x)}</td>`).join('')}</tr>`).join('')
+      : '<tr><th>Proporzioni, %</th><th colspan="3">Ora</th></tr>' + Object.entries(c.misure || {}).map(([k, v]) => `<tr><td>${escapeHtml(k)}</td><td colspan="3">${pc(v)}</td></tr>`).join('');
+  });
+  $('#face-out').innerHTML = `<table>${rows}</table><p class="hint">Altezze sul tratto glabella-menton; larghezze e sporgenze sulla distanza fra gli zygion. Orbite: quanto rientrano gli occhi. Mento: quanto sta davanti (+) o dietro (−) alla linea glabella-subnasale. Sono misure di questo viso, non regole di bellezza.</p>`;
+}
+function lookAtFace() {        // la vista va davanti al primo viso, a riempire lo schermo
+  const P = k => faceGroup.localToWorld(new THREE.Vector3(...faceCards[0].punti[k])), c = faceCards[0].punti;
+  if (!['zygion destro', 'zygion sinistro', 'glabella', 'menton'].every(k => c[k])) return;
+  const x = P('zygion sinistro').sub(P('zygion destro')), y = P('glabella').sub(P('menton')), m = P('glabella').add(P('menton')).multiplyScalar(.5);
+  const d = x.length() * .85 / Math.tan(THREE.MathUtils.degToRad(camera.fov / 2)) / Math.min(1, camera.aspect);
+  camera.position.copy(m).addScaledVector(x.clone().cross(y).normalize(), d); controls.target.copy(m); controls.update();
+}
+$('#t-face').onclick = () => { showFace(!faceGroup.visible); if (faceGroup.visible) lookAtFace(); $('#face-hint').textContent = faceGroup.visible ? 'Tocca un punto arancione per sapere come si chiama.' : 'I punti anatomici e le proporzioni del viso.' };
+function touchFace(e) {        // il nome del punto più vicino al dito
+  if (!faceGroup.visible || state.measure) return;
+  const rc = renderer.domElement.getBoundingClientRect(), x = e.clientX - rc.left, y = e.clientY - rc.top; let best = 24, who = null;
+  for (const s of faceGroup.children) { if (!s.userData.name) continue; const q = s.getWorldPosition(new THREE.Vector3()).project(camera), d = Math.hypot((q.x + 1) / 2 * rc.width - x, (1 - q.y) / 2 * rc.height - y); if (d < best) { best = d; who = s.userData.name } }
+  $('#measure-out').hidden = !who; if (who) $('#measure-out').textContent = who;
+}
 let down = null;
+renderer.domElement.addEventListener('pointerup', e => { if (down && Math.hypot(e.clientX - down[0], e.clientY - down[1]) <= 6) touchFace(e) });
 renderer.domElement.addEventListener('pointerdown', e => { down = [e.clientX, e.clientY] });
 renderer.domElement.addEventListener('pointerup', async e => {
   if (state.paint || !state.measure || !down || Math.hypot(e.clientX - down[0], e.clientY - down[1]) > 6 || !model) return;
@@ -1550,6 +1603,7 @@ async function setSculptOn(on) {
   if (on && !(await scPrepare())) on = false;
   const was = sculpt.on;
   sculpt.on = on;
+  if (on) showFace(false);
   $('#sc-on').classList.toggle('on', on);
   $('#sc-on').textContent = on ? '✎ Scolpisci (attivo · 2 dita = vista)' : '✎ Scolpisci';
   if (on) {
@@ -2226,6 +2280,7 @@ $('#ed-check').onclick = async () => {
 
 function edTabShown(on) {
   edit.shown = on;
+  if (on) showFace(false);      // da qui il modello cambia, e i punti non lo seguono
   if (!on) { edFlatOn(false); edPreview(false); if (edit.gizmo) edit.gizmo.visible = false; if (edit.tool) edit.tool.visible = false; return }
   if (edit.gizmo) edit.gizmo.visible = true; if (edit.tool) edit.tool.visible = true;
   edSizeFields(); edCutLabel(); edButtons();

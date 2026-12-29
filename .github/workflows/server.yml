@@ -62,6 +62,11 @@ jobs:
         shell: bash
         run: |
           python prova/prova_naso.py 2>&1 | tee naso.txt || { echo "::error title=Prova naso ${{ matrix.os }} ${{ matrix.python }}::$(tail -n 14 naso.txt | sed -e "s/%/%25/g" | tr "\n" "~")"; exit 1; }
+      - name: Prova della fisionomia e dei punti del viso
+        working-directory: server
+        shell: bash
+        run: |
+          python prova/prova_fisionomia.py 2>&1 | tee fisionomia.txt || { echo "::error title=Prova fisionomia ${{ matrix.os }} ${{ matrix.python }}::$(tail -n 14 fisionomia.txt | sed -e "s/%/%25/g" | tr "\n" "~")"; exit 1; }
       - name: Prova del viso nel modello da stampare
         working-directory: server
         shell: bash

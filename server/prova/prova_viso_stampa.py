@@ -141,8 +141,8 @@ def lati(m):
     return viso_stampa._lati_male(m.faces)
 
 
-# ---- tutto, come lo fa il server: dal modello grezzo ai file, girato e in millimetri
-r = post.finish(tmp, post.params(120, "altezza", "false", "0", "nessuna"), viso=viso())
+# ---- tutto, come lo fa il server: dal modello grezzo ai file, girato e in millimetri. Prima senza la fisionomia, che sposta un filo tutto il viso
+r = post.finish(tmp, post.params(120, "altezza", "false", "0", "nessuna"), viso=viso(forma=False))
 ok("naso, bocca, occhi (2)" in r["avvisi"][0], f"{r['avvisi'][0]} ({'; '.join(visti['rap'])})")
 stl = trimesh.load(tmp / "modello.stl")
 ok(r["chiusa"] and stl.is_watertight and trimesh.load(tmp / "modello.3mf", force="mesh").is_watertight, f"STL e 3MF riletti sono chiusi: {r['facce']} triangoli")
@@ -154,8 +154,12 @@ lontano = cKDTree(visti["dopo"].vertices).query(visti["prima"].vertices)[0] > .0
 dove = visti["prima"].vertices[lontano]
 ok(lontano.sum() > 1000 and dove[:, 1].max() < visti["prima"].bounds[1][1] - 5, f"{int(lontano.sum())} punti di prima sostituiti, tutti davanti")
 # il taglio della base sposta il modello: i colori devono cadere lo stesso sul viso
-r = post.finish(tmp, post.params(60, "altezza", "true", "2", "nessuna"), viso=viso())
+r = post.finish(tmp, post.params(60, "altezza", "true", "2", "nessuna"), viso=viso(forma=False))
 ok("naso, bocca, occhi (2)" in r["avvisi"][0] and r["chiusa"], f"a 60 mm con la base piana: {r['avvisi'][0]}")
+r = post.finish(tmp, post.params(60, "altezza", "true", "2", "nessuna"), viso=viso())
+stl = trimesh.load(tmp / "modello.stl")
+ok("da stampare: fisionomia" in r["avvisi"][0] and "naso, bocca, occhi (2)" in r["avvisi"][0] and r["chiusa"] and stl.is_watertight and stl.body_count == 1, f"con la fisionomia: {r['avvisi'][0]} ({visti['rap'][0]})")
+ok(np.allclose(stl.extents, visti["prima"].extents, rtol=.04, atol=2.5), f"e le misure restano quelle: {stl.extents.round(1)}")
 r = post.finish(tmp, post.params(60, "altezza", "false", "0", "nessuna"), viso=viso(foto=False, occhi=False, bocca=False))
 ok(r["avvisi"][0].endswith("naso") and r["chiusa"], f"solo il naso, senza foto: {r['avvisi'][0]}")
 r = post.finish(tmp, post.params(60, "altezza", "false", "0", "nessuna"), viso=viso(pelle=False, foto=False))

@@ -615,7 +615,7 @@ class Banchi:
         if not (strati or bocca or naso) or teste.manca():
             return False
         try:
-            fatto, note, _ = occhi.rifai(d / "dopo.glb", d / "occhi.parte", d / b["foto"] if b.get("foto") else None, lambda x, p: dillo(x, .96 + .03 * p), strati=strati, con_bocca=bocca, con_naso=naso)
+            fatto, note, _ = occhi.rifai(d / "dopo.glb", d / "occhi.parte", d / b["foto"] if b.get("foto") else None, lambda x, p: dillo(x, .96 + .03 * p), strati=strati, con_bocca=bocca, con_naso=naso, con_forma=False)      # la fisionomia sta già nei vertici
             if note:
                 (d / "occhi.parte").replace(d / "dopo.glb")
             (d / "occhi.parte").unlink(missing_ok=True)

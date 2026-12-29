@@ -301,7 +301,7 @@ internal object EyeFaces {
         }
     }
 
-    private fun center(q: DoubleArray) = DoubleArray(3) { c -> Fields.median(DoubleArray(q.size / 3) { q[it * 3 + c] }.filter { it.isFinite() }.toDoubleArray()) }
+    fun center(q: DoubleArray) = DoubleArray(3) { c -> Fields.median(DoubleArray(q.size / 3) { q[it * 3 + c] }.filter { it.isFinite() }.toDoubleArray()) }
     fun finite(q: DoubleArray, vararg k: Int) = k.all { q[it * 3].isFinite() && q[it * 3 + 1].isFinite() && q[it * 3 + 2].isFinite() }
 
     /** Ogni viso, visto di fronte e da vicino. */
@@ -321,25 +321,25 @@ internal object EyeFaces {
                 if (near == null) hits.add(Hit(c, w, sg, st)) else if (st > near.straight) { near.c = c; near.w = w; near.R = sg; near.straight = st }
             }
         }
-        val out = ArrayList<Face>()
-        for (h in hits) {
-            if (h.straight < .5) continue
-            var R = h.R; var c = h.c; var good: Face? = null
-            for (round in 0..1) {        // la seconda volta la testa è già dritta
-                val cc = apply(R, c)
-                val v = b.view(R, cc[0], cc[1], 1.7 * h.w, 1100)
-                val p = find(v.im).minByOrNull { val m = mid(it); hypot(m[0] - 550, m[1] - 550) } ?: break
-                val q = v.lift(p); val ex = fit(shape(p), q, 6)
-                good = Face(R, q, span(p) * v.s.step, ahead(q, ex), ex)
-                val world = DoubleArray(q.size); for (k in 0 until q.size / 3) back(R, q[k * 3], q[k * 3 + 1], q[k * 3 + 2]).copyInto(world, k * 3)
-                if (!finite(world, 33, 263, 10, 152)) break
-                val R2 = upright(world)
-                if ((0..8).sumOf { R2[it] * R[it] } > 2.996) break
-                c = center(world); R = R2
-            }
-            good?.let { out.add(it) }
+        return hits.filter { it.straight >= .5 }.mapNotNull { facing(b, it.R, it.c, it.w, find) }
+    }
+
+    /** Il viso che sta attorno a [at] (nel modello), largo circa [wide], raddrizzato da [turn]; null se lì non se ne vede uno. */
+    fun facing(b: Body, turn: DoubleArray, at: DoubleArray, wide: Double, find: (Pixels) -> List<FloatArray>): Face? {
+        var R = turn; var c = at; var good: Face? = null
+        for (round in 0..1) {        // la seconda volta la testa è già dritta
+            val cc = apply(R, c)
+            val v = b.view(R, cc[0], cc[1], 1.7 * wide, 1100)
+            val p = find(v.im).minByOrNull { val m = mid(it); hypot(m[0] - 550, m[1] - 550) } ?: break
+            val q = v.lift(p); val ex = fit(shape(p), q, 6)
+            good = Face(R, q, span(p) * v.s.step, ahead(q, ex), ex)
+            val world = DoubleArray(q.size); for (k in 0 until q.size / 3) back(R, q[k * 3], q[k * 3 + 1], q[k * 3 + 2]).copyInto(world, k * 3)
+            if (!finite(world, 33, 263, 10, 152)) break
+            val R2 = upright(world)
+            if ((0..8).sumOf { R2[it] * R[it] } > 2.996) break
+            c = center(world); R = R2
         }
-        return out
+        return good
     }
 
     private const val ALIKE = .075          // quanto può essere diversa, in larghezze di viso, la forma dello stesso viso nella foto e sul modello

@@ -87,10 +87,10 @@ object Officina {
                 exaggerate = f("accentua", 0f), faceDetail = si("dettaglio", true)) { s, p -> avanza(s.trimEnd('…'), p * 0.95f) }
             scrivi(r.mesh, "dopo.bin"); mapOf("note" to r.notes, "chiusa" to MeshCheck.analyze(r.mesh).watertight)
         }
-        "viso" -> {        // naso, bocca e occhi veri dentro al modello da stampare
+        "viso" -> {        // naso, bocca e occhi veri dentro al modello da stampare, sul viso riportato alle proporzioni della foto
             val m = mesh("prima.bin"); fun stampo(k: String) = o[k]?.let { f -> { File(f).readBytes() } }
             val foto = File(dir, "foto_0.argb").takeIf { it.exists() }?.let { val b = leggi("foto_0.argb"); val w = b.int; val h = b.int; Pixels(w, h, IntArray(w * h).also { b.asIntBuffer().get(it) }) }
-            val r = PrintFace.build(m, foto, ::visi, stampo("bocca"), stampo("naso"), si("occhi", true)) { t, p -> avanza(t.trimEnd('…'), p) }
+            val r = PrintFace.build(m, foto, ::visi, stampo("bocca"), stampo("naso"), si("occhi", true), stampo("forma")) { t, p -> avanza(t.trimEnd('…'), p) }
             if (r.changed) scrivi(r.mesh, "dopo.bin")
             mapOf("nota" to r.note, "perche" to r.why, "rapporto" to r.report, "nasi" to r.noses, "bocche" to r.mouths, "occhi" to r.eyes, "triangoli" to r.mesh.tCount)
         }

@@ -662,22 +662,22 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
                 Button({ vm.openSkin(j.id) }, Modifier.weight(1f)) { Text("Apri nel visore") }
                 OutlinedButton({ vm.shareSkin(j.id, ctx::startActivity) }, Modifier.weight(1f)) { Text("Invia GLB") }
             }
-            Hint("Il più bello da guardare: con gli occhi a strati (iride, cornea, ciglia), il naso e la bocca veri se il computer li ha fatti. L'anteprima e i file da stampare hanno la forma sola.")
+            Hint("Il più bello da guardare: col viso nelle proporzioni della foto, gli occhi a strati (iride, cornea, ciglia), il naso e la bocca veri se il computer li ha fatti. L'anteprima e i file da stampare hanno la forma sola.")
         }
-        if (remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, vm.realNose, j.status) { vm.canEyes(j.id) }) {
+        if (remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, vm.realNose, vm.faceShape, j.status) { vm.canEyes(j.id) }) {
             Text("Con ${vm.faceParts} (GLB)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button({ vm.openEyes(j.id) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text("Apri nel visore") }
                 OutlinedButton({ vm.openEyes(j.id, ctx::startActivity) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text("Invia GLB") }
             }
-            Hint("Li fa il telefono, senza rete: occhi con iride e cornea, ciglia e sopracciglia a peli, occhiali con le lenti di vetro, il naso con le narici cave, e la bocca con labbra vere e, se è aperta, denti, " +
+            Hint("Li fa il telefono, senza rete: il viso con le proporzioni della foto, occhi con iride e cornea, ciglia e sopracciglia a peli, occhiali con le lenti di vetro, il naso con le narici cave, e la bocca con labbra vere e, se è aperta, denti, " +
                 "gengive e lingua. Vale per i modelli con un viso, anche per quelli già fatti: la prima volta ci mette un po'. L'anteprima e i file da stampare restano com'erano.")
         }
-        remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, vm.realNose, j.status, j.stats) { vm.facePrinted(j.id) }?.let { on ->
+        remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, vm.realNose, vm.faceShape, j.status, j.stats) { vm.facePrinted(j.id) }?.let { on ->
             Text("${vm.faceParts.replaceFirstChar { it.uppercase() }} nella stampa (STL e 3MF)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
             OutlinedButton({ vm.setFacePrint(j.id, !on) }, Modifier.fillMaxWidth(), enabled = !vm.exportBusy) { Text(if (on) "Togli dal modello da stampare" else "Fondi nel modello da stampare") }
             Hint(if (on) "L'anteprima, l'STL e il 3MF hanno il viso rifatto, in un pezzo solo. Se non ti piace, togliendolo torna la forma di prima."
-                else "Cambia la forma, non solo i colori: narici cave, labbra vere (coi denti se la bocca è aperta), palpebre e occhi in rilievo con l'iride incisa, fusi in un pezzo solo e chiuso. " +
+                else "Cambia la forma, non solo i colori: proporzioni del viso come nella foto, narici cave, labbra vere (coi denti se la bocca è aperta), palpebre e occhi in rilievo con l'iride incisa, fusi in un pezzo solo e chiuso. " +
                     "Rende sui busti e sulle teste; su una figura intera il viso è troppo piccolo per vedersi. Ci mette un minuto o due, e si può togliere.")
         }
         var reportPreview by remember(j.id) { mutableStateOf<String?>(null) }
@@ -1343,6 +1343,15 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint("Da una foto sola il motore si inventa quanto è profondo il soggetto. Con una foto nel riquadro Sinistra o Destra la forma " +
                 "si allunga o si accorcia finché la sagoma di lato combacia; se non combacia bene resta com'è.")
             Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.faceShape, { vm.updateFaceShape(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Fisionomia della foto nei modelli a colori")
+            }
+            Hint("Per i modelli del telefono, del PC e del Mac. Prima di rifare occhi, naso e bocca, l'app confronta i punti del viso della foto con quelli del modello, visto dallo stesso lato, e ne corregge " +
+                "la forma: larghezza del viso, mascella, mento, distanza degli occhi, e di profilo quanto sporge il naso e quanto rientrano gli occhi. Asimmetrie, rughe e barba restano. Se il viso non " +
+                "viene più vicino alla foto, o nella foto non si vede, resta com'era. Nel visore, in Strumenti, si possono accendere i punti del viso con le misure. Si vede nei file GLB; nel modello da " +
+                "stampare solo con l'interruttore qui sotto. Sul telefono servono gli «aiuti per la forma».")
+            Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.layeredEyes, { vm.updateLayeredEyes(it) })
                 Spacer(Modifier.width(10.dp))
                 Text("Occhi a strati nei modelli a colori")
@@ -1368,7 +1377,7 @@ private fun SettingsScreen(vm: AppViewModel) {
                 "l'umido dove servono. Se è aperta ci sono anche denti, gengive, lingua e palato. Una bocca coperta (fiori, mano, mascherina) o troppo " +
                 "piccola resta com'era. Si vede nei file GLB, anche dopo Clean Studio e Statua; nel modello da stampare solo con l'interruttore qui sotto. Sul telefono servono gli «aiuti per la forma».")
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(vm.facePrint, { vm.updateFacePrint(it) }, enabled = vm.layeredEyes || vm.realNose || vm.realMouth)
+                Switch(vm.facePrint, { vm.updateFacePrint(it) }, enabled = vm.layeredEyes || vm.realNose || vm.realMouth || vm.faceShape)
                 Spacer(Modifier.width(10.dp))
                 Text("Anche nel modello da stampare")
             }

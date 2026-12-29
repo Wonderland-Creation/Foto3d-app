@@ -417,7 +417,7 @@ internal object RealNose {
     }
 
     /** Quanto la pelle di fianco al naso sta più avanti di dove dovrebbe, in larghezze di naso. */
-    private fun ahead(q: DoubleArray, expect: DoubleArray): Double {
+    fun ahead(q: DoubleArray, expect: DoubleArray): Double {
         val e = DoubleArray(468) { q[it * 3 + 2] - expect[it * 3 + 2] }; val m = Fields.median(e.filter { it.isFinite() }.toDoubleArray()); val k = SIDES.map { e[it] - m }.filter { it.isFinite() }
         val w = hypot(q[WINGS[0] * 3] - q[WINGS[1] * 3], q[WINGS[0] * 3 + 1] - q[WINGS[1] * 3 + 1]); return if (k.isEmpty() || !w.isFinite()) 0.0 else Fields.median(k.toDoubleArray()) / w
     }
