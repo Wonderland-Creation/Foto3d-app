@@ -664,7 +664,7 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
             }
             Hint("Il più bello da guardare: col viso nelle proporzioni della foto, gli occhi a strati (iride, cornea, ciglia), il naso e la bocca veri se il computer li ha fatti. L'anteprima e i file da stampare hanno la forma sola.")
         }
-        if (remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, vm.realNose, vm.faceShape, j.status) { vm.canEyes(j.id) }) {
+        if (remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, vm.realNose, vm.realEars, vm.realHair, vm.faceShape, j.status) { vm.canEyes(j.id) }) {
             Text("Con ${vm.faceParts} (GLB)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp), modifier = Modifier.fillMaxWidth()) {
                 Button({ vm.openEyes(j.id) }, Modifier.weight(1f), enabled = !vm.exportBusy) { Text("Apri nel visore") }
@@ -1376,6 +1376,22 @@ private fun SettingsScreen(vm: AppViewModel) {
             Hint("Per i modelli del telefono, del PC e del Mac. Il motore dipinge la bocca su una superficie impastata: così le labbra hanno la forma di una bocca vera, con contorno, posa e colore della foto, i solchi e " +
                 "l'umido dove servono. Se è aperta ci sono anche denti, gengive, lingua e palato. Una bocca coperta (fiori, mano, mascherina) o troppo " +
                 "piccola resta com'era. Si vede nei file GLB, anche dopo Clean Studio e Statua; nel modello da stampare solo con l'interruttore qui sotto. Sul telefono servono gli «aiuti per la forma».")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.realEars, { vm.updateRealEars(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Orecchie vere nei modelli a colori")
+            }
+            Hint("Per i modelli del telefono, del PC e del Mac. Il motore fa una gobba con le pieghe dipinte: così l'orecchio ha elice, conca, trago e lobo veri. Posto, misura, inclinazione e sporgenza sono quelli " +
+                "del modello, uno per lato; le pieghe sono di un orecchio medio, perché dalla foto non si leggono. Se è coperto da capelli o da un cappello resta com'era. Si vede nei file GLB. Sul telefono " +
+                "servono gli «aiuti per la forma».")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.realHair, { vm.updateRealHair(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Capelli, barba e baffi a ciocche")
+            }
+            Hint("Per i modelli del telefono, del PC e del Mac. Sopra alla massa liscia del motore crescono ciocche vere, che seguono il verso che si vede sul modello e ne prendono il colore. La barba si fa solo se " +
+                "nella foto c'è, corta o lunga a seconda di quanto si vede; la lunghezza dei peli è una stima. Si vede nei file GLB, non nel modello da stampare. Sul telefono servono gli «aiuti per la forma» e " +
+                "qualche secondo in più.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.facePrint, { vm.updateFacePrint(it) }, enabled = vm.layeredEyes || vm.realNose || vm.realMouth || vm.faceShape)
                 Spacer(Modifier.width(10.dp))

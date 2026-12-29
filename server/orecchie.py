@@ -209,7 +209,6 @@ def metti(g, M, w, R, p, lato, nome, capello=None, aiuto=0.):
     visto = visto & (gobba < .9) & ~vecchio | dentro & visto & (gobba < 3.2)      # quello che gli sta davanti non è suo
     gobba = np.where(visto, gobba, 0)
     stretta = zona * (STRETTO + (.95 - STRETTO) * np.clip(sfuma((vecchio & ~dentro).astype(float), 3) * 2, 0, 1))
-    tetto = np.where(dentro | vecchio, 3.2, .9)
     S = s["sagoma"]
     hs, hm = S[:, 2], leggi(gr, gobba, posto.va(S))
     alto = hs > .6
@@ -222,6 +221,7 @@ def metti(g, M, w, R, p, lato, nome, capello=None, aiuto=0.):
     zz = leggi(gr, np.where(visto & ~dentro, z, testa), xy)
     k1 = liscio((e - .30) / .45)
     misura = (posto.sx + posto.sy) / 2
+    tetto = np.where(dentro | vecchio, min(3.2, 1.75 * sporge * misura + .6), .9)      # più in fuori dell'orecchio nuovo c'è altro
     alt = leggi(gr, testa, xy) + P[:, 2] * sporge * misura
     V = np.c_[xy, alt * (1 - k1) + zz * k1 + np.interp(e, [.72, .90, .97, 1.10], [0, .004, 0, -.05])]
     # ---- i colori: quelli dell'orecchio che c'era, senza le pieghe dipinte; le pieghe ora sono vere, e in fondo la pelle è più rossa e in ombra

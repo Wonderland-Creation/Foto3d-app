@@ -11,7 +11,7 @@ import kotlin.math.max
 import kotlin.math.min
 
 /**
- * Occhi, naso ([RealNose]) e bocca ([RealMouth]) veri su un modello a colori, dopo averne corretto la fisionomia ([FaceShape]): il motore li dipinge su una superficie impastata, qui si rifanno a strati (iride incassata, pupilla, cornea
+ * Occhi, naso ([RealNose]), bocca ([RealMouth]) e orecchie ([RealEar]) veri, capelli e barba a ciocche ([Strands]) su un modello a colori, dopo averne corretto la fisionomia ([FaceShape]): il motore li dipinge su una superficie impastata, qui si rifanno a strati (iride incassata, pupilla, cornea
  * trasparente, lacrima), con ciglia e sopracciglia a peli e, se c'è, gli occhiali di vetro. Tutto sul telefono, senza rete. Sul PC lo stesso lavoro lo fa
  * server/occhi.py. Occhi chiusi o coperti da qualcosa che non è una lente restano com'erano. Il modello da stampare qui non si tocca: quello è lavoro di [PrintFace].
  */
@@ -23,13 +23,15 @@ object LayeredEyes {
 
     /** [mesh] = il modello (mm, Z in su), col viso già corretto se si è potuto ([shaped] = cosa è cambiato; [cards] = i punti e le misure di ogni viso); [gone] = i suoi triangoli da non mostrare; [pieces] = i pezzi nuovi (mm, Y in su). */
     class Result(val mesh: Mesh, val gone: BooleanArray, val pieces: List<EyePiece>, val eyes: Int, val glasses: Boolean, val brows: Int, val report: List<String>,
-                 val mouths: Int = 0, val teeth: Boolean = false, val noses: Int = 0, val nostrils: Boolean = false, val shaped: List<String> = emptyList(), val cards: List<Map<String, Any?>> = emptyList()) {
-        val changed get() = eyes > 0 || glasses || mouths > 0 || noses > 0 || shaped.isNotEmpty()
+                 val mouths: Int = 0, val teeth: Boolean = false, val noses: Int = 0, val nostrils: Boolean = false, val shaped: List<String> = emptyList(), val cards: List<Map<String, Any?>> = emptyList(),
+                 val ears: Int = 0, val hairs: List<String> = emptyList()) {
+        val changed get() = eyes > 0 || glasses || mouths > 0 || noses > 0 || shaped.isNotEmpty() || ears > 0 || hairs.isNotEmpty()
         val note get() = if (!changed) null else listOfNotNull(
             if (shaped.isEmpty()) null else if (shaped.size == 1) shaped[0] else "Fisionomia corretta sui punti della foto (${shaped.size} visi)",
             if (eyes > 0) "Occhi rifatti a strati ($eyes): iride, cornea, ciglia" + (if (brows > 0) ", sopracciglia a peli" else "") else null,
             if (glasses) "Occhiali: le lenti sono di vetro e sotto ci sono gli occhi" else null,
             if (noses > 0) "Naso rifatto" + (if (noses > 1) " ($noses)" else "") + ": punta, ali e narici cave" + (if (nostrils) ", aperte come nella foto" else "") else null,
+            if (ears > 0) "Orecchie rifatte ($ears): posto e misura dal modello, pieghe di un orecchio medio" else null, if (hairs.isNotEmpty()) hairs.joinToString(", ").replaceFirstChar { it.uppercase() } + " a ciocche" else null,
             if (mouths > 0) "Bocca rifatta" + (if (mouths > 1) " ($mouths)" else "") + ": labbra" + (if (teeth) ", denti, gengive e lingua" else "") else null).joinToString(". ")
     }
 
@@ -87,8 +89,14 @@ object LayeredEyes {
     private var noseMold: NoseMold? = null
     @Synchronized internal fun noseMold(read: () -> ByteArray) = noseMold ?: NoseMold.read(read()).also { noseMold = it }
 
+    private var earMold: EarMold? = null
+    @Synchronized internal fun earMold(read: () -> ByteArray) = earMold ?: EarMold.read(read()).also { earMold = it }
     private var faceMold: FaceMold? = null
     @Synchronized internal fun faceMold(read: () -> ByteArray) = faceMold ?: FaceMold.read(read()).also { faceMold = it }
+
+    /** Orecchie, capelli e barba: [ears] = legge assets/orecchio/orecchio.bin (null = le orecchie restano com'erano); [hair] = quanto ogni pixel di un'immagine è capelli, 0-1 (null se la
+     *  rete non c'è); [grow] = capelli, barba e baffi a ciocche; [head] = legge assets/viso/viso.bin, che dice dove sta un orecchio rispetto al viso. */
+    class Around(val ears: (() -> ByteArray)?, val hair: ((Pixels) -> FloatArray?)?, val grow: Boolean, val head: () -> ByteArray)
 
     /**
      * [photo] = la foto principale; [find] = i visi di un'immagine, 478 punti in pixel; [sharp] = i colori della foto per punti del modello in mm (punti,
@@ -96,7 +104,7 @@ object LayeredEyes {
      * resta com'è; [nose] lo stesso per il naso (assets/naso/naso.bin); [shape] per la fisionomia (assets/viso/viso.bin). [eyes] = false: gli occhi restano com'erano.
      */
     fun build(mesh: Mesh, photo: Pixels?, find: (Pixels) -> List<FloatArray>, sharp: ((FloatArray, FloatArray) -> FloatArray)? = null,
-              mouth: (() -> ByteArray)? = null, eyes: Boolean = true, nose: (() -> ByteArray)? = null, shape: (() -> ByteArray)? = null, progress: (String, Float) -> Unit = { _, _ -> }): Result {
+              mouth: (() -> ByteArray)? = null, eyes: Boolean = true, nose: (() -> ByteArray)? = null, shape: (() -> ByteArray)? = null, around: Around? = null, progress: (String, Float) -> Unit = { _, _ -> }): Result {
         val none = { why: String -> Result(mesh, BooleanArray(mesh.tCount), emptyList(), 0, false, 0, listOf(why)) }
         if (mesh.col == null) return none("modello senza colori")
         val whole = body(mesh)
@@ -111,8 +119,8 @@ object LayeredEyes {
         val s = reshape(mesh, whole, faces, seen, shape?.let { faceMold(it) }, find, true) { t -> progress(t, .30f) }
         // la foto dà i colori alla pelle dov'era prima che il viso si spostasse
         val from = if (sh == null || s.made.isEmpty()) sh else { p: FloatArray, c: FloatArray -> sh(s.made.foldRight(p) { m, q -> m.source(q) }, c) }
-        val r = onFaces(s.mesh, s.whole, s.faces, photo, seen, find, from, progress, mouth?.let { mold(it) }, eyes, nose?.let { noseMold(it) })
-        return Result(r.mesh, r.gone, r.pieces, r.eyes, r.glasses, r.brows, s.report + r.report, r.mouths, r.teeth, r.noses, r.nostrils, s.made.map { it.note }, s.cards)
+        val r = onFaces(s.mesh, s.whole, s.faces, photo, seen, find, from, progress, mouth?.let { mold(it) }, eyes, nose?.let { noseMold(it) }, around)
+        return Result(r.mesh, r.gone, r.pieces, r.eyes, r.glasses, r.brows, s.report + r.report, r.mouths, r.teeth, r.noses, r.nostrils, s.made.map { it.note }, s.cards, r.ears, r.hairs)
     }
 
     /** Il modello coi visi corretti ([made]), i visi riletti e una scheda per ognuno. */
@@ -155,8 +163,8 @@ object LayeredEyes {
 
     /** Dai visi già trovati: [faces] sul modello, [seen] nella foto. */
     internal fun onFaces(mesh: Mesh, whole: Body, faces: List<EyeFaces.Face>, photo: Pixels?, seen: List<FloatArray>, find: (Pixels) -> List<FloatArray>,
-                         sh: ((FloatArray, FloatArray) -> FloatArray)?, progress: (String, Float) -> Unit, mold: MouthMold? = null, withEyes: Boolean = true, noseMold: NoseMold? = null): Result {
-        val gone = BooleanArray(mesh.tCount); val out = ArrayList<EyePiece>(); val rep = ArrayList<String>(); var eyes = 0; var brows = 0; var glasses = false; var mouths = 0; var teeth = false; var noses = 0; var nostrils = false; val trims = ArrayList<() -> EyePiece?>()
+                         sh: ((FloatArray, FloatArray) -> FloatArray)?, progress: (String, Float) -> Unit, mold: MouthMold? = null, withEyes: Boolean = true, noseMold: NoseMold? = null, around: Around? = null): Result {
+        val gone = BooleanArray(mesh.tCount); val out = ArrayList<EyePiece>(); val rep = ArrayList<String>(); var eyes = 0; var brows = 0; var glasses = false; var mouths = 0; var teeth = false; var noses = 0; var nostrils = false; var ears = 0; val hairs = ArrayList<String>(); val trims = ArrayList<() -> EyePiece?>()
         val cornea = EyeMaterial("Cornea", rough = .03f, glass = 1.376f); val tearMat = EyeMaterial("Lacrima", rough = .05f, glass = 1.336f)
         val hole = EyeMaterial("Pupilla", .002f, .002f, .002f, rough = 1f, dark = true)
         val who = EyeFaces.match(faces, seen)
@@ -164,7 +172,7 @@ object LayeredEyes {
             if (who[nv].extra) { rep.add("viso ${nv + 1}: nella foto non c'è"); continue }
             val ph = who[nv].photo; val R = fc.R; var p = fc.p; var b = whole
             val tag = if (faces.size == 1) "" else " ${nv + 1}"
-            var zone: RealNose.Zone? = null; val cuts = ArrayList<Cut>(); val turned = if (mold != null || noseMold != null) whole.turned(R) else FloatArray(0)
+            var zone: RealNose.Zone? = null; val cuts = ArrayList<Cut>(); val turned = if (mold != null || noseMold != null || around != null) whole.turned(R) else FloatArray(0)
             if (noseMold != null) {    // prima della bocca, che poi si ferma dove comincia lui
                 progress("Naso: viso ${nv + 1} di ${faces.size}…", .40f + .5f * nv / faces.size)
                 val (made, why) = try { RealNose.build(noseMold, whole, turned, fc, photo, ph, sh, BooleanArray(2) { fc.ahead[it] > EyeGlasses.AHEAD }, tag, nv.toLong(), mold?.let { RealMouth.outline(it, fc.p, photo, ph) }) } catch (x: OutOfMemoryError) { null to "memoria piena" } catch (x: RuntimeException) { null to "non riuscito ($x)" }
@@ -178,6 +186,25 @@ object LayeredEyes {
                 rep.add("bocca$tag: ${made?.note ?: why}")
             }
             if (cuts.isNotEmpty()) trims.add { trim(whole, turned, gone, cuts, "Pelle attorno$tag") }
+            if (around != null) {      // anche questi sul modello intero
+                progress("Orecchie, capelli e barba: viso ${nv + 1} di ${faces.size}…", .50f + .4f * nv / faces.size)
+                try {
+                    val hm = faceMold(around.head); val all = Strands.whole(hm, fc.p)
+                    if (all == null) rep.add("orecchie e capelli$tag: il viso non si vede abbastanza") else {
+                        var hd: Strands.Head? = null; val away = ArrayList<(Double, Double, Double) -> Double>()
+                        if (around.hair != null) hd = try { Strands.Head(whole, turned, all, around.hair, if (photo != null && ph != null) Strands.rough(ph.px, photo) else null).takeIf { it.ready } } catch (x: OutOfMemoryError) { rep.add("capelli$tag: memoria piena"); null }
+                        if (around.ears != null) for ((l, x) in RealEar.both(earMold(around.ears), hm, whole, turned, fc, tag, hd?.let { h -> { q -> h.hair(q) } }).withIndex()) {
+                            val made = x.first; rep.add("orecchio ${SIDE[l]}$tag: ${made?.note ?: x.second}"); if (made == null) continue
+                            out.add(made.piece); for (t in made.gone) gone[t] = true; away.add(made.far); ears++; trims.add { trim(whole, made.side, gone, listOf(made.cut), "Pelle attorno all'orecchio ${SIDE[l]}$tag") }
+                        }
+                        if (around.grow && hd != null) {
+                            for (x in out) if (x.name == "Naso$tag" || x.name == "Labbra$tag") hd.over(Body(x.v, x.f, x.v, x.v, x.f).turned(R), x.f)
+                            val lo = FloatArray(3) { Float.MAX_VALUE }; val hi = FloatArray(3) { -Float.MAX_VALUE }; for (i in whole.v.indices) { lo[i % 3] = min(lo[i % 3], whole.v[i]); hi[i % 3] = max(hi[i % 3], whole.v[i]) }
+                            val (ps, note) = hd.grow(R, tag, away, nv + 1L, min(1.0, hd.W / (0..2).maxOf { hi[it] - lo[it] } / .07)); out.addAll(ps); for (x in ps) x.name.removeSuffix(tag).lowercase().let { if (it !in hairs) hairs.add(it) }; rep.add("peli$tag: $note")
+                        } else if (around.grow) rep.add("peli$tag: manca la rete dei capelli")
+                    }
+                } catch (x: OutOfMemoryError) { rep.add("orecchie e capelli$tag: memoria piena") } catch (x: RuntimeException) { rep.add("orecchie e capelli$tag: non riusciti ($x)") }
+            }
             if (!withEyes) continue
             progress("Occhi: viso ${nv + 1} di ${faces.size}…", .55f + .4f * nv / faces.size)
             fun world(v: DoubleArray) = FloatArray(v.size).also { o -> for (k in 0 until v.size / 3) { val q = EyeFaces.back(R, v[k * 3], v[k * 3 + 1], v[k * 3 + 2]); for (c in 0..2) o[k * 3 + c] = q[c].toFloat() } }
@@ -296,7 +323,7 @@ object LayeredEyes {
         }
         for (x in trims) x()?.let { out.add(it) }           // per ultimi: gli occhi possono aver già tolto qualche triangolo
         progress("Finito", 1f)
-        return Result(mesh, gone, out, eyes, glasses, brows, rep, mouths, teeth, noses, nostrils)
+        return Result(mesh, gone, out, eyes, glasses, brows, rep, mouths, teeth, noses, nostrils, ears = ears, hairs = hairs)
     }
 
     /** I triangoli davanti a un riquadro, senza quelli [hidden]. */
