@@ -3948,7 +3948,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             if (it is CancellationException || it is Stop.Stopped) throw it
             report.put("errore_viso_stampa", it.message ?: it.javaClass.simpleName); notesExtra.add("Occhi, naso e bocca nella stampa non riusciti: resta la forma del motore.")
         }.getOrNull() else null
-        face?.let { report.put("viso_stampa", JSONArray(it.report)); notesExtra.add(it.note?.let { n -> "$n. Si toglie in Esporta." } ?: "Occhi, naso e bocca nella stampa: su questo modello non c'è un viso da rifare.") }
+        face?.let { report.put("viso_stampa", JSONArray(it.report)); notesExtra.add(it.note?.let { n -> "$n. Si toglie in Esporta." } ?: "Occhi, naso e bocca nella stampa: ${it.why}.") }
         val solid = face?.mesh ?: res.mesh
         solid.save(File(dir, "preview.bin"))
         MeshIO.writeStl(solid, File(dir, "modello.stl"))
@@ -4445,9 +4445,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
             val dir = store.dir(id); val pv = File(dir, "preview.bin")
             fun say(s: String) { viewModelScope.launch(Dispatchers.Main) { toast = s } }
             val err = try {
-                val was = Mesh.load(pv); var note: String? = null
-                val now = if (on) fused(was, mainPhotoOf(id), ::say)?.also { note = it.note }?.takeIf { it.changed }?.mesh else Mesh.load(plain!!)
-                if (now == null) "Su questo modello non trovo un viso da rifare: resta com'è."
+                val was = Mesh.load(pv); var note: String? = null; var why: String? = null
+                val now = if (on) fused(was, mainPhotoOf(id), ::say)?.also { note = it.note; why = it.why }?.takeIf { it.changed }?.mesh else Mesh.load(plain!!)
+                if (now == null) "Resta com'è: ${why ?: "mancano gli «aiuti per la forma»"}."
                 else {
                     say("Salvo i file da stampare…")
                     val hair = loadHair(id, was)?.let { PrintFace.carry(was, it, now) }

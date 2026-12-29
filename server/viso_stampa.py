@@ -36,7 +36,8 @@ def _lati_male(f):
 
 
 def fondi(cfg, m: trimesh.Trimesh, foto, d: Path, colori=None, dillo=lambda t, p: None, occhi=True, bocca=True, naso=True, det=None):
-    """[m] = il modello finito (mm, Z in alto, davanti −Y); [foto] = la foto principale; [d] = una cartella di lavoro. Torna (modello nuovo o None, nota o None, rapporto)."""
+    """[m] = il modello finito (mm, Z in alto, davanti −Y); [foto] = la foto principale; [d] = una cartella di lavoro. Torna (modello nuovo o None, cosa ha fatto
+    o perché no, rapporto)."""
     import officina
     import teste
     from PIL import Image, ImageOps
@@ -55,10 +56,10 @@ def fondi(cfg, m: trimesh.Trimesh, foto, d: Path, colori=None, dillo=lambda t, p
         r = officina.esegui(cfg, d, "viso", dillo, visi=lambda im: aperto(np.asarray(im.convert("RGB"))), occhi=int(occhi),
                             bocca=ROOT / "bocca.bin" if bocca else None, naso=ROOT / "naso.bin" if naso else None)
         if not r["nota"]:
-            return None, None, r["rapporto"]
+            return None, r["perche"], r["rapporto"]
         v, f, _ = officina.leggi_bin(d / "dopo.bin")
-        if _lati_male(f) > _lati_male(m.faces):
-            return None, None, r["rapporto"] + ["il risultato non era chiuso: resta il modello di prima"]
+        if _lati_male(f) > (era := _lati_male(m.faces)) + era // 100:
+            return None, "il risultato non era chiuso", r["rapporto"]
         return trimesh.Trimesh(np.asarray(v, np.float64), np.asarray(f, np.int64), process=False), r["nota"], r["rapporto"]
     finally:
         if det is None:

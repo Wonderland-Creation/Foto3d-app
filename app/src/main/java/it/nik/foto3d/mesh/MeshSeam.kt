@@ -118,11 +118,25 @@ internal class Sheet(val v: DoubleArray, val f: IntArray, val col: FloatArray, v
         return loops(next)
     }
 
-    /** Dove i triangoli [off] toccano gli altri: giri di punti nel verso di quelli che restano, dal più lungo. null se un punto sta su due giri. */
-    fun border(off: BooleanArray): List<IntArray>? {
+    /**
+     * La superficie senza i triangoli [off], e i giri di punti dove li toccava, nel verso di quelli che restano, dal più lungo. Un punto dove il bordo passa due
+     * volte (due lembi che si toccano lì e basta) diventa un punto per lembo.
+     */
+    fun without(off: BooleanArray): Pair<Sheet, List<IntArray>> {
         val s = HashSet<Long>(); for (t in 0 until tris) if (off[t]) for (k in 0..2) s.add((f[t * 3 + (k + 1) % 3].toLong() shl 32) or f[t * 3 + k].toLong())
-        val next = HashMap<Int, Int>(); for (t in 0 until tris) if (!off[t]) for (k in 0..2) { val a = f[t * 3 + k]; val b = f[t * 3 + (k + 1) % 3]; if (((a.toLong() shl 32) or b.toLong()) in s && next.put(a, b) != null) return null }
-        return loops(next)
+        val o = IntList(f.size); val edge = IntList(1024); val from = HashMap<Int, Int>(); val twice = HashMap<Int, IntList>()
+        for (t in 0 until tris) if (!off[t]) for (k in 0..2) { val a = f[t * 3 + k]; val b = f[t * 3 + (k + 1) % 3]; if (((a.toLong() shl 32) or b.toLong()) in s) { edge.add(o.size); if (from.put(a, b) != null) twice[a] = IntList(16) }; o.add(a) }
+        val nv = DoubleList(v.size + 64); val nc = FloatList(col.size + 64); for (x in v) nv.add(x); for (x in col) nc.add(x); var many = n
+        if (twice.isNotEmpty()) {
+            for (h in 0 until o.size) twice[o[h]]?.add(h)
+            for ((p, hs) in twice) {          // i triangoli attorno al punto, a gruppi: stanno insieme se hanno un lato in comune che parte da lì
+                val h = hs.toArray(); val g = IntArray(h.size) { it }; fun top(x: Int): Int { var y = x; while (g[y] != y) y = g[y]; return y }
+                val by = HashMap<Int, Int>(); for (q in h.indices) { val t = h[q] / 3 * 3; for (c in 1..2) { val x = o[t + (h[q] - t + c) % 3]; val was = by.put(x, q); if (was != null) g[top(q)] = top(was) } }
+                val id = HashMap<Int, Int>(); for (q in h.indices) { val r = top(q); o[h[q]] = id.getOrPut(r) { if (id.isEmpty()) p else { for (c in 0..2) { nv.add(v[p * 3 + c]); nc.add(col[p * 3 + c]) }; many++ } } }
+            }
+        }
+        val fa = o.toArray(); val next = HashMap<Int, Int>(); for (e in 0 until edge.size) { val h = edge[e]; next[fa[h]] = fa[h / 3 * 3 + (h % 3 + 1) % 3] }
+        val r = Sheet(nv.toArray(), fa, nc.toArray()); return r to (r.loops(next) ?: emptyList())
     }
 
     private fun loops(next: HashMap<Int, Int>): List<IntArray>? {

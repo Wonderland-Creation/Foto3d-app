@@ -145,7 +145,7 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   modello già fatto con `POST /api/jobs/{id}/rifai` e `viso_stampa=si` o `no`. Le parti sono quelle accese per il modello a colori. La pelle del motore si taglia lungo il bordo della
   parte nuova e questa si cuce al suo posto, con gli stessi punti sui due lati: resta una superficie sola, chiusa. Le narici sono cave ma si fermano a mezzo centimetro (su un naso
   vero), in una bocca aperta denti, gengive e lingua sono attaccati al fondo, gli occhi sono in rilievo con l'iride e la pupilla incise di qualche decimo; niente ciglia, cornee e lenti,
-  che una stampante non può fare. Una parte che non si riesce a cucire resta com'era, e il perché sta in `viso_stampa/rapporto.json` nella cartella del lavoro. Il calcolo è codice dell'app
+  che una stampante non può fare. Una parte che non si riesce a cucire resta com'era: succede coi modelli che sono un guscio bucato, e lì prima va rifatta la superficie con Clean Studio. Il perché sta in `viso_stampa/rapporto.json` nella cartella del lavoro. Il calcolo è codice dell'app
   (`PrintFace.kt` e `MeshSeam.kt`, dentro `pc/rifinitura.jar`): quando gli servono i visi di un'immagine li chiede a MediaPipe di qui (`officina.esegui`, `visi=`).
 - `facce.py`: via i puntini scuri dalla pelle di TRELLIS.2. Il motore fa un guscio a due pareti distanti pochi decimi e dove si toccano la normale è quella della parete
   interna; si rifanno solo quelle sbagliate, senza spostare niente.

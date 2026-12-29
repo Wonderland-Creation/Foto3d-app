@@ -133,7 +133,7 @@ def viso(pelle=True, foto=True, **parti):
         visti["prima"] = m
         nuovo, nota, rap = viso_stampa.fondi({}, m, tmp / "foto.png" if foto else None, tmp / "viso", c, det=det, **parti)
         visti.update(rap=rap, nota=nota, viste=det.viste, dopo=nuovo)
-        return (m, [f"niente da rifare: {rap}"]) if nuovo is None else (nuovo, [nota])
+        return (m if nuovo is None else nuovo), [nota]
     return g
 
 
@@ -159,7 +159,7 @@ ok("naso, bocca, occhi (2)" in r["avvisi"][0] and r["chiusa"], f"a 60 mm con la 
 r = post.finish(tmp, post.params(60, "altezza", "false", "0", "nessuna"), viso=viso(foto=False, occhi=False, bocca=False))
 ok(r["avvisi"][0].endswith("naso") and r["chiusa"], f"solo il naso, senza foto: {r['avvisi'][0]}")
 r = post.finish(tmp, post.params(60, "altezza", "false", "0", "nessuna"), viso=viso(pelle=False, foto=False))
-ok("niente da rifare" in r["avvisi"][0] and r["facce"] == len(visti["prima"].faces) and r["chiusa"], "senza un viso resta la forma di prima")
+ok("non c'è un viso da rifare" in r["avvisi"][0] and r["facce"] == len(visti["prima"].faces) and r["chiusa"], "senza un viso resta la forma di prima")
 r = post.finish(tmp, post.params(60, "altezza", "false", "0", "nessuna"))
 ok(r["facce"] == len(visti["prima"].faces), "spento non cambia niente")
 

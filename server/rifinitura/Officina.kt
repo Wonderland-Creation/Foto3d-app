@@ -92,7 +92,7 @@ object Officina {
             val foto = File(dir, "foto_0.argb").takeIf { it.exists() }?.let { val b = leggi("foto_0.argb"); val w = b.int; val h = b.int; Pixels(w, h, IntArray(w * h).also { b.asIntBuffer().get(it) }) }
             val r = PrintFace.build(m, foto, ::visi, stampo("bocca"), stampo("naso"), si("occhi", true)) { t, p -> avanza(t.trimEnd('…'), p) }
             if (r.changed) scrivi(r.mesh, "dopo.bin")
-            mapOf("nota" to r.note, "rapporto" to r.report, "nasi" to r.noses, "bocche" to r.mouths, "occhi" to r.eyes, "triangoli" to r.mesh.tCount)
+            mapOf("nota" to r.note, "perche" to r.why, "rapporto" to r.report, "nasi" to r.noses, "bocche" to r.mouths, "occhi" to r.eyes, "triangoli" to r.mesh.tCount)
         }
         else -> throw IllegalArgumentException("Comando sconosciuto: $cosa")
     }

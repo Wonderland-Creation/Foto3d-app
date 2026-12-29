@@ -31,14 +31,17 @@ object PrintFace {
     private const val THIN = 5.0           // un naso più stretto di così (mm): le narici restano due fossette
     private const val MOUTH = .20          // quanto può andare in fondo una bocca aperta, in larghezze di bocca
     private const val SLOPE = .035         // quanto è larga la discesa dalle labbra ai denti
-    private const val SHORE = 1.5          // quanto scende ripido, dentro all'occhio, l'orlo delle palpebre
+    private const val SHORE = 3.0          // quanto scende ripido, dentro all'occhio, l'orlo delle palpebre
     private const val LINE = .985          // dove si uniscono le due labbra
     private val SIDE = arrayOf("destro", "sinistro")
+    private const val SHELL = "la pelle del modello è un guscio bucato, non c'è un bordo intero a cui cucire: prima rifai la superficie con Clean Studio"
     /** Come comincia la nota di un modello col viso già fuso: la scrive anche il computer. */
     const val DONE = "Rifatti anche nella forma da stampare:"
 
     class Result(val mesh: Mesh, val noses: Int, val mouths: Int, val teeth: Boolean, val eyes: Int, val report: List<String>) {
         val changed get() = noses + mouths + eyes > 0
+        /** Perché non è cambiato niente, da dire a chi l'ha chiesto. */
+        val why get() = if (changed) null else if (report.any { SHELL in it }) SHELL else "su questo modello non c'è un viso da rifare"
         val note get() = if (!changed) null else "$DONE " + listOfNotNull(
             if (noses > 0) (if (noses > 1) "$noses nasi" else "naso") else null, if (mouths > 0) (if (mouths > 1) "$mouths bocche" else "bocca") + (if (teeth) " coi denti" else "") else null,
             if (eyes > 0) "occhi ($eyes)" else null).joinToString(", ")
@@ -65,13 +68,14 @@ object PrintFace {
         for ((nv, fc) in faces.withIndex()) {
             if (who[nv].extra) { rep.add("viso ${nv + 1}: nella foto non c'è"); continue }
             val R = fc.R; val ph = who[nv].photo; val tag = if (faces.size == 1) "" else " ${nv + 1}"; val at = (nv + .0f) / faces.size; val part = 1f / faces.size
-            var w = Body(v, f, col, NONE, NO).turned(R); var s = finer(Sheet(DoubleArray(w.size) { w[it].toDouble() }, f, col), fc); w = FloatArray(s.v.size) { s.v[it].toFloat() }; var done = false; var nosed = false
+            var w = Body(v, f, col, NONE, NO).turned(R); var s = finer(Sheet(DoubleArray(w.size) { w[it].toDouble() }, f, col), fc); w = FloatArray(s.v.size) { s.v[it].toFloat() }; var done = false; var nosed = false; var mouthed = false
             fun body(): Body { val x = FloatArray(s.v.size); Fields.par(s.n) { k -> val q = EyeFaces.back(R, s.v[k * 3], s.v[k * 3 + 1], s.v[k * 3 + 2]); for (c in 0..2) x[k * 3 + c] = q[c].toFloat() }; return Body(x, s.f, s.col, Body.normals(x, s.f), NO) }
             var b = body()
             /** Mette la superficie nuova al posto di quella di prima, se è chiusa come lei. */
             fun take(name: String, made: Pair<Sheet?, String>): Boolean {
                 val t = made.first; if (t == null) { rep.add("$name$tag: ${made.second}"); return false }
-                val left = t.open(); if (left > bad) { rep.add("$name$tag: la cucitura lascia ${left - bad} lati aperti"); return false }
+                val left = t.open(); if (left > bad + bad / 100) {          // un modello chiuso resta chiuso; in uno che ha già mille spigoli doppi due in più non cambiano niente
+                    rep.add("$name$tag: la cucitura lascia ${left - bad} lati aperti"); return false }
                 bad = left; s = t; w = FloatArray(t.v.size) { t.v[it].toFloat() }; b = body(); done = true; rep.add("$name$tag: ${made.second}"); return true
             }
             fun <T> safe(f: () -> Pair<T?, String>): Pair<T?, String> = try { f() } catch (x: OutOfMemoryError) { null to "memoria piena" } catch (x: RuntimeException) { null to "non riuscito ($x)" }
@@ -83,7 +87,7 @@ object PrintFace {
             if (mold != null) {
                 progress("Viso da stampare: bocca…", .30f + .65f * (at + .45f * part))
                 val (made, why) = safe { RealMouth.build(mold, b, w, fc, photo, ph, null, tag, nv.toLong(), null, !nosed) }
-                if (made == null) rep.add("bocca$tag: $why") else if (take("bocca", safe { val (k, no) = mouthSkin(made); if (k == null) null to no else graft(s, k, made.patch.far, made.patch.high, .93, made.patch.L, .8, .12) })) { mouths++; if (made.open > 0) teeth = true }
+                if (made == null) rep.add("bocca$tag: $why") else if (take("bocca", safe { val (k, no) = mouthSkin(made); if (k == null) null to no else graft(s, k, made.patch.far, made.patch.high, .93, made.patch.L, .8, .12) })) { mouths++; mouthed = true; if (made.open > 0) teeth = true }
             }
             if (withEyes) {
                 progress("Viso da stampare: occhi…", .30f + .65f * (at + .75f * part)); val lids = arrayOfNulls<Lid>(2)
@@ -95,8 +99,12 @@ object PrintFace {
                     val (g, why) = safe { EyeParts.lid(b, w, LayeredEyes.around(b, w, BooleanArray(b.tris), e.cx - 1.1 * e.L, e.cy - 1.1 * e.L, e.cx + 1.1 * e.L, e.cy + 1.1 * e.L, Fields.median(z) - 2.5 * e.L), l, e, z, null, R).let { it.first to (it.second ?: "") } }
                     if (g == null) rep.add("$name$tag: $why") else lids[l] = g
                 }
+                // tutti e due o nessuno: uno in rilievo e l'altro impastato si notano più di due impastati
+                if (lids.count { it != null } == 1) { rep.add("occhi$tag: se ne può fare uno solo, restano com'erano"); lids.fill(null) }
+                val before = s; val was = bad; var good = 0
                 EyeParts.together(lids[0], lids[1]); val tones = (0..1).map { if (photo != null && ph != null) EyeParts.tones(photo, ph.px, it).iris else null }; val iris = tones[0] ?: tones[1] ?: doubleArrayOf(.24, .16, .11)
-                for (l in 0..1) { val g = lids[l] ?: continue; if (take("occhio ${SIDE[l]}", safe { graft(s, eyeSkin(g, iris), Patch.within(doubleArrayOf(g.x0, g.y0, (g.n - 1) * g.step)) { x, y -> g.at(g.s, x, y) }, { x, y -> g.at(g.z, x, y) }, .37, g.L, .8, .05) })) eyes++ }
+                for (l in 0..1) { val g = lids[l] ?: continue; if (take("occhio ${SIDE[l]}", safe { graft(s, eyeSkin(g, iris), Patch.within(doubleArrayOf(g.x0, g.y0, (g.n - 1) * g.step)) { x, y -> g.at(g.s, x, y) }, { x, y -> g.at(g.z, x, y) }, .37, g.L, .8, .05) })) good++ }
+                if (good == 1) { rep.add("occhi$tag: uno solo si lascia cucire, restano com'erano"); s = before; bad = was; w = FloatArray(s.v.size) { s.v[it].toFloat() }; b = body(); done = nosed || mouthed } else eyes += good
             }
             if (done) { v = b.v; f = b.f; col = b.col }
         }
@@ -146,21 +154,23 @@ object PrintFace {
      * togliere, in [L]: pieghe, narici e bocche del motore se ne vanno con lei. [band] = quanto attorno alla linea si infittisce.
      */
     private fun graft(s: Sheet, patch: Sheet, far: (Double, Double) -> Double, high: (Double, Double) -> Double, c: Double, L: Double, deep: Double, band: Double): Pair<Sheet?, String> {
-        var why = "contorno spezzato"
-        for (k in doubleArrayOf(c, c - .2 * band, c - .5 * band, c - .8 * band)) {
+        var why = "contorno spezzato"; val steps = doubleArrayOf(c, c - .2 * band, c - .5 * band, c - .8 * band)
+        for (k in steps) {
             val r = s.refine(.04 * L) { q, t -> var x = 0.0; var y = 0.0; var z = 0.0; for (i in 0..2) { val p = q.f[t * 3 + i] * 3; x += q.v[p] / 3; y += q.v[p + 1] / 3; z += q.v[p + 2] / 3 }; val d = abs(z - high(x, y)); d < deep * L && abs(far(x, y) - k) < band }
             val mine = BooleanArray(r.n) { val x = r.v[it * 3]; val y = r.v[it * 3 + 1]; val d = r.v[it * 3 + 2] - high(x, y); d > -deep * L && d < .9 * L && far(x, y) < k + 4 * band }
             val cut = r.split({ mine[it] }) { x, y, _, _ -> far(x, y) - k }; val A = cut.s
             val seeds = IntList(1024); for (t in 0 until A.tris) if (cut.side[t] < 0) { var x = 0.0; var y = 0.0; var z = 0.0; for (i in 0..2) { val p = A.f[t * 3 + i] * 3; x += A.v[p] / 3; y += A.v[p + 1] / 3; z += A.v[p + 2] / 3 }; if (abs(z - high(x, y)) < .03 * L && far(x, y) < k - .4 * band) seeds.add(t) }
-            val off = A.flood(seeds.toArray()) { cut.side[it] < 0 }; val rims = A.border(off) ?: continue; if (rims.isEmpty()) continue
-            val kept = IntList(A.f.size); for (t in 0 until A.tris) if (!off[t]) for (i in 0..2) kept.add(A.f[t * 3 + i])
-            val extra = rims.drop(1); if (extra.any { A.length(it) > .6 * L }) { why = "la pelle di prima è bucata sul bordo"; continue }
-            val hole = A.fill(kept, extra)
+            val off = A.flood(seeds.toArray()) { cut.side[it] < 0 }; val (left, rims) = A.without(off)
+            // il bordo giusto è quello davanti: gli altri sono buchi verso l'interno, e si tappano
+            val main = rims.firstOrNull { q -> Fields.median(DoubleArray(q.size) { abs(left.v[q[it] * 3 + 2] - high(left.v[q[it] * 3], left.v[q[it] * 3 + 1])) }) < .03 * L && Fields.median(DoubleArray(q.size) { abs(far(left.v[q[it] * 3], left.v[q[it] * 3 + 1]) - k) }) < .2 * band } ?: run { why = SHELL; null } ?: continue
+            val extra = rims.filter { it !== main }; if (extra.any { left.length(it) > .6 * L }) { why = SHELL; continue }
+            val kept = IntList(left.f.size); for (x in left.f) kept.add(x); val hole = left.fill(kept, extra)
             val B0 = patch.split({ true }) { x, y, _, _ -> far(x, y) - k }; val B1 = B0.s
             var core = -1; var least = 1e300; for (t in 0 until B1.tris) if (B0.side[t] < 0) { val p = B1.f[t * 3] * 3; val d = far(B1.v[p], B1.v[p + 1]); if (d < least) { least = d; core = t } }
             if (core < 0) continue; val on = B1.flood(intArrayOf(core)) { B0.side[it] < 0 }; val B = B1.only { on[it] }; val edge = B.rims() ?: continue; if (edge.size != 1) { why = "la pelle nuova ha ${edge.size} bordi"; continue }
-            val made = hole.sew(rims[0], B, edge[0], .10 * L) ?: continue
-            return made.only { true } to "cucito su %d punti".format(rims[0].size)
+            if (left.length(main) < .7 * B.length(edge[0])) { why = SHELL; continue }
+            val made = hole.sew(main, B, edge[0], .10 * L) ?: continue
+            return made.only { true } to "cucito su %d punti".format(main.size)
         }
         return null to why
     }

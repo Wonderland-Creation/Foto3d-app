@@ -1161,7 +1161,7 @@ def viso_in_stampa(j):
             nuovo, nota, rap = viso_stampa.fondi(CFG, m, prepare_photo(d / j["inputs"][j["main"]]), d / "viso_stampa", viso_stampa.colori_su(m, pelle, T), dillo, **parti)
             (d / "viso_stampa" / "rapporto.json").write_text(json.dumps(rap, ensure_ascii=False, indent=1), encoding="utf-8")
             if nuovo is None:
-                return m, [f"Naso, bocca e occhi nella stampa: niente da rifare ({'; '.join(rap)[:160]})"]
+                return m, [f"Naso, bocca e occhi nella stampa: {nota}. Resta la forma del motore"]
             return nuovo, [nota]
         except Exception as e:
             if j.get("ferma"):
