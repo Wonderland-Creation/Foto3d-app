@@ -662,7 +662,7 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
                 Button({ vm.openSkin(j.id) }, Modifier.weight(1f)) { Text("Apri nel visore") }
                 OutlinedButton({ vm.shareSkin(j.id, ctx::startActivity) }, Modifier.weight(1f)) { Text("Invia GLB") }
             }
-            Hint("Il più bello da guardare: con gli occhi a strati (iride, cornea, ciglia) se il computer li ha fatti. L'anteprima e i file da stampare hanno la forma sola.")
+            Hint("Il più bello da guardare: con gli occhi a strati (iride, cornea, ciglia) e la bocca vera se il computer li ha fatti. L'anteprima e i file da stampare hanno la forma sola.")
         }
         if (remember(j.id, vm.meshVersion, vm.layeredEyes, j.status) { vm.canEyes(j.id) }) {
             Text("Con occhi, ciglia e sopracciglia (GLB)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
@@ -1344,6 +1344,14 @@ private fun SettingsScreen(vm: AppViewModel) {
                 "incassata sotto la cornea trasparente, la pupilla, le palpebre, le ciglia e le sopracciglia a peli; forma, colore e sguardo vengono dalla foto. Gli occhiali hanno " +
                 "lenti di vetro con la tinta della foto, e sotto gli occhi ci sono. Occhi chiusi o troppo piccoli restano com'erano. Si vedono nei file GLB, anche dopo Clean Studio e " +
                 "Statua; il modello da stampare non cambia. Sul telefono servono gli «aiuti per la forma».")
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Switch(vm.realMouth, { vm.updateRealMouth(it) })
+                Spacer(Modifier.width(10.dp))
+                Text("Bocca vera nei modelli a colori (PC e Mac)")
+            }
+            Hint("Il motore dipinge la bocca su una superficie impastata: così le labbra hanno la forma di una bocca vera, con contorno, posa e colore della foto, i solchi e " +
+                "l'umido dove servono. Se è aperta ci sono anche denti, gengive, lingua e palato. Una bocca coperta resta com'era. Si vede nel GLB a colori originale; il modello " +
+                "da stampare non cambia. Lo fa il computer, con il server aggiornato: sui modelli fatti dal telefono non c'è ancora.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.headsPick != "no", { vm.updateHeads(if (it) "auto" else "no") })
                 Spacer(Modifier.width(10.dp))

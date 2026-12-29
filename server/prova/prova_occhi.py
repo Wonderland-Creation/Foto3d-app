@@ -70,7 +70,7 @@ class Finto:
 def rifai(v, da="testa.glb", **k):
     O.visi_del_modello = lambda M, det: v
     (dove / "esce.glb").unlink(missing_ok=True)
-    return O.rifai(dove / da, dove / "esce.glb", det=Finto(), **k)
+    return O.rifai(dove / da, dove / "esce.glb", det=Finto(), con_bocca=False, **k)
 
 
 # ---- il giro normale

@@ -126,6 +126,11 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   sui modelli del telefono (`LayeredEyes.kt`). STL e 3MF non cambiano. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
   `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `occhi=si` o `no`. La pelle tolta resta nel file in una mesh che nessun nodo usa
   (`extras.foto3d = "prima"`): Clean Studio e l'app la rimettono al suo posto quando serve una superficie sola, e dopo la pulizia gli occhi tornano nel GLB.
+- `bocca.py`: **bocca vera** nel modello a colori, nello stesso giro degli occhi (circa 6 secondi in più). La forma è quella media di scansioni vere (`bocca.bin`, da
+  ICT-FaceKit): si cerca la posa che mette bordo del rosso e rima dove sono nella foto, poi ci si posa sul viso del modello e la pelle vecchia lì sotto si toglie. Il
+  contorno di MediaPipe si corregge guardando dove la foto diventa più rossa. Colore e chiaroscuro vengono dalla foto alla luce del modello; solchi, pori e umido stanno
+  nelle mappe. Se è aperta ci sono denti uno per uno, gengive, lingua, palato e fondo. Una bocca coperta (mano, mascherina) resta com'era. STL e 3MF non cambiano. Si spegne
+  con `"bocca_vera": false` in config.json, per un lavoro con `bocca=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `bocca=si` o `no`.
 - `facce.py`: via i puntini scuri dalla pelle di TRELLIS.2. Il motore fa un guscio a due pareti distanti pochi decimi e dove si toccano la normale è quella della parete
   interna; si rifanno solo quelle sbagliate, senza spostare niente.
 - `stampa.py`: preparazione alla stampa, `POST /api/officina/{id}/stampa` con `che` = `teste` (staccate col perno, gioco 0,2 mm),
@@ -170,5 +175,5 @@ Motori «a comando» nella sezione `engines` (il formato del vecchio server del 
 Il resto: `nome`, `porta` (Mac 8000, PC 8010), `lavori`, `mobile_dir`, `postprocess.default_max_mm`.
 
 ## Prova
-`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_occhi.py`: gli occhi a strati sulla testa dell'app. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_stampa.py`: perni, tagli, busto, 3MF. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
+`python prova/prova_rifinitura.py`: il giro completo su un busto finto, senza reti (serve Java). `python prova/prova_teste.py` e `prova_mani.py`: gli innesti su forme semplici. `python prova/prova_occhi.py`: gli occhi a strati sulla testa dell'app. `python prova/prova_bocca.py`: la bocca vera, chiusa, aperta e coperta. `python prova/prova_officina.py`: pulizia, statua, colori, fusione delle parti (serve Java). `python prova/prova_stampa.py`: perni, tagli, busto, 3MF. `python prova/prova_server.py`: motore finto, niente IA. Gira da solo su GitHub (workflow «Prova server») su
 macOS, Windows e Linux a ogni modifica della cartella `server`.

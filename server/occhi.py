@@ -1,4 +1,4 @@
-"""Occhi a strati sul modello a colori (GLB): il motore li dipinge su una superficie impastata, qui si rifanno come in un occhio vero.
+"""Occhi a strati, e la bocca vera (bocca.py), sul modello a colori (GLB): il motore li dipinge su una superficie impastata, qui si rifanno come in un occhio vero.
 
   1. il modello a colori si guarda da più lati e MediaPipe trova i visi; la testa si raddrizza, così si lavora di fronte;
   2. la forma delle palpebre, lo sguardo e il colore dell'iride vengono dalla foto (che è più nitida), messi sugli angoli degli occhi del modello;
@@ -420,7 +420,9 @@ def stacco(foto, q) -> dict:
     del viso sa la forma anche sotto gli occhiali; [q] = gli stessi punti sulla superficie."""
     e = q[:468, 2] - attesi(foto, q)[:468, 2]
     e -= np.nanmedian(e)
-    return {l: float(np.nanmedian(e[SU[l][1:-1] + GIU[l][1:-1]]) / np.linalg.norm(q[SU[l][0], :2] - q[SU[l][-1], :2])) for l in SU}
+    out = {l: float(np.nanmedian(e[SU[l][1:-1] + GIU[l][1:-1]]) / np.linalg.norm(q[SU[l][0], :2] - q[SU[l][-1], :2])) for l in SU}
+    out["bocca"] = float(np.nanmedian(e[[0, 37, 267, 13, 14, 17, 84, 314, 40, 270, 91, 321]]) / np.linalg.norm(q[61, :2] - q[291, :2]))
+    return out
 
 
 def visi_del_modello(M: Modello, det) -> list:
@@ -906,7 +908,7 @@ def tornio(prof, ru, n=128):
     return V, np.r_[np.c_[p, p + 1, q], np.c_[p + 1, q + 1, q]], U
 
 
-VERSIONE = 2          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
+VERSIONE = 3          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
 PUPILLA = .36         # raggio della pupilla / raggio dell'iride
 
 
@@ -1217,9 +1219,18 @@ def gia_fatti(dati: bytes) -> bool:
         return False
 
 
-def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia=True, det=None, strati=True) -> tuple[bool, list, list]:
-    """Mette gli occhi a strati nel GLB a colori [entra] e scrive [esce]. [foto] = la foto principale (percorso), facoltativa. [strati]=False: solo le
-    normali sbagliate della pelle (facce.py). Torna (cambiato qualcosa, avvisi, rapporto); se non è cambiato niente [esce] non si scrive."""
+def che_cosa(dati: bytes) -> tuple[bool, bool]:
+    """(ci sono già gli occhi a strati, c'è già la bocca vera)"""
+    try:
+        nomi = [n.get("name", "") for n in Glb(dati).j.get("nodes", []) if (n.get("extras") or {}).get("foto3d") == SEGNO]
+    except Exception:
+        return False, False
+    return any(n.startswith("Occhio") for n in nomi), any(n.startswith("Labbra") for n in nomi)
+
+
+def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia=True, det=None, strati=True, con_bocca=True) -> tuple[bool, list, list]:
+    """Mette gli occhi a strati ([strati]) e la bocca vera ([con_bocca]) nel GLB a colori [entra] e scrive [esce]. [foto] = la foto principale (percorso),
+    facoltativa. Senza tutti e due restano solo le normali sbagliate della pelle (facce.py). Torna (cambiato qualcosa, avvisi, rapporto); se non è cambiato niente [esce] non si scrive."""
     import facce
     import teste
     dati = Path(entra).read_bytes()
@@ -1234,25 +1245,25 @@ def rifai(entra: Path, esce: Path, foto=None, fase=lambda t, p: None, con_ciglia
         if rap[0]["normali_rifatte"]:
             Path(esce).write_bytes(g.dati())
         return bool(rap[0]["normali_rifatte"]), avvisi, rap
-    if not strati:
+    if not strati and not con_bocca:
         return basta()
     aperto = det or teste.Visi()
     try:
-        return _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta)
+        return _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strati, con_bocca)
     finally:
         if det is None:
             aperto.det.close()
 
 
-def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta):
+def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strati, con_bocca):
     from PIL import Image, ImageOps
     M = Modello(g)
     fatti = 0
-    fase("Occhi: cerco i visi sul modello", .05)
+    fase("Viso: lo cerco sul modello", .05)
     visi = visi_del_modello(M, aperto)
     if not visi:
         return basta("nessun viso sul modello")
-    fase("Occhi: guardo la foto", .35)
+    fase("Viso: guardo la foto", .35)
     rgb, nella_foto = None, []
     if foto is not None:
         im = ImageOps.exif_transpose(Image.open(foto))
@@ -1265,12 +1276,27 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta):
     via, intero = np.zeros(len(M.f), bool), M
     vetro = lambda ior: {"KHR_materials_transmission": {"transmissionFactor": 1.0}, "KHR_materials_ior": {"ior": ior}}
     materiale_di = lambda m, tri: next(p.get("material") for p, base, n in m.parti if base <= tri[0] < base + n)
-    mat, peli, con_lenti = {}, 0, 0
+    mat, peli, con_lenti, bocche = {}, 0, 0, 0
     for nv, (R, p, larga, avanti, atteso) in enumerate(visi):
-        fase(f"Occhi: viso {nv + 1} di {len(visi)}", .45 + .5 * nv / len(visi))
+        fase(f"Occhi e bocca: viso {nv + 1} di {len(visi)}", .45 + .5 * nv / len(visi))
         fv = dalla_foto(p, nella_foto)
         r = {"viso": nv + 1, "dalla_foto": fv is not None}
         rap.append(r)
+        if con_bocca:                       # sul modello intero: gli occhiali non la riguardano
+            import bocca
+            try:
+                w = intero.v @ R.T
+                e, tolti = bocca.metti(g, intero, w, w[intero.f], R, p, fv, rgb, "" if len(visi) == 1 else f" {nv + 1}", avanti.get("bocca", 0), nv + 1)
+            except Exception as x:          # la bocca non deve far perdere gli occhi
+                import traceback
+                traceback.print_exc()
+                e, tolti = f"non riuscita: {str(x)[:120]}", None
+            r["bocca"] = e
+            if tolti is not None:
+                via[tolti] = True
+                bocche += 1
+        if not strati:
+            continue
         # ---- occhiali: si toglie la lente, sotto si lavora come su un viso scoperto, poi si rimette di vetro
         lenti, coperti, M = {}, {}, intero
         for lato in SU:
@@ -1400,15 +1426,19 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta):
             r[lato] = {"apertura": round(o["ap"], 3), "sguardo": [round(float(x), 2) for x in (o["c"] - o["o"][:2]) / o["R"]]}
             fatti += 1
         con_lenti += len(lenti)
-    if not fatti and not con_lenti:
+    if not fatti and not con_lenti and not bocche:
         return basta()
     for p, base, n in intero.parti:
         q = via[base:base + n]
         if q.any():
             f = g.leggi(p["indices"]).astype(np.int64).reshape(-1, 3) if "indices" in p else np.arange(n * 3).reshape(-1, 3)
             g.togli(p, q, f)
-    fase("Occhi: scrivo il modello", .97)
+    fase("Viso: scrivo il modello", .97)
     Path(esce).write_bytes(g.dati())
-    avvisi.append(f"Occhi rifatti a strati ({fatti}): iride, cornea" + (", ciglia" if con_ciglia else "") + (", sopracciglia a peli" if peli else "") +
-                  (". Occhiali: le lenti sono di vetro e sotto ci sono gli occhi" if con_lenti else ""))
+    if fatti or con_lenti:
+        avvisi.append(f"Occhi rifatti a strati ({fatti}): iride, cornea" + (", ciglia" if con_ciglia else "") + (", sopracciglia a peli" if peli else "") +
+                      (". Occhiali: le lenti sono di vetro e sotto ci sono gli occhi" if con_lenti else ""))
+    if bocche:
+        aperte = sum(isinstance(r.get("bocca"), dict) and r["bocca"]["apertura"] > 0 for r in rap)
+        avvisi.append(f"Bocca rifatta ({bocche}): labbra con forma e colore della foto" + (", denti, gengive e lingua" if aperte else ""))
     return True, avvisi, rap

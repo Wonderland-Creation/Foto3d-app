@@ -2942,6 +2942,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var layeredEyes by mutableStateOf(prefs.getBoolean("layeredEyes", true))
         private set
     fun updateLayeredEyes(v: Boolean) { layeredEyes = v; prefs.edit().putBoolean("layeredEyes", v).apply() }
+    /** Bocca vera (labbra con la forma e il colore della foto; se è aperta anche denti, gengive e lingua) nei modelli a colori fatti dal computer. */
+    var realMouth by mutableStateOf(prefs.getBoolean("realMouth", true))
+        private set
+    fun updateRealMouth(v: Boolean) { realMouth = v; prefs.edit().putBoolean("realMouth", v).apply() }
     /** Vale la scelta fatta quando il lavoro è partito: cambiarla dopo non tocca i lavori in coda né quelli finiti. */
     private fun headsMode(id: String) = jobs[id]?.heads ?: headsPick
     private fun headsOn(id: String) = headsMode(id) != "no"
@@ -4090,7 +4094,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
                     setMac(id) { macStage(it, 0) }
                 }
                 val extra = (if (j.engine.startsWith("pc:")) mapOf("gpu" to if (pcGpu) "auto" else "no") else emptyMap()) +
-                    ("teste_a_parte" to headsMode(id)) + ("occhi" to if (layeredEyes) "si" else "no")
+                    ("teste_a_parte" to headsMode(id)) + ("occhi" to if (layeredEyes) "si" else "no") +
+                    ("bocca" to if (realMouth) "si" else "no")
                 if (attempt > 1 && j.engine.startsWith("pc:")) findPc(false)
                 rid = remote(j.engine).submit(photos, 0, j.engine.substringAfter(':'), j.name, j.params, extra, mask, key) { p ->
                     Stop.check()
@@ -4399,7 +4404,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun skinHasEyes(f: File) = runCatching {
         java.io.DataInputStream(f.inputStream().buffered()).use { i ->
             val h = ByteArray(20); i.readFully(h); val n = java.nio.ByteBuffer.wrap(h).order(java.nio.ByteOrder.LITTLE_ENDIAN).getInt(12)
-            val js = ByteArray(n.coerceIn(0, 8_000_000)); i.readFully(js); "\"foto3d\":\"occhi\"" in String(js, Charsets.UTF_8)
+            val js = ByteArray(n.coerceIn(0, 8_000_000)); i.readFully(js); String(js, Charsets.UTF_8).let { "\"foto3d\":\"occhi\"" in it && ("\"Occhio " in it || "\"Lente " in it) }      // lo stesso segno ce l'ha la bocca
         }
     }.getOrDefault(false)
 
