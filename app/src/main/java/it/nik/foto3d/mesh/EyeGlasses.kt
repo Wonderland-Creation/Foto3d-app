@@ -20,6 +20,8 @@ import kotlin.math.sqrt
  */
 internal object EyeGlasses {
     const val AHEAD = .15         // quanto può stare più avanti quello che c'è al posto dell'occhio: oltre sono occhiali o una ciocca (misurato il 28/12/2026)
+    const val SWOLLEN = .40       // lo stesso, se nella foto l'occhio si vede (o c'è il riflesso di una lente) e il modello lì è color pelle: è il motore che l'ha gonfiato
+    const val GLARE_LIGHT = .80   // il bianco dell'occhio in una foto sta fra 0,30 e 0,65: così chiaro, e senza iride, è un riflesso (misurato il 29/12/2026: 0,93)
     private const val ROD = .045  // raggio del cerchio della montatura, in larghezze d'occhio
     private const val RAYS = 160
 
@@ -65,6 +67,19 @@ internal object EyeGlasses {
         return FloatArray(n * n) { Fields.at(c, m, m, it % n / 8.0, it / n / 8.0) }
     }
 
+    /** Al posto dell'occhio il modello è chiaro quasi come la pelle degli zigomi? Un riflesso sì, una lente nera o una ciocca no. */
+    fun bright(b: Body, w: FloatArray, p: DoubleArray, l: Int): Boolean {
+        fun light(k: IntArray): Double {
+            val on = k.filter { EyeFaces.finite(p, it) }; if (on.isEmpty()) return 0.0
+            return Fields.median(DoubleArray(on.size) { i ->
+                var d = 1e30; var at = 0; val x = p[on[i] * 3]; val y = p[on[i] * 3 + 1]; val z = p[on[i] * 3 + 2]
+                for (v in 0 until w.size / 3) { val a = w[v * 3] - x; val c = w[v * 3 + 1] - y; val e = w[v * 3 + 2] - z; val q = a * a + c * c + e * e; if (q < d) { d = q; at = v } }
+                (b.col[at * 3] + b.col[at * 3 + 1] + b.col[at * 3 + 2]) / 3.0
+            })
+        }
+        return light(UP[l] + DOWN[l]) > .6 * light(intArrayOf(50, 280, 101, 330, 205, 425))
+    }
+
     /** null e perché, quando quello che copre l'occhio non è una lente. [w] = vertici girati, [ex] = dove dovrebbe stare la pelle. */
     fun find(b: Body, w: FloatArray, ex: DoubleArray, l: Int, photo: Pixels?, inPhoto: EyeFaces.InPhoto?): Lens? {
         val a0 = UP[l][0] * 3; val a8 = UP[l][8] * 3; val L = hypot(ex[a0] - ex[a8], ex[a0 + 1] - ex[a8 + 1])
@@ -98,10 +113,14 @@ internal object EyeGlasses {
             if (on.size > .15 * eyes && bare.size > 200) {
                 fun tone(k: List<Int>) = FloatArray(3) { c -> Fields.median(k.map { b.read(b.col, zf, it, c).toDouble() }.toDoubleArray()).toFloat() }
                 val a = tone(on); val s = tone(bare)
+                if ((0..2).maxOf { abs(a[it] - s[it]) } < .12f) return null             // color pelle e tutta d'un pezzo col viso: è uno zigomo gonfio, non una lente
                 if ((0..2).maxOf { abs(a[it] - s[it]) } > .25f) for (k in 0 until nn)
                     if (zf.seen(k) && zf.z[k] - face[k] > -.20 * L && (0..2).all { abs(b.read(b.col, zf, k, it) - a[it]) < .13f }) cover[k] = true
             }
         }
+        // la pulizia della mesh lascia forellini nella lente: sono suoi anche quelli
+        val holes = Fields.label(BooleanArray(nn) { !cover[it] }, n, n); val size = IntArray((holes.maxOrNull() ?: 0) + 1); for (h in holes) size[h]++
+        for (k in 0 until nn) if (holes[k] > 0 && size[holes[k]] < (.08 * L / st) * (.08 * L / st)) cover[k] = true
         // la lente è la parte larga: ponte, cerniere e stanghette sono strisce
         val nose = (ex[133 * 3] + ex[362 * 3]) / 2
         val mine = BooleanArray(nn) { cover[it] && abs(X(it) - nose) > .30 * L && (X(it) > nose) == (cx > nose) }

@@ -10,8 +10,10 @@ import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
 import kotlin.math.abs
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.sin
 import kotlin.math.sqrt
 
 /** La bocca vera sul telefono, senza motori e senza MediaPipe: la testa è quella dell'app, i punti del viso sono i suoi, la foto è disegnata qui (come server/prova/prova_bocca.py). */
@@ -117,5 +119,25 @@ class RealMouthTest {
         fun face(dx: Double) = moved(dx).let { EyeFaces.Face(I, it, wide, doubleArrayOf(0.0, 0.0), it) }
         val left = shot(0f); val right = shot(1500f); val m = EyeFaces.match(listOf(face(1.5 * wide), face(0.0), face(9 * wide)), listOf(left, right))
         assertTrue("quello di destra è quello di destra", m[0].photo!!.px === right); assertTrue(m[1].photo!!.px === left); assertTrue("il terzo non c'è", m[2].extra && m[2].photo == null && !m[0].extra)
+    }
+
+    /**
+     * Lei china la testa, lui è mezzo nascosto dai fiori (i suoi punti nella foto sono approssimati), e accanto c'è una macchia che somiglia alla foto più di lui, al
+     * posto giusto ma girata da un'altra parte. Gli stessi numeri in server/prova/prova_bocca.py.
+     */
+    @Test fun inDueConLaTestaChinaEUnVisoFinto() {
+        val q = mouth(0.0); val f = photo(q).first; val mid = DoubleArray(3) { c -> (0 until 468).sumOf { q[it * 3 + c] } / 468 }; val k = 1000 / wide
+        fun turn(g: Double, roll: Boolean) = Math.toRadians(g).let { if (roll) doubleArrayOf(cos(it), sin(it), 0.0, -sin(it), cos(it), 0.0, 0.0, 0.0, 1.0) else doubleArrayOf(cos(it), 0.0, sin(it), 0.0, 1.0, 0.0, -sin(it), 0.0, cos(it)) }
+        fun wave(y: Double, n: Double) = .35 * n * sin(y / 60)         // quanto sono approssimati, in pixel
+        /** Un viso del modello col centro in [c] (larghezze di viso), i punti nel sistema della sua testa, approssimati di [n]. */
+        fun face(R: DoubleArray, c: DoubleArray, n: Double = 0.0): EyeFaces.Face {
+            val p = DoubleArray(q.size) { i -> val a = i % 3; q[i] - mid[a] + (0..2).sumOf { R[a * 3 + it] * c[it] } * wide + (if (a == 2) wave(-(q[i - 1] - mid[1]) * k, -1000 * n) / k else 0.0) }
+            return EyeFaces.Face(R, p, wide, doubleArrayOf(0.0, 0.0), p)
+        }
+        val cx0 = (0 until 468).sumOf { f[it * 3].toDouble() } / 468; val cy0 = (0 until 468).sumOf { f[it * 3 + 1].toDouble() } / 468; val g = Math.toRadians(50.0); val far = 1.5 * EyeFaces.span(f)
+        val her = FloatArray(f.size) { val i = it / 3 * 3; val x = f[i] - cx0; val y = f[i + 1] - cy0; when (it % 3) { 0 -> cx0 + x * cos(g) - y * sin(g); 1 -> cy0 + x * sin(g) + y * cos(g); else -> f[it].toDouble() }.toFloat() }
+        val him = FloatArray(f.size) { when (it % 3) { 0 -> f[it] + far; 1 -> f[it].toDouble(); else -> f[it] + wave(f[it - 1] - cy0, 1000.0) }.toFloat() }
+        val m = EyeFaces.match(listOf(face(turn(95.0, false), doubleArrayOf(1.5, 0.0, 1.64), .5), face(turn(-50.0, true), doubleArrayOf(0.0, 0.0, 0.0)), face(I, doubleArrayOf(1.5, 0.0, 0.0))), listOf(her, him))
+        assertTrue("lei è lei", m[1].photo?.px === her); assertTrue("lui è lui, anche se i suoi punti sono approssimati", m[2].photo?.px === him); assertTrue("il viso finto non è nessuno", m[0].photo == null && m[0].extra)
     }
 }

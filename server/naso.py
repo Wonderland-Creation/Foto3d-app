@@ -22,12 +22,13 @@ from pathlib import Path
 
 import numpy as np
 
-from bocca import (_lineare, dalla_foto_ai_punti, leggi, pelle_a_confronto, rumore, sfuma, suddividi, tavola, triangoli)
+from bocca import (_lineare, dalla_foto_ai_punti, leggi, pelle_a_confronto, raddrizza_labbro, rumore, sfuma, suddividi, tavola, triangoli)
 from occhi import GIU, SU, ZONA, contorno, davanti, dentro_a, liscio, lineare, membrana, normali, schermo, tri_attorno
 
 FILE = Path(__file__).resolve().parent / "naso.bin"
 ALI = (129, 358)                              # la larghezza del naso
 PUNTA, BASE = 4, 2
+SOTTO_NASO = [98, 97, 2, 326, 327]            # la riga dove il naso finisce sul labbro
 LABBRO = [185, 40, 39, 37, 0, 267, 269, 270, 409]      # il bordo di sopra del rosso
 FIANCHI = [129, 358, 203, 423, 142, 371, 126, 355, 36, 266, 209, 429]      # la pelle di fianco al naso: una mascherina o una mano la portano avanti
 OSTACOLO = .26        # quanto può stare più avanti del viso, in larghezze di naso
@@ -122,6 +123,8 @@ def griglia(M, w, tri, L, p, qm, lenti=(), labbra=None):
         a, b = labbra[labbra[:, 0].argmin()], labbra[labbra[:, 0].argmax()]
         su = labbra[labbra[:, 1] >= np.interp(labbra[:, 0], [a[0], b[0]], [a[1], b[1]]) - 1e-9]
         lab = su[np.argsort(su[:, 0])]
+    if labbra is not None and np.isfinite(lab).all():    # solo se si rifà anche la bocca: da sola la toppa deve combaciare con quello che c'è
+        z = raddrizza_labbro(z, X, Y, lo, passo, lab, qm)
     if np.isfinite(lab).all():
         filtro = max(float(qm[BASE, 1] - lab[:, 1].max()), .02 * L)
         fitto = np.stack([np.interp(np.linspace(0, 1, 90), np.linspace(0, 1, len(lab)), lab[:, k]) for k in (0, 1)], 1)
@@ -565,6 +568,17 @@ def dipingi(P, N, T, at, g, L, foto, cam, qm, rgb, seme, rif=None):
                     rap["nota"] = "la foto non somiglia al modello: colori del modello"
     k = liscio((e - .55) / .38)[..., None] * (cavo < -.05)[..., None]
     col = col * (1 - k) + mod * k
+    # ---- i baffi: sotto alla base del naso, se verso l'orlo della toppa è scuro, non è un'ombra dipinta dal motore: sono peli, e salgono fino al naso
+    linea = qm[SOTTO_NASO, :2]
+    if np.isfinite(linea).all():
+        linea = linea[np.argsort(linea[:, 0])]
+        giu = liscio((np.interp(t["P"][..., 0], linea[:, 0], linea[:, 1]) - t["P"][..., 1] + .02 * L) / (.08 * L)) * c_e * liscio((-cavo - .05) / .12)
+        orlo = (giu > .5) & (e > .62) & (e < .98)
+        if orlo.sum() > 300:
+            k = liscio((e - .35) / .25)[..., None]
+            est = membrana_t(mod, orlo) * (1 - k) + mod * k                    # il colore dell'orlo steso in su: lì vicino il modello ha le narici dipinte
+            k = (giu * liscio((.80 - est.mean(2) / max(tinta.mean(), 1e-4)) / .30))[..., None]
+            col = col * (1 - k) + est * k
     # ---- dentro la narice: la pelle gira nell'orlo, si fa rossa e poi scura, ma si legge ancora
     pel = np.median(col[liscia & (e < .6)], 0) if (liscia & (e < .6)).any() else tinta
     k = liscio((cavo + .10) / .16)[..., None]

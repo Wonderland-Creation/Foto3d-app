@@ -343,7 +343,7 @@ internal object EyeFaces {
     }
 
     private const val ALIKE = .075          // quanto può essere diversa, in larghezze di viso, la forma dello stesso viso nella foto e sul modello
-    private const val ALIKE_BESIDE = .13    // lo stesso, se a dire che è lui c'è anche il posto che ha accanto a un altro
+    private const val ALIKE_BESIDE = .18    // lo stesso, se a dire che è lui c'è anche il posto che ha accanto a un altro (mezzo nascosto da un mazzo di fiori: 0,143)
 
     /** Quanto il viso [p] del modello è diverso da quello [f] della foto: si misura nella foto, dove i punti sono giusti. */
     private fun unlike(p: DoubleArray, f: FloatArray): Double {
@@ -363,23 +363,34 @@ internal object EyeFaces {
         val nf = faces.size; val np = photo.size
         val cost = Array(nf) { i -> DoubleArray(np) { unlike(faces[i].p, photo[it]) } }
         val at = faces.map { f -> val c = center(f.p); back(f.R, c[0], c[1], c[2]) }; val mid = photo.map { mid(it) }
-        /** Quanto stonano le posizioni di due visi del modello con quelle dei due della foto a cui sono abbinati, in larghezze di viso. */
+        val pose = photo.map { upright(shape(it)) }
+        /**
+         * Quanto stonano le posizioni di due visi del modello con quelle dei due della foto a cui sono abbinati, in larghezze di viso. Da che parte guardava la
+         * macchina lo dicono le teste: com'è girata quella del modello e com'è girata la stessa nella foto (chi china la testa non sposta la destra dell'altro).
+         */
         fun apart(i: Int, a: Int, j: Int, b: Int): Double {
-            val R = faces[i].R; val d = DoubleArray(3) { at[j][it] - at[i][it] }; val w = (faces[i].wide + faces[j].wide) / 2; val s = (span(photo[a]) + span(photo[b])) / 2
-            return hypot((R[0] * d[0] + R[1] * d[1] + R[2] * d[2]) / w - (mid[b][0] - mid[a][0]) / s, (R[3] * d[0] + R[4] * d[1] + R[5] * d[2]) / w + (mid[b][1] - mid[a][1]) / s)
+            val d = DoubleArray(3) { at[j][it] - at[i][it] }; val w = (faces[i].wide + faces[j].wide) / 2; val s = (span(photo[a]) + span(photo[b])) / 2
+            val u = back(pose[a], apply(faces[i].R, d)[0], apply(faces[i].R, d)[1], apply(faces[i].R, d)[2]); val v = back(pose[b], apply(faces[j].R, d)[0], apply(faces[j].R, d)[1], apply(faces[j].R, d)[2])
+            return hypot((u[0] + v[0]) / 2 / w - (mid[b][0] - mid[a][0]) / s, (u[1] + v[1]) / 2 / w + (mid[b][1] - mid[a][1]) / s)
         }
+        /** La foto è una sola: di quanti gradi non tornano fra loro le direzioni di scatto che dicono i due visi. Uno finto sulla nuca ne dice una tutta sua. */
+        fun turned(i: Int, a: Int, j: Int, b: Int): Double {
+            fun shot(f: Int, p: Int) = DoubleArray(9) { q -> (0..2).sumOf { pose[p][it * 3 + q / 3] * faces[f].R[it * 3 + q % 3] } }
+            val u = shot(i, a); val v = shot(j, b); return Math.toDegrees(kotlin.math.acos((((0..8).sumOf { u[it] * v[it] } - 1) / 2).coerceIn(-1.0, 1.0)))
+        }
+        fun odd(i: Int, a: Int, j: Int, b: Int) = .03 * (apart(i, a, j, b) - .4).coerceIn(0.0, 3.0) + .002 * (turned(i, a, j, b) - 45).coerceAtLeast(0.0)
         var best = IntArray(nf) { -1 }; var least = Double.MAX_VALUE; val now = IntArray(nf) { -1 }
         fun go(i: Int, sum: Double) {
             if (sum >= least) return
             if (i == nf) { least = sum; best = now.copyOf(); return }
             for (k in (0 until np).sortedBy { cost[i][it] }) {
                 if (cost[i][k] >= ALIKE_BESIDE || (0 until i).any { now[it] == k }) continue
-                now[i] = k; go(i + 1, sum + cost[i][k] + (0 until i).sumOf { if (now[it] < 0) 0.0 else .03 * (apart(it, now[it], i, k) - .4).coerceIn(0.0, 3.0) })
+                now[i] = k; go(i + 1, sum + cost[i][k] + (0 until i).sumOf { if (now[it] < 0) 0.0 else odd(it, now[it], i, k) })
             }
             now[i] = -1; go(i + 1, sum + ALIKE_BESIDE)
         }
         go(0, 0.0)
-        val sure = BooleanArray(nf) { i -> best[i] >= 0 && (cost[i][best[i]] < ALIKE || (0 until nf).any { it != i && best[it] >= 0 && apart(it, best[it], i, best[i]) < .5 }) }
+        val sure = BooleanArray(nf) { i -> best[i] >= 0 && (cost[i][best[i]] < ALIKE || (0 until nf).any { it != i && best[it] >= 0 && apart(it, best[it], i, best[i]) < .5 && turned(it, best[it], i, best[i]) < 65 }) }
         for (i in 0 until nf) if (!sure[i]) best[i] = -1
         return List(nf) { i -> val f = best[i].takeIf { it >= 0 }?.let { photo[it] }?.takeIf { span(it) >= 60 }
             Match(f?.let { val s = shape(it); InPhoto(apply(upright(s), s), it) }, best[i] < 0 && np > 0 && best.count { it >= 0 } == np) }

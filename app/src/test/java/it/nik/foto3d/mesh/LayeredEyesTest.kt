@@ -73,9 +73,9 @@ class LayeredEyesTest {
             for (q in intArrayOf(a, a + 2 * n, c, c, a + 2 * n, c + 2 * n)) f.add(q) }
     }
 
-    private fun run(h: Head, ahead: Double = 0.0, p: DoubleArray = h.p): LayeredEyes.Result {
+    private fun run(h: Head, ahead: Double = 0.0, p: DoubleArray = h.p, photo: Pair<FloatArray, Pixels>? = null): LayeredEyes.Result {
         val m = h.mesh()
-        return LayeredEyes.onFaces(m, LayeredEyes.body(m), listOf(h.face(ahead, p)), null, emptyList(), { emptyList() }, null, { _, _ -> })
+        return LayeredEyes.onFaces(m, LayeredEyes.body(m), listOf(h.face(ahead, p)), photo?.second, listOfNotNull(photo?.first), { emptyList() }, null, { _, _ -> })
     }
 
     /** Il pezzo di una parte più vicino a un occhio. */
@@ -122,6 +122,40 @@ class LayeredEyesTest {
                 floatArrayOf(px.toFloat(), -(plate(px, py, c, h.L) - .015 * h.L + .015 * h.L * (if (z > 0) 1 else -1) * (1 - u.pow(6))).toFloat(), py.toFloat()) }
             repeat(h.v.size / 3 - b) { h.c.addAll(listOf(.02f, .02f, .02f)) } }
         glasses(h, true)
+    }
+
+    /** Clean Studio lascia forellini nella lente: dietro si vede la pelle, ma la lente è una sola e intera. */
+    @Test fun occhialiColForellini() {
+        val h = head()
+        for (c in h.eye) { val b = h.v.size / 3; val t0 = h.f.size
+            sphere(h.v, h.f, 40) { x, y, z -> val u = hypot(x, y); val px = c[0] + x * .84 * h.L; val py = c[1] - .12 * h.L + y * .74 * h.L
+                floatArrayOf(px.toFloat(), -(plate(px, py, c, h.L) - .015 * h.L + .015 * h.L * (if (z > 0) 1 else -1) * (1 - u.pow(6))).toFloat(), py.toFloat()) }
+            repeat(h.v.size / 3 - b) { h.c.addAll(listOf(.02f, .02f, .02f)) }
+            fun spot(v: Double) = abs(v / .24 - kotlin.math.round(v / .24)) * .24
+            val keep = (t0 until h.f.size step 3).filter { t -> val x = (0..2).sumOf { h.v[h.f[t + it] * 3].toDouble() } / 3 - c[0]; val y = (0..2).sumOf { h.v[h.f[t + it] * 3 + 2].toDouble() } / 3 - c[1]; hypot(spot(x / h.L), spot(y / h.L)) > .03 }.flatMap { t -> (0..2).map { h.f[t + it] } }
+            assertTrue("i forellini ci sono", keep.size < h.f.size - t0 - 60); while (h.f.size > t0) h.f.removeAt(h.f.size - 1); h.f.addAll(keep) }
+        val r = run(h, .24); assertTrue("riconosciuti: ${r.report}", r.glasses); assertEquals(2, r.eyes); assertEquals(r.report.toString(), 2, r.report.count { it.startsWith("lente") })
+    }
+
+    /** Una foto disegnata: pelle e due occhi aperti; [glare] = al posto di quello destro il riflesso bianco di una lente. */
+    private fun photo(h: Head, q: DoubleArray, glare: Boolean): Pair<FloatArray, Pixels> {
+        val k = 1000 / h.wide; val f = FloatArray(q.size) { i -> val x = q[i]; when (i % 3) { 0 -> 600 + x * k; 1 -> 640 - (x - h.eye[0][1]) * k; else -> -(x - h.eye[0][2]) * k }.toFloat() }; val px = IntArray(1200 * 1200) { 0xFFC7947A.toInt() }
+        for (l in 0..1) { val o = DoubleArray(32) { i -> val j = i / 2; f[(if (j < 9) EyeFaces.UP[l][j] else EyeFaces.DOWN[l][16 - j]) * 3 + i % 2].toDouble() }; val cx = 600 + h.eye[l][0] * k; val cy = 640 - (h.eye[l][1] - h.eye[0][1]) * k
+            for (y in 400 until 900) for (x in 0 until 1200) if (EyeParts.inside(o, x.toDouble(), y.toDouble())) { val d = hypot(x - cx, y - cy) / k; px[y * 1200 + x] = if (l == 0 && glare) 0xFFF4F4F6.toInt() else if (d < 2.2) 0xFF0C0A0A.toInt() else if (d < 5.6) 0xFF5A3A22.toInt() + (x * 7 + y * 13) % 17 * 0x010101 else 0xFF9A928E.toInt() } }
+        return f to Pixels(1200, 1200, px)
+    }
+
+    /** Dietro agli occhiali il motore a volte fa un bozzo color pelle: se la foto dice che lì c'è un occhio, l'occhio si rifà. Non è una lente. */
+    @Test fun occhioGonfioColorPelle() {
+        val h = head(plain = true)
+        for (c in h.eye) for (i in 0 until h.v.size / 3) { val x = h.v[i * 3].toDouble(); val y = h.v[i * 3 + 2].toDouble()
+            if (-h.v[i * 3 + 1] > 60 && hypot((x - c[0]) / (.84 * h.L), (y - c[1] + .12 * h.L) / (.74 * h.L)) < 1) h.v[i * 3 + 1] = -plate(x, y, c, h.L).toFloat() }
+        val q = h.p.copyOf(); for (i in 0 until 478) if (!q[i * 3].isFinite()) { q[i * 3] = (i % 21 - 10) * .16 * h.L; q[i * 3 + 1] = h.eye[0][1] - 1.4 * h.L + (i / 21 - 11) * .10 * h.L; q[i * 3 + 2] = h.eye[0][2] }         // MediaPipe li dà tutti
+        assertFalse("senza foto non si sa che cosa c'è", run(h, .24, q).changed)
+        for (glare in listOf(false, true)) { val r = run(h, .24, q, photo(h, q, glare)); assertEquals("riflesso $glare: ${r.report}", 2, r.eyes); assertFalse("non sono occhiali", r.glasses) }
+        val far = run(h, .45, q, photo(h, q, false)); assertEquals("troppo avanti: ${far.report}", 0, far.eyes)
+        val d = head(plain = true); for (i in 0 until d.v.size / 3) if (d.eye.any { hypot(it[0] - d.v[i * 3], it[1] - d.v[i * 3 + 2]) < 1.1 * d.L }) for (c in 0..2) d.c[i * 3 + c] = .05f
+        val hair = run(d, .24, q, photo(d, q, true)); assertEquals("nero al posto dell'occhio: un riflesso non basta a dire che lì c'è pelle (${hair.report})", 0, hair.eyes)
     }
 
     @Test fun occhialiTuttUnoColViso() {

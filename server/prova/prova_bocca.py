@@ -197,6 +197,22 @@ f1 = foto_di(q)
 f2 = f1 + [1500, 0, 0]
 chi = O.abbina([(np.eye(3), q + [x, 0, 0], largo) for x in (1.5 * largo, 0, 9 * largo)], [f1, f2])
 ok(chi[0][0][1] is f2 and chi[1][0][1] is f1 and chi[2] == (None, True), "in due ognuno prende il suo viso, e una macchia che somiglia a un viso si lascia stare")
+# lei china la testa, lui è mezzo nascosto dai fiori (i suoi punti nella foto sono approssimati), e accanto c'è una macchia che somiglia alla foto più di lui, al
+# posto giusto ma girata da un'altra parte. Gli stessi numeri in RealMouthTest.kt
+gira = lambda g: np.array([[np.cos(g), np.sin(g), 0], [-np.sin(g), np.cos(g), 0], [0, 0, 1]])
+volta = lambda g: np.array([[np.cos(g), 0, np.sin(g)], [0, 1, 0], [-np.sin(g), 0, np.cos(g)]])
+medio = q[:468].mean(0)
+onda = lambda x, y, n: x + np.c_[0 * y, 0 * y, .35 * n * np.sin(y / 60)]          # quanto sono approssimati, in pixel
+viso = lambda R, c, n=0.: (R, onda((q - medio) * 1000 / largo, -(q - medio)[:, 1] * 1000 / largo, -1000 * n) * largo / 1000 + R @ np.array(c) * largo, largo)
+lato = float(np.ptp(f1[:468, :2], axis=0).max())
+lei = f1.copy()
+c = f1[:468, :2].mean(0)
+lei[:, :2] = (f1[:, :2] - c) @ gira(np.radians(50))[:2, :2] + c
+lui = (onda(f1, f1[:, 1] - c[1], 1000) + [1.5 * lato, 0, 0]).astype(f1.dtype)
+chi = O.abbina([viso(volta(np.radians(95)), [1.5, 0, 1.64], .5), viso(gira(np.radians(-50)), [0, 0, 0]), viso(np.eye(3), [1.5, 0, 0])], [lei, lui])
+ok(chi[1][0] is not None and chi[1][0][1] is lei, "in due, lei con la testa china: è lei")
+ok(chi[2][0] is not None and chi[2][0][1] is lui, "lui mezzo nascosto dai fiori: è lui")
+ok(chi[0] == (None, True), "il viso finto non è nessuno")
 ok(rifai(None)[0][2][-1]["esito"] == "nessun viso sul modello", "senza visi non si fa niente")
 (si, note, _), g = rifai(q, foto=False)
 ok(si and "Labbra" in pezzi(g), "senza foto si usa quello che si vede sul modello")

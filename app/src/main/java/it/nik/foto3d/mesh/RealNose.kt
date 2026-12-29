@@ -101,6 +101,26 @@ internal object RealNose {
         fun at(a: FloatArray, x: Double, y: Double) = Fields.at(a, n, n, (x - x0) / step, (y - y0) / step).toDouble()
     }
 
+    private val UNDER = intArrayOf(98, 97, 2, 326, 327)          // la riga dove il naso finisce sul labbro
+
+    /**
+     * I motori del telefono a volte fanno una rampa che dal labbro sale in avanti fino alla punta del naso. Fra naso e labbro la pelle non può stare molto più
+     * avanti dell'orlo del labbro ([lip], da sinistra a destra): quello che avanza si toglie dalla quota [z] della griglia. Torna quanto si è tolto.
+     */
+    fun straighten(z: FloatArray, n: Int, x0: Double, y0: Double, st: Double, lip: DoubleArray, qm: DoubleArray): FloatArray {
+        val off = FloatArray(n * n)
+        val line = UNDER.filter { qm[it * 3].isFinite() && qm[it * 3 + 1].isFinite() }.sortedBy { qm[it * 3] }; val m = lip.size / 2; if (line.size < 5 || m < 5 || !qm[WINGS[0] * 3].isFinite() || !qm[WINGS[1] * 3].isFinite()) return off
+        val L = abs(qm[WINGS[1] * 3] - qm[WINGS[0] * 3]); val cx = (qm[WINGS[0] * 3] + qm[WINGS[1] * 3]) / 2; val lx = DoubleArray(5) { qm[line[it] * 3] }; val ly = DoubleArray(5) { qm[line[it] * 3 + 1] }
+        val sx = DoubleArray(m) { lip[it * 2] }; val sy = DoubleArray(m) { lip[it * 2 + 1] }; val raw = DoubleArray(m) { Fields.at(z, n, n, (sx[it] - x0) / st, (sy[it] - y0) / st).toDouble() }
+        val r = max(1, m / 8); val sz = DoubleArray(m) { i -> Fields.median(DoubleArray(2 * r + 1) { raw[(i + it - r).coerceIn(0, m - 1)] }) }; val from = z.copyOf()
+        for (j in 0 until n) for (i in 0 until n) {
+            val x = x0 + st * i; val y = y0 + st * j; if (x <= sx[0] || x >= sx[m - 1] || y <= Fields.interp(x, sx, sy)) continue
+            val over = from[j * n + i] - Fields.interp(x, sx, sz) - .12 * L; if (over <= 0) continue
+            off[j * n + i] = (over * smooth((Fields.interp(x, lx, ly) + .06 * L - y) / (.08 * L)) * smooth((.60 * L - abs(x - cx)) / (.24 * L))).toFloat(); z[j * n + i] -= off[j * n + i]
+        }
+        return off
+    }
+
     private fun around(b: Body, w: FloatArray, tri: IntArray, L: Double, p: DoubleArray, qm: DoubleArray, worn: BooleanArray, sharp: ((FloatArray, FloatArray) -> FloatArray)?, R: DoubleArray, lips: DoubleArray?): Around? {
         val st = L / 130; val cx = (qm[WINGS[0] * 3] + qm[WINGS[1] * 3]) / 2; val cy = qm[BASE * 3 + 1] + .42 * L; val n = (1.76 * L / st).toInt() + 1; val x0 = cx - .88 * L; val y0 = cy - .88 * L; val nn = n * n; val fr = b.front(w, tri, x0, y0, st, n)
         val c0 = Fields.median((WINGS + intArrayOf(BASE, 97, 326)).map { p[it * 3 + 2] }.filter { it.isFinite() }.toDoubleArray())
@@ -123,6 +143,7 @@ internal object RealNose {
             val k = 0 until lips.size / 2; val a = k.minByOrNull { lips[it * 2] }!! * 2; val b = k.maxByOrNull { lips[it * 2] }!! * 2
             k.filter { lips[it * 2 + 1] >= lips[a + 1] + (lips[b + 1] - lips[a + 1]) * (lips[it * 2] - lips[a]) / max(lips[b] - lips[a], 1e-9) - 1e-9 }.sortedBy { lips[it * 2] }.let { s -> DoubleArray(s.size * 2) { lips[s[it / 2] * 2 + it % 2] } }
         } else if (LIP.all { qm[it * 3].isFinite() && qm[it * 3 + 1].isFinite() }) DoubleArray(LIP.size * 2) { qm[LIP[it / 2] * 3 + it % 2] } else null
+        if (lips != null && lip != null) straighten(z, n, x0, y0, st, lip, qm)          // solo se si rifà anche la bocca: da sola la toppa deve combaciare con quello che c'è
         val gap = if (lip == null) 0.0 else max(qm[BASE * 3 + 1] - (0 until lip.size / 2).maxOf { lip[it * 2 + 1] }, .02 * L); val no = FloatArray(nn); val joined = FloatArray(nn)
         val seg = DoubleArray(180) { if (lip == null) 0.0 else { val m = lip.size / 2 - 1; val t = it / 2 * m / 89.0; val i = min(t.toInt(), m - 1); val a = lip[i * 2 + it % 2]; a + (lip[i * 2 + 2 + it % 2] - a) * (t - i) } }
         val sx = DoubleArray(90) { seg[it * 2] }; val sy = DoubleArray(90) { seg[it * 2 + 1] }
@@ -355,6 +376,18 @@ internal object RealNose {
             }
         }
         for (k in 0 until nn) if (on[k] && deep[k] < -.05f) { val t = smooth((e[k] - .55) / .38).toFloat(); for (c in 0..2) col[c][k] = col[c][k] * (1 - t) + mod[c][k] * t }
+        // ---- i baffi: sotto alla base del naso, se verso l'orlo della toppa è scuro, non è un'ombra dipinta dal motore: sono peli, e salgono fino al naso
+        val line = UNDER.filter { qm[it * 3].isFinite() && qm[it * 3 + 1].isFinite() }.sortedBy { qm[it * 3] }
+        if (line.size == 5) {
+            val lx = DoubleArray(5) { qm[line[it] * 3] }; val ly = DoubleArray(5) { qm[line[it] * 3 + 1] }
+            val low = map(0f) { k -> (smooth((Fields.interp(X[k].toDouble(), lx, ly) - Y[k] + .02 * L) / (.08 * L)) * smooth((-deep[k] - .05) / .12)).toFloat() }
+            val rim = BooleanArray(nn) { low[it] > .5f && e[it] > .62f && e[it] < .98f }
+            if (rim.count { it } > 300 * px * px) {
+                val up = membrane(mod, rim, W, H, px)           // il colore dell'orlo steso in su: lì vicino il modello ha le narici dipinte
+                for (k in 0 until nn) if (low[k] > 0f) { val t = smooth((e[k] - .35) / .25).toFloat(); for (c in 0..2) up[c][k] = up[c][k] * (1 - t) + mod[c][k] * t
+                    val r = (low[k] * smooth((.80 - mean(up, k) / max(tm, 1e-4f)) / .30)).toFloat(); for (c in 0..2) col[c][k] = col[c][k] * (1 - r) + up[c][k] * r }
+            }
+        }
         // ---- il rilievo: pori larghi su punta e ali, fini altrove, e la grana della pelle; dentro la narice la pelle gira nell'orlo, si fa rossa e poi scura, ma si legge ancora
         val own = RealMouth.few(nn) { plain[it] && e[it] < .6f }; val pel = DoubleArray(3) { c -> if (own.isEmpty()) tint[c] else RealMouth.med(own) { col[c][it].toDouble() } }; val red = doubleArrayOf(pel[0] * .82, pel[1] * .52, pel[2] * .50)
         val big = pores(rnd, W, H, .085 * pc); val small = pores(rnd, W, H, .050 * pc); val n1 = RealMouth.Noise(rnd, 14, 14); val n2 = RealMouth.Noise(rnd, 60, 60); val n3 = RealMouth.Noise(rnd, 30, 30)

@@ -122,8 +122,10 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
 - `occhi.py`: **occhi a strati** nel modello a colori (`modello_colori.glb`), da 20 a 25 secondi in più. MediaPipe trova i visi sul modello visto da più lati; la forma
   delle palpebre, lo sguardo e il colore dell'iride vengono dalla foto. La pelle attorno si rifà e dentro ci vanno pezzi separati: bulbo con l'iride incassata, pupilla,
   cornea trasparente (rifrazione 1,376), lacrima, ciglia; le sopracciglia diventano peli dove il motore le ha dipinte. Con gli occhiali la lente diventa
-  vetro con la tinta della foto e l'occhio si fa sotto. Occhi chiusi, coperti da altro o troppo piccoli restano com'erano. L'app fa lo stesso da sola
-  sui modelli del telefono (`LayeredEyes.kt`). Con più persone nella foto, chi è chi lo dicono la forma del viso e il posto che ha accanto agli altri. STL e 3MF non cambiano. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
+  vetro con la tinta della foto e l'occhio si fa sotto; se invece il motore al posto della lente ha fatto un bozzo color pelle, e la foto dice che lì c'è un occhio, il bozzo
+  si toglie. Occhi chiusi, coperti da altro o troppo piccoli restano com'erano. L'app fa lo stesso da sola
+  sui modelli del telefono (`LayeredEyes.kt`). Con più persone nella foto, chi è chi lo dicono la forma del viso, il posto che ha accanto agli altri e da che
+  parte guardava la macchina: chi china la testa o è mezzo nascosto si ritrova, un viso finto fra i capelli no. STL e 3MF non cambiano. Si spegne con `"occhi_a_strati": false` in config.json, per un lavoro con `occhi=no` in
   `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `occhi=si` o `no`. La pelle tolta resta nel file in una mesh che nessun nodo usa
   (`extras.foto3d = "prima"`): Clean Studio e l'app la rimettono al suo posto quando serve una superficie sola, e dopo la pulizia gli occhi tornano nel GLB.
 - `bocca.py`: **bocca vera** nel modello a colori, nello stesso giro degli occhi (circa 6 secondi in più). La forma è quella media di scansioni vere (`bocca.bin`, da
@@ -136,7 +138,7 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   quella media di scansioni vere (`naso.bin`, da ICT-FaceKit: dorso, punta, ali, columella e due narici cave) con le forme che può prendere: i punti del viso dicono dove
   stanno ali, punta e narici, la superficie del modello quanto sporgono. Il naso sporge, quindi prima si ricava da dove è stata scattata la foto: senza, punta e narici
   finivano un paio di millimetri più su. L'apertura di ogni narice si legge nella foto, una per una; se lì si vede pelle vuol dire che la punta la copre, e si chiude. Dalla
-  foto si prende il disegno della pelle, non la luce: mezzo naso in ombra non lascia macchie. I triangoli grandi della pelle vecchia si tagliano lungo il bordo (`occhi.taglia`); pori, lucido e ombra dentro le
+  foto si prende il disegno della pelle, non la luce: mezzo naso in ombra non lascia macchie. I baffi arrivano fino alla base del naso, e la rampa che i motori del telefono fanno dal labbro alla punta si spiana. I triangoli grandi della pelle vecchia si tagliano lungo il bordo (`occhi.taglia`); pori, lucido e ombra dentro le
   narici stanno nelle mappe. Un naso coperto, troppo di lato o che non è di persona resta com'era. L'app fa lo stesso da sola sui modelli del telefono (`RealNose.kt`,
   `NoseShape.kt`): chi cambia una misura qui la cambia anche là, e `app/src/main/assets/naso/naso.bin` dev'essere una copia di `naso.bin`. STL e 3MF non cambiano. Si spegne
   con `"naso_vero": false` in config.json, per un lavoro con `naso=no` in `POST /api/jobs`, e su un modello già fatto con `POST /api/jobs/{id}/rifai` e `naso=si` o `no`.

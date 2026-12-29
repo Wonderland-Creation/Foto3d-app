@@ -25,6 +25,8 @@ IRIDE = {"destro": 468, "sinistro": 473}          # centro; i quattro dopo sono 
 CIGLIO = {"destro": (70, 63, 105, 66, 107), "sinistro": (300, 293, 334, 296, 336)}      # bordo di sopra del sopracciglio, dalla coda al naso
 SOTTO = {"destro": (46, 53, 52, 65, 55), "sinistro": (276, 283, 282, 295, 285)}          # bordo di sotto
 CHIUSO = .11          # apertura / larghezza: sotto, l'occhio è chiuso
+GONFIO = .40          # lo stesso, se nella foto l'occhio si vede (o c'è il riflesso di una lente) e il modello lì è color pelle: è il motore che l'ha gonfiato
+BIANCO_RIFLESSO = .80  # il bianco dell'occhio in una foto sta fra 0,30 e 0,65: così chiaro, e senza iride, è un riflesso (misurato il 29/12/2026: 0,93)
 OSTACOLO = .15        # quanto può stare più avanti, rispetto al resto del viso, quello che c'è al posto dell'occhio: oltre sono occhiali o una ciocca
 #                       (misurato il 28/12/2026: occhi scoperti da -0,12 a 0,08; occhiali da sole 0,21 e 0,26)
 MIN_VISO = 24         # pixel di viso nel modello visto intero: sotto non si capisce dove sono gli occhi
@@ -471,7 +473,7 @@ def visi_del_modello(M: Modello, det) -> list:
 
 
 SIMILE = .075         # quanto può essere diversa, in larghezze di viso, la forma dello stesso viso nella foto e sul modello
-SIMILE_ACCANTO = .13  # lo stesso, se a dire che è lui c'è anche il posto che ha accanto a un altro
+SIMILE_ACCANTO = .18  # lo stesso, se a dire che è lui c'è anche il posto che ha accanto a un altro (mezzo nascosto da un mazzo di fiori: 0,143)
 
 
 def dalla_foto(p, foto_visi):
@@ -490,10 +492,20 @@ def abbina(visi, foto_visi):
     lato = [float(np.ptp(f[:468, :2], axis=0).max()) for f in foto_visi]
     mezzo = [f[:, :2].mean(0) for f in foto_visi]
 
+    posa = [raddrizza(f * [1, -1, -1]) for f in foto_visi]
+
     def stona(i, a, j, b):
-        d = visi[i][0] @ (dove[j] - dove[i]) / ((visi[i][2] + visi[j][2]) / 2)
+        # da che parte guardava la macchina lo dicono le teste: com'è girata quella del modello e com'è girata la stessa nella foto (chi china la testa non sposta la destra dell'altro)
+        d = (posa[a].T @ visi[i][0] + posa[b].T @ visi[j][0]) / 2 @ (dove[j] - dove[i]) / ((visi[i][2] + visi[j][2]) / 2)
         f = (mezzo[b] - mezzo[a]) / ((lato[a] + lato[b]) / 2)
         return float(np.hypot(d[0] - f[0], d[1] + f[1]))
+
+    def girato(i, a, j, b):
+        # la foto è una sola: di quanti gradi non tornano fra loro le direzioni di scatto che dicono i due visi. Uno finto sulla nuca ne dice una tutta sua
+        return float(np.degrees(np.arccos(np.clip((np.trace((posa[a].T @ visi[i][0]).T @ posa[b].T @ visi[j][0]) - 1) / 2, -1, 1))))
+
+    def strano(i, a, j, b):
+        return .03 * np.clip(stona(i, a, j, b) - .4, 0, 3) + .002 * max(girato(i, a, j, b) - 45, 0)
     meglio, minimo, ora = [-1] * n, np.inf, [-1] * n
 
     def prova(i, somma):
@@ -506,11 +518,11 @@ def abbina(visi, foto_visi):
         for k in np.argsort(costo[i]):
             if costo[i][k] < SIMILE_ACCANTO and int(k) not in ora[:i]:
                 ora[i] = int(k)
-                prova(i + 1, somma + costo[i][k] + sum(.03 * np.clip(stona(j, ora[j], i, int(k)) - .4, 0, 3) for j in range(i) if ora[j] >= 0))
+                prova(i + 1, somma + costo[i][k] + sum(strano(j, ora[j], i, int(k)) for j in range(i) if ora[j] >= 0))
         ora[i] = -1
         prova(i + 1, somma + SIMILE_ACCANTO)
     prova(0, 0.)
-    certo = [k >= 0 and (costo[i][k] < SIMILE or any(j != i and meglio[j] >= 0 and stona(j, meglio[j], i, k) < .5 for j in range(n))) for i, k in enumerate(meglio)]
+    certo = [k >= 0 and (costo[i][k] < SIMILE or any(j != i and meglio[j] >= 0 and stona(j, meglio[j], i, k) < .5 and girato(j, meglio[j], i, k) < 65 for j in range(n))) for i, k in enumerate(meglio)]
     meglio = [k if c else -1 for k, c in zip(meglio, certo)]
     tutti = m > 0 and sum(k >= 0 for k in meglio) == m
     out = []
@@ -558,6 +570,17 @@ def tinta_lenti(rgb, f, lato):
     return None if dentro is None or fuori is None else np.clip(dentro / np.maximum(fuori, .01), .02, 1)
 
 
+def e_chiaro(M: Modello, w, p, lato) -> bool:
+    """Al posto dell'occhio il modello è chiaro quasi come la pelle degli zigomi? Un riflesso sì, una lente nera o una ciocca no."""
+    from scipy.spatial import cKDTree
+    albero = cKDTree(w[M.f].mean(1))
+
+    def luce(k):
+        q = p[k][np.isfinite(p[k]).all(1)]
+        return float(np.median(M.colore(albero.query(q)[1], np.full((len(q), 3), 1 / 3)).mean(1))) if len(q) else 0.
+    return luce(SU[lato] + GIU[lato]) > .6 * luce([50, 280, 101, 330, 205, 425])
+
+
 def occhiali(M: Modello, w, atteso, lato, L, fv, rgb):
     """Le lenti che coprono un occhio diventano vetro, la montatura resta. Dove il motore dietro ha fatto la pelle si usa quella, sennò si rifà dalla
     forma del viso. [atteso] = i 468 punti dove dovrebbe stare la pelle. Torna un dizionario coi pezzi, o (None, perché no)."""
@@ -590,8 +613,13 @@ def occhiali(M: Modello, w, atteso, lato, L, fv, rgb):
         lente_, pelle_ = copre & ap, np.isfinite(zf) & (np.abs(zf - viso) < .08 * L) & (np.hypot(X - cen[0], Y - cen[1]) > 1.1 * L)
         if lente_.sum() > .15 * ap.sum() and pelle_.sum() > 200:
             tono, pelle_ = np.median(col[lente_], 0), np.median(col[pelle_], 0)
+            if np.abs(tono - pelle_).max() < .12:
+                return None, "coperto, ma non da una lente"          # color pelle e tutta d'un pezzo col viso: è uno zigomo gonfio, non una lente
             if np.abs(tono - pelle_).max() > .25:
                 copre |= (np.abs(col - tono).max(2) < .13) & (zf - viso > -.20 * L)
+    # la pulizia della mesh lascia forellini nella lente: sono suoi anche quelli
+    fori, _ = nd.label(~copre)
+    copre = copre | (np.bincount(fori.ravel()) < (.08 * L / passo) ** 2)[fori]
     # la lente è la parte larga: ponte, cerniere e stanghette sono strisce
     tutto = copre.copy()
     mezzo = (atteso[133, 0] + atteso[362, 0]) / 2
@@ -945,7 +973,7 @@ def tornio(prof, ru, n=128):
     return V, np.r_[np.c_[p, p + 1, q], np.c_[p + 1, q + 1, q]], U
 
 
-VERSIONE = 7          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
+VERSIONE = 8          # cambia quando cambia il risultato: i lavori vecchi, riaperti, si rifanno
 PUPILLA = .36         # raggio della pupilla / raggio dell'iride
 
 
@@ -1421,13 +1449,17 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
         if not strati:
             continue
         # ---- occhiali: si toglie la lente, sotto si lavora come su un viso scoperto, poi si rimette di vetro
-        lenti, coperti, M = {}, {}, intero
+        lenti, coperti, riflessi, M = {}, {}, set(), intero      # sotto un riflesso l'occhio c'è: la forma la dicono i punti della foto, l'iride la presta l'altro
         for lato in SU:
             if avanti[lato] > OSTACOLO:
                 L = float(np.linalg.norm(atteso[SU[lato][0], :2] - atteso[SU[lato][-1], :2]))
                 o, perche = occhiali(M, M.v @ R.T, atteso, lato, L, fv, rgb)
                 if o is None:
-                    coperti[lato] = perche
+                    t = tinte(rgb, fv[1], lato) if fv is not None and avanti[lato] < GONFIO and e_chiaro(M, M.v @ R.T, p, lato) else None
+                    if t and t[0] is None and (t[1] or 0) > BIANCO_RIFLESSO:
+                        riflessi.add(lato)
+                    elif not t or t[0] is None:
+                        coperti[lato] = perche
                 else:
                     lenti[lato] = o
         if lenti:
@@ -1450,7 +1482,7 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
         w = M.v @ R.T
         c = w[M.f]
         nascosti = np.isin(M.quali, np.concatenate([o["occhiali"] for o in lenti.values()])) if lenti else np.zeros(len(M.f), bool)
-        colori = {l: tinte(rgb, fv[1], l) if fv and lenti.get(l, {}).get("foto", True) else (None, None, None) for l in SU}
+        colori = {l: tinte(rgb, fv[1], l) if fv and l not in riflessi and lenti.get(l, {}).get("foto", True) else (None, None, None) for l in SU}
         # i due occhi hanno lo stesso colore: quello che si vede meglio vale per tutti e due
         ir = [x[0] for x in colori.values() if x[0] is not None]
         cig = [x[2] for x in colori.values() if x[2] is not None]
@@ -1480,7 +1512,10 @@ def _su_tutti(g, esce, foto, fase, con_ciglia, aperto, rap, avvisi, basta, strat
             # la pelle vecchia che sta sotto quella nuova
             ce = c[tri].mean(1)
             ij = np.clip((ce[:, :2] - o["lo"]) / o["passo"], 0, o["n"] - 1).round().astype(int)
-            sotto = (o["s"][ij[:, 1], ij[:, 0]] < .27) & (np.abs(ce[:, 2] - o["z"][ij[:, 1], ij[:, 0]]) < .55 * L) & (np.abs(ce[:, 0] - cen[0]) < .95 * L) & (np.abs(ce[:, 1] - cen[1]) < .95 * L)
+            dz = np.abs(ce[:, 2] - o["z"][ij[:, 1], ij[:, 0]])
+            v3 = np.clip((c[tri][..., :2] - o["lo"]) / o["passo"], 0, o["n"] - 1).round().astype(int)
+            coperto = o["s"][v3[..., 1], v3[..., 0]].max(1) < .372      # due pelli quasi alla stessa quota sfarfallano: quella di sotto va via fin dove la nuova la copre
+            sotto = ((o["s"][ij[:, 1], ij[:, 0]] < .27) & (dz < .55 * L) | coperto & (dz < .05 * L)) & (np.abs(ce[:, 0] - cen[0]) < .95 * L) & (np.abs(ce[:, 1] - cen[1]) < .95 * L)
             q = M.quali[tri[sotto]] if lenti else tri[sotto]
             via[q[q < len(via)]] = True
             nuove[q[q >= len(via)] - len(via)] = True

@@ -7,6 +7,7 @@ import tempfile
 from pathlib import Path
 
 import numpy as np
+from PIL import Image
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import facce  # noqa: E402
@@ -151,6 +152,62 @@ for nome, sotto in (("staccati", "del motore"), ("pieni", "rifatta")):
     q = O.Modello(g, a_strati=False)
     pr = O.Modello(O.Glb((dove / f"{nome}.glb").read_bytes()))
     ok(len(q.f) == len(pr.f) and np.allclose(np.sort(q.v[q.f].sum(1), 0), np.sort(pr.v[pr.f].sum(1), 0), atol=1e-3), "e il modello del motore si ritrova com'era")
+
+# ---- Clean Studio lascia forellini nella lente: dietro si vede la pelle, ma la lente è una sola e intera
+bucati = [m]
+for l, c in zip(centri.values(), staccati[1:]):
+    d = (c.triangles_center[:, :2] - l[:2]) / Ld
+    d = np.hypot(*(d - np.round(d / .24) * .24).T)
+    bucati.append(trimesh.Trimesh(c.vertices, c.faces[d > .03], process=False))
+    assert len(bucati[-1].faces) < len(c.faces) - 60
+x = trimesh.util.concatenate(bucati)
+O.scrivi_colorato(dove / "bucati.glb", x.vertices, x.faces, np.concatenate(tinte))
+si, note, rap = rifai([(np.eye(3), p, largo, via_occhi, p)], "bucati.glb")
+ok(si and "lenti sono di vetro" in note[0] and "2" in note[0], f"lenti coi forellini: {rap[1]}")
+
+# ---- dietro agli occhiali il motore a volte fa un bozzo color pelle: se la foto dice che lì c'è un occhio, l'occhio si rifà. Non è una lente
+tutti = p.copy()
+for i in range(478):                       # i punti che la testa non ha: MediaPipe li dà tutti
+    if not np.isfinite(p[i, 0]):
+        tutti[i] = [(i % 21 - 10) * .16 * Ld, centri["destro"][1] - 1.4 * Ld + (i // 21 - 11) * .10 * Ld, centri["destro"][2]]
+
+
+def foto_occhi(riflesso):
+    """Una foto disegnata: pelle e due occhi aperti; [riflesso] = al posto di quello destro il bianco di una lente che riflette."""
+    k = 1000 / largo
+    f = np.stack([600 + tutti[:, 0] * k, 640 - (tutti[:, 1] - centri["destro"][1]) * k, -(tutti[:, 2] - centri["destro"][2]) * k], 1)
+    Y, X = np.mgrid[:1200, :1200]
+    im = np.full((1200, 1200, 3), (199, 148, 122), np.uint8)
+    for l in O.SU:
+        den = O.dentro_a(np.r_[f[O.SU[l], :2], f[O.GIU[l], :2][::-1][1:-1]], X, Y)
+        d = np.hypot(X - f[O.IRIDE[l], 0], Y - f[O.IRIDE[l], 1]) / k
+        im[den] = (154, 146, 142)
+        q = den & (d < 5.6)
+        im[q] = np.array([90, 58, 34]) + ((X * 7 + Y * 13) % 17)[q][:, None]
+        im[den & (d < 2.2)] = (12, 10, 10)
+        if riflesso and l == "destro":
+            im[den] = (244, 244, 246)
+    Image.fromarray(im).save(dove / "foto.png")
+    return f
+
+
+gonfio = fc.copy()
+gonfio[(np.abs(fc - .02) < 1e-6).all(1)] = [.78, .58, .48]
+O.scrivi_colorato(dove / "gonfi.glb", fv, m.faces[(m.faces < testa_nuda).all(1)], gonfio)
+nero = gonfio.copy()
+for c in centri.values():
+    nero[np.hypot(fv[:, 0] - c[0], fv[:, 1] - c[1]) < 1.1 * Ld] = .05
+O.scrivi_colorato(dove / "neri.glb", m.vertices, m.faces[(m.faces < testa_nuda).all(1)], nero)
+sporge = lambda a: [(np.eye(3), tutti, largo, {"destro": a, "sinistro": a}, tutti)]
+ok(not rifai(sporge(.24), "gonfi.glb")[1], "occhio gonfio color pelle, senza foto: resta com'era")
+for riflesso in (False, True):
+    Finto.cerca = Finto.__call__ = lambda self, *a, f=foto_occhi(riflesso): [f]
+    r = rifai(sporge(.24), "gonfi.glb", foto=dove / "foto.png")
+    ok(r[1] and "(2)" in r[1][0] and "vetro" not in r[1][0], f"occhio gonfio color pelle, nella foto {'un riflesso' if riflesso else 'si vede'}: si rifà ({r[1]})")
+ok(not rifai(sporge(.45), "gonfi.glb", foto=dove / "foto.png")[1], "troppo avanti: resta com'era")
+r = rifai(sporge(.24), "neri.glb", foto=dove / "foto.png")
+ok(not r[1], f"nero al posto dell'occhio: un riflesso non basta a dire che lì c'è pelle ({r[1]})")
+Finto.cerca = Finto.__call__ = lambda self, *a: []
 
 # ---- quando non si deve
 r = rifai([(np.eye(3), p, largo, {"destro": .24, "sinistro": .21}, p)])

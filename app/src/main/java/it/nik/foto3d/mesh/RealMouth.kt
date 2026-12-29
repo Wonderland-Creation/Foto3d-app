@@ -35,9 +35,11 @@ internal object RealMouth {
 
     /** Il viso del modello attorno alla bocca su una griglia: quota, colore, normale e quanto si è lontani dalle labbra ([e]: 0 bordo del rosso, 1 fine zona). */
     private class Around(val n: Int, val x0: Double, val y0: Double, val step: Double, val z: FloatArray, var e: FloatArray, val col: Array<FloatArray>, val nor: Array<FloatArray>,
-                         val clean: BooleanArray, val C: DoubleArray, val cx: Double, val cy: Double, val end: Double, val tight: BooleanArray?) {
+                         val clean: BooleanArray, val C: DoubleArray, val cx: Double, val cy: Double, val end: Double, val tight: BooleanArray?, val flat: FloatArray?) {
         /** Come [e], per togliere la pelle vecchia: fra naso e labbro va via tutta. */
         var off = e
+        /** Dove il naso rifatto ha già messo la pelle nuova: lì la rampa del motore ([flat]) si toglie anche se la bocca non ci arriva. */
+        var done: BooleanArray? = null
 
         fun at(a: FloatArray, x: Double, y: Double) = Fields.at(a, n, n, (x - x0) / step, (y - y0) / step).toDouble()
     }
@@ -74,6 +76,8 @@ internal object RealMouth {
         if (ok < .75 * all) return null
         var z = Fields.membrane(FloatArray(nn) { if (good[it]) fr.z[it] else c0.toFloat() }, good, n, n); val med = Fields.median(z, n, n, 9)
         val spike = BooleanArray(nn) { abs(z[it] - med[it]) > .03 * W }; z = FloatArray(nn) { if (spike[it]) med[it] else z[it] }
+        val flat = if (nose == null) null else RealNose.straighten(z, n, x0, y0, st, (0 until 74).filter { C[it * 2 + 1] >= cy - 1e-9 }.sortedBy { C[it * 2] }.let { s -> DoubleArray(s.size * 2) { C[s[it / 2] * 2 + it % 2] } }, p)
+        if (flat != null) for (k in 0 until nn) if (flat[k] > .02 * W) tight!![k] = true          // la rampa del motore va via tutta
         if (nose != null) {            // fra naso e labbro c'è poco posto, e la pelle del motore lì ha le labbra impastate: si va dritti dall'uno all'altro
             val h = FloatArray(nn) { nose.high(x0 + st * (it % n), y0 + st * (it / n)) }; val broad = Fields.gauss(z, n, n, 5f)           // la forma larga resta quella del motore: tirando dritto fra gli orli il labbro si sgonfierebbe
             val m = Fields.membrane(FloatArray(nn) { (if (h[it].isNaN()) z[it] else h[it]) - broad[it] }, BooleanArray(nn) { !h[it].isNaN() || !(tight!![it] || inside[it]) }, n, n); z = FloatArray(nn) { broad[it] + m[it] }
@@ -87,7 +91,7 @@ internal object RealMouth {
             val s = sharp(q, FloatArray(q.size) { col[it % 3][on[it / 3]] }); for ((i, k) in on.withIndex()) for (c in 0..2) col[c][k] = s[i * 3 + c].coerceIn(0f, 1f)
         }
         for (c in 0..2) for (k in 0 until nn) if (!clean[k]) col[c][k] = 0f
-        return Around(n, x0, y0, st, z, e, Fields.membrane(col, clean, n, n), nor, clean, C, cx, cy, end, tight)
+        return Around(n, x0, y0, st, z, e, Fields.membrane(col, clean, n, n), nor, clean, C, cx, cy, end, tight, flat).also { a -> if (nose != null) a.done = BooleanArray(nn) { !nose.high(x0 + st * (it % n), y0 + st * (it / n)).isNaN() } }
     }
 
     /** Le labbra posate: punti fitti [P], normali [N], quanto sono dentro [lab], e la differenza di quota [D] fra viso e stampo. */
@@ -423,8 +427,8 @@ internal object RealMouth {
         // ---- la pelle vecchia che sta sotto quella nuova
         // solo dove c'è davvero pelle nuova (o l'apertura della bocca), sennò resterebbe un buco
         val front = raster(a.P, T, g.x0, g.y0, g.step, g.n); val hole = Fields.label(BooleanArray(g.n * g.n) { !front.seen(it) }, g.n, g.n); val outer = java.util.TreeSet<Int>(); for (i in 0 until g.n) for (k in intArrayOf(i, g.n * g.n - 1 - i, i * g.n, i * g.n + g.n - 1)) outer.add(hole[k])
-        val deep = Fields.depth(BooleanArray(hole.size) { hole[it] == 0 || hole[it] !in outer }, g.n, g.n); val off = FloatArray(hole.size) { if (deep[it] > 1f) g.off[it] else 2f }
-        val cut = LayeredEyes.Cut(b, w, tri, .02 * W, { x, y -> g.at(off, x, y) }) { x, y, z -> abs(z - g.at(g.z, x, y)) < .35 * W && abs(x - g.cx) < W && abs(y - g.cy) < W }
+        val deep = Fields.depth(BooleanArray(hole.size) { hole[it] == 0 || hole[it] !in outer }, g.n, g.n); val off = FloatArray(hole.size) { if (g.flat != null && g.flat[it] > .01 * W && (deep[it] > 1f || g.done!![it])) .5f else if (deep[it] > 1f) g.off[it] else 2f }
+        val cut = LayeredEyes.Cut(b, w, tri, .02 * W, { x, y -> g.at(off, x, y) }) { x, y, z -> abs(z - g.at(g.z, x, y)) < .35 * W + (if (g.flat == null) 0.0 else g.at(g.flat, x, y)) && abs(x - g.cx) < W && abs(y - g.cy) < W }
         return Made(out, cut.gone, cut, t.open, "apertura %.3f, larga %.2f mm, sporge %.2f, contorno a %.4f, %s".format(java.util.Locale.ROOT, t.open, W, far, fit.rest, if (tex.from) "colori della foto" else "colori del modello")) to "fatta"
     }
 }

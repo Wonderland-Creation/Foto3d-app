@@ -149,7 +149,12 @@ object LayeredEyes {
             // ---- occhiali: si toglie la lente, sotto si lavora come su un viso scoperto, poi si rimette di vetro
             val lens = arrayOfNulls<EyeGlasses.Lens>(2); val covered = BooleanArray(2); val trust = booleanArrayOf(true, true)
             var w = b.turned(R)
-            for (l in 0..1) if (fc.ahead[l] > EyeGlasses.AHEAD) { lens[l] = EyeGlasses.find(b, w, fc.expect, l, photo, ph); covered[l] = lens[l] == null }
+            val glare = BooleanArray(2)            // sotto un riflesso l'occhio c'è: la forma la dicono i punti della foto, il colore lo presta l'altro
+            for (l in 0..1) if (fc.ahead[l] > EyeGlasses.AHEAD) {
+                lens[l] = EyeGlasses.find(b, w, fc.expect, l, photo, ph); if (lens[l] != null) continue
+                val t = if (photo != null && ph != null && fc.ahead[l] < EyeGlasses.SWOLLEN && EyeGlasses.bright(b, w, p, l)) EyeParts.tones(photo, ph.px, l) else null
+                glare[l] = t != null && t.iris == null && (t.white ?: 0.0) > EyeGlasses.GLARE_LIGHT; covered[l] = !glare[l] && t?.iris == null
+            }
             var hidden = BooleanArray(b.tris)
             val worn = lens.filterNotNull()
             if (worn.isNotEmpty()) {
@@ -171,7 +176,7 @@ object LayeredEyes {
                     trust[l] = ph != null && (x.light == null || x.light.average() >= .35)      // dietro una lente scura dalla foto non si legge né il colore né la forma
                 }
             }
-            val tones = Array(2) { if (photo != null && ph != null && trust[it]) EyeParts.tones(photo, ph.px, it) else EyeParts.Tones(null, null, null) }
+            val tones = Array(2) { if (photo != null && ph != null && trust[it] && !glare[it]) EyeParts.tones(photo, ph.px, it) else EyeParts.Tones(null, null, null) }
             // i due occhi hanno lo stesso colore: quello che si vede meglio vale per tutti e due
             fun med(a: List<DoubleArray>) = DoubleArray(3) { c -> Fields.median(DoubleArray(a.size) { a[it][c] }) }
             val irises = tones.mapNotNull { it.iris }; val whites = tones.mapNotNull { it.white }; val hairs = tones.mapNotNull { it.hair }
@@ -194,7 +199,10 @@ object LayeredEyes {
                     fun mid(c: Int) = ((w[b.f[t * 3] * 3 + c] + w[b.f[t * 3 + 1] * 3 + c] + w[b.f[t * 3 + 2] * 3 + c]) / 3).toDouble()
                     val x = mid(0); val y = mid(1)
                     val i = ((x - g.x0) / g.step + .5).toInt().coerceIn(0, g.n - 1); val j = ((y - g.y0) / g.step + .5).toInt().coerceIn(0, g.n - 1); val k = j * g.n + i
-                    if (g.s[k] < .27f && abs(mid(2) - g.z[k]) < .55 * g.L && abs(x - e.cx) < .95 * g.L && abs(y - e.cy) < .95 * g.L) extra[t] = true
+                    // due pelli quasi alla stessa quota sfarfallano: quella di sotto va via fin dove la nuova la copre
+                    fun under() = (0..2).all { c -> val v = b.f[t * 3 + c] * 3; g.s[((w[v + 1] - g.y0) / g.step + .5).toInt().coerceIn(0, g.n - 1) * g.n + ((w[v] - g.x0) / g.step + .5).toInt().coerceIn(0, g.n - 1)] < .372f }
+                    val dz = abs(mid(2) - g.z[k])
+                    if ((g.s[k] < .27f && dz < .55 * g.L || dz < .05 * g.L && under()) && abs(x - e.cx) < .95 * g.L && abs(y - e.cy) < .95 * g.L) extra[t] = true
                 }
                 lids[l] = g
                 rep.add("${SIDE[l]}$tag: apertura %.3f".format(java.util.Locale.ROOT, g.open))

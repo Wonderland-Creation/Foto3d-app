@@ -14,6 +14,7 @@ import kotlin.math.acos
 import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.sqrt
 
@@ -123,6 +124,26 @@ class RealNoseTest {
         val cut = LayeredEyes.Cut(b, v, intArrayOf(0, 1), .1, { x, y -> hypot(x, y) / .5 * .93 }) { _, _, _ -> true }; val p = LayeredEyes.trim(b, v, gone, listOf(cut), "Pelle attorno")!!; assertTrue("i due di prima sono tolti", gone.all { it } && cut.gone.isEmpty())
         var area = 0.0; for (t in 0 until p.f.size / 3) { val i = t * 9; area += abs((p.v[i + 3] - p.v[i]) * (p.v[i + 7] - p.v[i + 1]) - (p.v[i + 6] - p.v[i]) * (p.v[i + 4] - p.v[i + 1])) / 2.0 }
         assertEquals("resta tutto quello fuori dal buco tondo", 4 - Math.PI / 4, area, .02); assertTrue((0 until p.v.size / 3).all { hypot(p.v[it * 3], p.v[it * 3 + 1]) > .49 })
+    }
+
+    /** I motori del telefono a volte fanno una rampa dal labbro alla punta del naso. Gli stessi numeri in server/prova/prova_naso.py. */
+    @Test fun laRampaSottoAlNasoSiRaddrizza() {
+        val q = DoubleArray(478 * 3) { Double.NaN }; fun put(i: Int, x: Double, y: Double) { q[i * 3] = x; q[i * 3 + 1] = y; q[i * 3 + 2] = 0.0 }
+        put(129, -.5, .1); put(358, .5, .1); for ((i, x) in listOf(98 to -.3, 97 to -.12, 2 to 0.0, 326 to .12, 327 to .3)) put(i, x, 0.0)
+        val lip = DoubleArray(18) { if (it % 2 == 0) (it / 2 - 4) * .2 else -.5 }; val n = 101; val st = .02
+        fun flat(ramp: Double): Pair<FloatArray, FloatArray> { val z = FloatArray(n * n) { max(0.0, (it / n * st - 1 + .5) * ramp).toFloat() }; val off = RealNose.straighten(z, n, -1.0, -1.0, st, lip, q); return z to off }
+        val (z, off) = flat(1.0); fun at(a: FloatArray, x: Double, y: Double) = a[((y + 1) / st).roundToInt() * n + ((x + 1) / st).roundToInt()].toDouble()
+        assertEquals("sotto al naso la pelle sta poco più avanti dell'orlo del labbro", .12, at(z, 0.0, -.1), .001); assertEquals("quello che manca è quello che si è tolto", .28, at(off, 0.0, -.1), .001)
+        assertEquals("ai lati si sfuma", .2947, at(z, .5, -.1), .001); assertEquals("la guancia non si tocca", .4, at(z, .7, -.1), 1e-6); assertEquals("sopra alla base c'è il naso: non si tocca", .6, at(z, 0.0, .1), 1e-6)
+        assertTrue("dove non c'è rampa non si toglie niente", flat(.1).second.all { it == 0f })
+    }
+
+    @Test fun iBaffiArrivanoFinoAlNaso() {
+        val q = nose(); val lipTop = q[1] ; val m = Mesh(mesh.pos, mesh.idx, mesh.col!!.copyOf()); val dark = floatArrayOf(.20f, .15f, .12f)
+        for (i in 0 until m.pos.size / 3) { val y = (m.pos[i * 3 + 2] - cy) / L; if (abs(m.pos[i * 3] - cx) < .62 * L && y < -.02 && y > -.75 && -m.pos[i * 3 + 1] > cz - .6 * L) for (c in 0..2) m.col!![i * 3 + c] = dark[c] }
+        fun under(x: Mesh): Double { val n = LayeredEyes.onFaces(x, LayeredEyes.body(x), listOf(EyeFaces.Face(I, q, wide, doubleArrayOf(0.0, 0.0), q)), photo(q).second, listOf(photo(q).first), { emptyList() }, null, { _, _ -> }, null, false, mold).pieces.single { it.name == "Naso" }
+            return Fields.median((0 until n.v.size / 3).filter { abs(n.v[it * 3] - cx) < .15 * L && n.v[it * 3 + 1] < cy - .06 * L && n.v[it * 3 + 1] > cy - .16 * L }.map { texel(n, n.mat.tex!!, it, 8) }.toDoubleArray()) }
+        val bare = under(mesh); val hairy = under(m); assertTrue("sotto al naso il colore è quello dei baffi ($bare → $hairy)", hairy < .62 * bare && lipTop.isFinite())
     }
 
     @Test fun quandoNonSiDeve() {

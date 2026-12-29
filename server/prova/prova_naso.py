@@ -10,10 +10,11 @@ import numpy as np
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 import cv2  # noqa: E402
+import bocca as B  # noqa: E402
 import naso as N  # noqa: E402
 import occhi as O  # noqa: E402
 import trimesh  # noqa: E402
-from bocca import BORDO  # noqa: E402
+BORDO = B.BORDO
 from scipy.spatial import cKDTree  # noqa: E402
 
 errori = []
@@ -119,6 +120,18 @@ def rifai(q, foto=True, avanti=0., bocca=False, **k):
 def pezzi(g):
     return {mat.get("name"): (v, f, uv) for q, v, f, uv, mat in g.pezzi()}
 
+
+# ---- i motori del telefono a volte fanno una rampa dal labbro alla punta del naso. Gli stessi numeri in RealNoseTest.kt
+qr = np.full((478, 3), np.nan)
+for i, x, y in ((129, -.5, .1), (358, .5, .1), (98, -.3, 0), (97, -.12, 0), (2, 0, 0), (326, .12, 0), (327, .3, 0)):
+    qr[i] = [x, y, 0]
+bordo_l = np.stack([(np.arange(9) - 4) * .2, np.full(9, -.5)], 1)
+Xr, Yr = np.meshgrid(-1 + .02 * np.arange(101), -1 + .02 * np.arange(101))
+piana = lambda pendenza: B.raddrizza_labbro(np.maximum(0, (Yr + .5) * pendenza), Xr, Yr, np.array([-1., -1.]), .02, bordo_l, qr)
+zr = piana(1)
+leggi_r = lambda x, y: float(zr[round((y + 1) / .02), round((x + 1) / .02)])
+ok(abs(leggi_r(0, -.1) - .12) < .001 and abs(leggi_r(.5, -.1) - .2947) < .001, f"la rampa sotto al naso si raddrizza: {leggi_r(0, -.1):.3f}, ai lati si sfuma: {leggi_r(.5, -.1):.4f}")
+ok(abs(leggi_r(.7, -.1) - .4) < 1e-6 and abs(leggi_r(0, .1) - .6) < 1e-6 and np.allclose(piana(.1), np.maximum(0, (Yr + .5) * .1)), "guancia, naso e labbro normale non si toccano")
 
 # ---- il naso
 q = naso_di()

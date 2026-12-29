@@ -375,6 +375,20 @@ def scolpisci(V, N, lab, alto, giro, W, naso, cen, filtro=True):
     return h * W
 
 
+def raddrizza_labbro(z, X, Y, lo, passo, lab, qm):
+    """I motori a volte fanno una rampa che dal labbro sale in avanti fino alla punta del naso. Fra naso e labbro la pelle non può stare molto più avanti dell'orlo
+    del labbro ([lab], da sinistra a destra): quello che avanza si toglie dalla quota [z] della griglia. Uguale a RealNose.straighten."""
+    linea, ali = qm[[98, 97, 2, 326, 327], :2], qm[[129, 358], 0]
+    if not (np.isfinite(linea).all() and np.isfinite(ali).all() and len(lab) > 4):
+        return z
+    linea, L, cx = linea[np.argsort(linea[:, 0])], abs(ali[1] - ali[0]), ali.mean()
+    zl = leggi(dict(lo=lo, passo=passo, n=len(z)), z, lab)
+    r = max(1, len(lab) // 8)
+    zl = np.median(np.stack([zl[np.clip(np.arange(len(lab)) + k, 0, len(lab) - 1)] for k in range(-r, r + 1)]), 0)
+    troppo = np.clip(z - np.interp(X, lab[:, 0], zl) - .12 * L, 0, None) * (X > lab[0, 0]) * (X < lab[-1, 0]) * (Y > np.interp(X, lab[:, 0], lab[:, 1]))
+    return z - troppo * liscio((np.interp(X, linea[:, 0], linea[:, 1]) + .06 * L - Y) / (.08 * L)) * liscio((.60 * L - np.abs(X - cx)) / (.24 * L))
+
+
 def griglia_viso(M, w, tri, man, W, ap, p, zona_naso=None):
     """Il viso del modello attorno alla bocca, su una griglia: quota, colore, normale e quanto si è lontani dalle labbra (e: 0 bordo del rosso, 1 fine zona).
     [zona_naso] = dove finisce la pelle del naso rifatto (naso.py): la bocca si ferma un filo prima."""
@@ -427,6 +441,11 @@ def griglia_viso(M, w, tri, man, W, ap, p, zona_naso=None):
     punta = np.abs(z - med) > .03 * W
     z = np.where(punta, med, z)
     if stretto is not None:
+        orlo = C[C[:, 1] >= cen[1] - 1e-9]
+        prima = z
+        z = raddrizza_labbro(z, X, Y, lo, passo, orlo[np.argsort(orlo[:, 0])], p)
+        rampa = prima - z
+        stretto |= rampa > .02 * W                             # la rampa del motore va via tutta
         quota = quota.reshape(n, n)
         liscia = nd.gaussian_filter(z, 5)                      # la forma larga resta quella del motore: tirando dritto fra gli orli il labbro si sgonfierebbe
         z = liscia + membrana(np.where(np.isfinite(quota), quota, z) - liscia, np.isfinite(quota) | ~(stretto | dentro))
@@ -435,7 +454,7 @@ def griglia_viso(M, w, tri, man, W, ap, p, zona_naso=None):
     nor[visto] = np.einsum("nk,nkc->nc", pe[visto], M.n[M.f[qt[visto]]])
     pulito = bene & ~nd.binary_dilation(punta)
     col = membrana(np.where(pulito[..., None], col, 0), pulito)
-    return dict(X=X, Y=Y, z=z, e=e, col=col, nor=nor, lo=lo, passo=passo, n=n, C=C, cen=cen, pulito=pulito, ruvido=M.ruvido(qt[visto], pe[visto]), **({"fine": fine, "stretto": stretto} if fine else {}))
+    return dict(X=X, Y=Y, z=z, e=e, col=col, nor=nor, lo=lo, passo=passo, n=n, C=C, cen=cen, pulito=pulito, ruvido=M.ruvido(qt[visto], pe[visto]), **({"fine": fine, "stretto": stretto, "rampa": rampa, "fatto": np.isfinite(quota)} if fine else {}))
 
 
 def leggi(g, a, xy):
@@ -1036,9 +1055,12 @@ def metti(g, M, w, c, R, p, foto, rgb, nome, avanti=0., seme=0, zona_naso=None):
             g.aggiungi(f"{k.capitalize()}{nome}", X @ R, T3, m, ombra=col)
     # ---- la pelle vecchia che sta sotto quella nuova
     ce = c[tri].mean(1)
-    gr["taglio"] = np.where(coperta(P, T[tieni], gr), gr["taglio"], 2.)
+    sotto = coperta(P, T[tieni], gr)
+    gr["taglio"] = np.where(sotto, gr["taglio"], 2.)
+    if "rampa" in gr:                                          # dove la pelle nuova l'ha già messa il naso, la rampa del motore si toglie anche se la bocca non ci arriva
+        gr["taglio"][(gr["rampa"] > .01 * W) & (sotto | gr["fatto"])] = .5
     ee, zz = leggi(gr, gr["taglio"], ce), leggi(gr, gr["z"], ce)
     fuori = leggi(gr, gr["taglio"], c[tri].reshape(-1, 3)).reshape(-1, 3).max(1)           # un triangolo grande può uscire dalla toppa: lì resterebbe un buco
-    puo = (np.abs(ce[:, 2] - zz) < .35 * W) & (np.abs(ce[:, :2] - gr["cen"]) < 1.0 * W).all(1)
+    puo = (np.abs(ce[:, 2] - zz) < .35 * W + (leggi(gr, gr["rampa"], ce) if "rampa" in gr else 0)) & (np.abs(ce[:, :2] - gr["cen"]) < 1.0 * W).all(1)
     q = (ee < .88) & (fuori < .94) & puo
     return dict(rap, apertura=round(ap, 3), larga=round(W, 4), resto=round(resto, 4), ritocco=round(ritocco, 4), pose=pose, denti=[round(x, 2) for x in pieni if x is not None]), tri[q], (lambda X: leggi(gr, gr["taglio"], X), tri[puo], .02 * W)
