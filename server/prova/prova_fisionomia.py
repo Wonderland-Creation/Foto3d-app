@@ -118,9 +118,9 @@ ok(np.allclose(cam.torna(cam.vista(X)), X, atol=1e-9), "andata e ritorno dalla m
 
 p = M.v[K] @ Rt.T
 M2, rap, porta = F.correggi(M, Rt, p, f, None)
-ok(M2 is not None and rap["profondita"] and rap["dopo"] < .55 * rap["prima"], f"i punti si avvicinano alla foto: {rap['prima']:.4f} → {rap['dopo']:.4f} larghezze di viso")
+ok(M2 is not None and rap["profondita"] and rap["dopo"] < .55 * rap["prima"], f"i punti si avvicinano alla foto: {rap['prima']:.4f} -> {rap['dopo']:.4f} larghezze di viso")
 a, b = lontani(M.v / SC, X), lontani(M2.v / SC, X)
-ok(b < .72 * a, f"e la superficie alla persona vera: {a:.2f} → {b:.2f} mm")
+ok(b < .72 * a, f"e la superficie alla persona vera: {a:.2f} -> {b:.2f} mm")
 print("     ", {k: v for k, v in rap["misure"].items()})
 print("     ", ", ".join(F.parole(rap["misure"], 6)))
 meglio = [k for k, (x, y, t) in rap["misure"].items() if abs(y - t) < abs(x - t) + .004]
@@ -221,7 +221,7 @@ for o in ((0, 1), (1, 0)):
     insieme.append(O.la_forma(g, Mg, [viso_di(Mg, i) for i in o], [(((f478, altra)[i],) * 2, False) for i in o], None, lambda *a: None, True))
 O.di_fronte, F.come_nella_foto = vista_dopo, finta
 v2, schede2 = insieme[0][0].v, insieme[0][2]
-ok(all(x["prima_dopo_foto"] for x in schede2) and max(x["esito"]["dopo"] / x["esito"]["prima"] for x in schede2) < .6, "in due: " + ", ".join(f"{x['esito']['prima']:.4f} → {x['esito']['dopo']:.4f}" for x in schede2))
+ok(all(x["prima_dopo_foto"] for x in schede2) and max(x["esito"]["dopo"] / x["esito"]["prima"] for x in schede2) < .6, "in due: " + ", ".join(f"{x['esito']['prima']:.4f} -> {x['esito']['dopo']:.4f}" for x in schede2))
 ok(np.abs(insieme[1][0].v - v2).max() < .02 * W * SC and np.abs((v2[len(V):] - DUE[len(V):]) - (v2[:len(V)] - DUE[:len(V)])).max() > .01 * W * SC, "ognuno la sua forma, in qualunque ordine")
 
 # ---- un pezzo girato e ingrandito nel file: il posto e le normali restano giusti

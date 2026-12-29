@@ -177,7 +177,7 @@ internal object FaceShape {
             Fields.par(p.size / 3) { i -> val q = DoubleArray(3) { p[i * 3 + it].toDouble() }; val x = q.copyOf(); repeat(5) { val t = x.copyOf(); move(t, 0); for (a in 0..2) x[a] += q[a] - t[a] }; for (a in 0..2) o[i * 3 + a] = x[a].toFloat() }; return o }
         val words get() = words(measures)
         val note get() = "Fisionomia corretta sui punti della foto" + words.let { if (it.isEmpty()) "" else ": " + it.joinToString(", ") }
-        val report get() = "scarto dai punti %.4f → %.4f%s".format(Locale.ROOT, before, after, if (deep) "" else ", solo di lato")
+        val report get() = "scarto dai punti %.4f, poi %.4f%s".format(Locale.ROOT, before, after, if (deep) "" else ", solo di lato")
     }
 
     /** I punti ritrovati guardando il modello da dov'era la macchina: gira i vertici [w] (già davanti a lei) e chiama MediaPipe. */
