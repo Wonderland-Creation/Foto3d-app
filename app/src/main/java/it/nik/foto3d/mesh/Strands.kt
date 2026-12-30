@@ -24,6 +24,9 @@ internal object Strands {
     private const val S = 720; private const val SIDE = 3.2
     private val TURNS = arrayOf(0 to 0, 60 to 0, 120 to 0, 180 to 0, -120 to 0, -60 to 0, 180 to 70)
     private const val SHAVED = 2.0          // quanto mento e baffi sono più ruvidi delle guance: sotto, nella foto non c'è barba
+    private const val LOCK = .017; private const val LOCK_MM = .85          // le ciocche da stampare: larghezza sulla testa, e mai sotto a due passate di ugello
+    private const val COVER = 1.7                                       // quante volte si copre la pelle: di più, e fra una ciocca e l'altra non resta il solco
+    private const val HAIR = .011; private const val HAIR_MM = .60          // quelle della barba
     private val LIPS = intArrayOf(61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146)
     private val CHEEKS = intArrayOf(50, 280, 101, 330, 118, 347, 151, 9, 108, 337)
     private val JAW = intArrayOf(234, 93, 132, 58, 172, 136, 150, 149, 176, 148, 152, 377, 400, 378, 379, 365, 397, 288, 361, 323, 454)
@@ -94,13 +97,16 @@ internal object Strands {
                 val m = Fields.gauss(FloatArray(S * S) { if (full[it]) 1f else 0f }, S, S, 1.6f); val g = Fields.gauss(FloatArray(S * S) { if (full[it]) z[it] else 0f }, S, S, 1.6f)
                 k.z = FloatArray(S * S) { if (full[it]) g[it] / max(m[it], 1e-3f) else z[it] }
                 val (gx, gy) = k.slope(); k.nz = FloatArray(S * S) { 1 / sqrt(1 + gx[it] * gx[it] + gy[it] * gy[it]) }
-                // ogni pezzo di testa lo pettina il lato che lo vede meglio
-                k.mine = BooleanArray(S * S).also { o -> val ax = Array(TURNS.size) { val q = spin(TURNS[it].first, TURNS[it].second); doubleArrayOf(q[6], q[7], q[8]) }; val me = looks.size
-                    Fields.par(S * S) { i -> if (full[i] && k.nz[i] > .3f) { val n = DoubleArray(3) { r -> ((-gx[i] * Q[r] - gy[i] * Q[3 + r] + Q[6 + r]) * k.nz[i]).toDouble() }; var best = 0; var top = -9.0; for (t in ax.indices) { val d = n[0] * ax[t][0] + n[1] * ax[t][1] + n[2] * ax[t][2]; if (d > top + 1e-9) { top = d; best = t } }; o[i] = best == me } } }
                 val h = if (found) find(v.im) else null; if (h == null) found = false
                 k.hair = FloatArray(S * S) { if (h != null && full[it]) h[(S - 1 - it / S) * S + it % S] else 0f }
                 looks.add(k)
             }
+            // ogni pezzo di testa lo pettina il lato che lo vede meglio, ma solo se lo vede davvero: davanti può esserci una mano, un tablet
+            for ((me, k) in looks.withIndex()) { val (gx, gy) = k.slope(); val Q = k.Q; k.mine = BooleanArray(S * S)
+                Fields.par(S * S) { i -> if (k.full[i] && k.nz[i] > .3f) { val n = DoubleArray(3) { r -> ((-gx[i] * Q[r] - gy[i] * Q[3 + r] + Q[6 + r]) * k.nz[i]).toDouble() }; val o = DoubleArray(3); k.head((i % S).toDouble(), (i / S).toDouble(), k.z[i].toDouble(), o)
+                    fun dot(q: DoubleArray) = n[0] * q[6] + n[1] * q[7] + n[2] * q[8]
+                    val own = dot(Q); k.mine[i] = looks.indices.none { t -> val u = looks[t]; if (t == me || dot(u.Q) <= own + (if (t > me) 1e-9 else -1e-9)) false else { val x = u.px(o[0], o[1], o[2]); val y = u.py(o[0], o[1], o[2])
+                        x in 0 until S && y in 0 until S && (y * S + x).let { a -> u.full[a] && u.nz[a] > .3f && abs(u.z[a] - u.pz(o[0], o[1], o[2])) < .05 * W } } } } } }
             ready = found
             val f = looks[0]; val o = Array(3) { ArrayList<Double>() }
             for (q in CHEEKS) { val i = f.px(p[q * 3], p[q * 3 + 1], p[q * 3 + 2]).coerceIn(3, S - 4); val j = f.py(p[q * 3], p[q * 3 + 1], p[q * 3 + 2]).coerceIn(3, S - 4); for (y in j - 3..j + 3) for (x in i - 3..i + 3) for (a in 0..2) o[a].add(toLight(((f.im[y * S + x] shr (16 - 8 * a)) and 255) / 255f).toDouble()) }
@@ -142,6 +148,9 @@ internal object Strands {
         /** La pelle nuova di naso e bocca ([v] nella testa raddrizzata) sta un filo sopra a quella del motore: i peli nascono da lei. */
         fun over(v: FloatArray, f: IntArray) { for (k in looks) if (k.Q[8] >= .3) { val b = Body(v, f, v, v, f); val s = b.front(b.turned(k.Q), null, k.x0, k.y0, k.step, S); for (i in k.z.indices) if (k.full[i] && s.seen(i) && s.z[i] > k.z[i] && s.z[i] < k.z[i] + .06 * W) k.z[i] = s.z[i] } }
 
+        /** La forma è cambiata dopo che si è guardato il colore (naso e bocca cuciti nel modello da stampare): i peli nascono dalla superficie di adesso. */
+        fun follow(v: FloatArray, f: IntArray) { val b = Body(v, f, v, v, f); for (k in looks) { val s = b.front(b.turned(k.Q), null, k.x0, k.y0, k.step, S); for (i in k.z.indices) if (k.full[i] && s.seen(i) && abs(s.z[i] - k.z[i]) < .06 * W) k.z[i] = s.z[i] } }
+
         private val pts = (0 until 468).filter { EyeFaces.finite(p, it) }.toIntArray()
         private val nose = p[7]; private val mouth = (p[61 * 3 + 1] + p[291 * 3 + 1]) / 2; private val lipTop = max(p[37 * 3 + 1], max(p[1], p[267 * 3 + 1])); private val tragus = ear[1] - .02 * W
         private val lineX = doubleArrayOf(.0, .10, .20, .33, .46, .60); private val lineY = doubleArrayOf(nose, nose + .01 * W, nose - .03 * W, mouth + .05 * W, tragus - .02 * W, tragus)
@@ -175,8 +184,11 @@ internal object Strands {
 
         private class Heap { val v = FloatList(1 shl 16); val n = FloatList(1 shl 16); val c = FloatList(1 shl 16); val f = IntList(1 shl 16); var many = 0 }
 
-        /** Capelli, barba e baffi. [ears] = quanto un punto è lontano da ogni orecchio rifatto; [share] = quanti peli, 0-1. */
-        fun grow(R: DoubleArray, tag: String, ears: List<(Double, Double, Double) -> Double>, seed: Long, share: Double): Pair<List<EyePiece>, String> {
+        /** Le stesse ciocche per la stampa: solo dove passano ([line], [steps] punti per una, sulla pelle della testa raddrizzata), quanto sono larghe (mm) e quale sta sopra (0-1). */
+        class Carve(val steps: Int) { val line = DoubleList(1 shl 14); val wide = DoubleList(1024); val level = DoubleList(1024); val many get() = wide.size }
+
+        /** Capelli, barba e baffi. [carve] = si vogliono per la stampa: poche ciocche larghe, da scolpire, e si riempiono quelle (capelli, poi barba e baffi) al posto dei nastri. [ears] = quanto un punto è lontano da ogni orecchio rifatto; [share] = quanti peli, 0-1. */
+        fun grow(R: DoubleArray, tag: String, ears: List<(Double, Double, Double) -> Double>, seed: Long, share: Double, carve: List<Carve>? = null): Pair<List<EyePiece>, String> {
             if (!ready) return emptyList<EyePiece>() to "manca la rete dei capelli"
             // ---- le maschere: capelli, barba, baffi, vista per vista
             val zone = ArrayList<FloatArray>(); val lipZone = ArrayList<FloatArray>(); val away = ArrayList<FloatArray>(); val strange = ArrayList<FloatArray>(); val strong = ArrayList<Double>()
@@ -190,28 +202,31 @@ internal object Strands {
                 zone.add(a); lipZone.add(b); away.add(d); strange.add(s)
             }
             val force = if (strong.size > 200) Fields.percentile(strong.toDoubleArray(), 75.0) else 0.0          // conta chi somiglia alla barba di qui, non l'ombra sulla guancia
+            val sure = if (photo == null) 0.0 else sm((photo[1] - 2.5) / 1.5)            // se nella foto i baffi ci sono di sicuro, valgono anche dove il motore li ha fatti grigi
             val masks = Array(3) { ArrayList<FloatArray>() }; val area = DoubleArray(6)
             for ((n, k) in looks.withIndex()) {
                 val m = Array(3) { FloatArray(S * S) }; val part = Array(S) { DoubleArray(6) }; val unit = (k.step / W).pow(2)
                 Fields.par(S) { j -> val o = DoubleArray(3); for (i in 0 until S) { val q = j * S + i; if (!k.full[q]) continue
                     val z = zone[n][q].toDouble(); val l = lipZone[n][q].toDouble(); val h = k.hair[q] * (1 - sm(z * 1.6)) * sm((away[n][q] - .10) / .25); m[0][q] = sm((h - .35) / .35).toFloat(); var f = 0.0; k.head(i.toDouble(), j.toDouble(), k.z[q].toDouble(), o)
-                    if (z > 0 && away[n][q] > .25f) f = sm((strange[n][q] - max(.60, .42 * force)) / max(.50, .30 * force)) * z * offLips(o[0], o[1], o[2])
+                    if (z > 0 && away[n][q] > .25f) { val b = l * sure; f = sm((strange[n][q] - max(.60, .42 * force) * (1 - b) - max(.45, .22 * force) * b) / (max(.50, .30 * force) * (1 - b) + max(.40, .18 * force) * b)) * z * offLips(o[0], o[1], o[2]) }
                     m[1][q] = (f * (1 - l)).toFloat(); m[2][q] = (f * l).toFloat()
                     if (k.mine[q]) { val e = unit / max(k.nz[q], .3f); val r = part[j]; if (h > .5) { r[0] += e; if (o[1] < mouth) r[1] += e }; if (f * (1 - l) > .4) r[2] += e; if (z * (1 - l) > .5) r[3] += e; if (f * l > .4) r[4] += e; if (l > .5) r[5] += e } } }
                 for (r in part) for (c in 0..5) area[c] += r[c]
+                if (carve != null) for ((r, x) in m.withIndex()) { for (i in x.indices) x[i] = sm((x[i] - .12) / .30).toFloat()          // poche ciocche: dove i peli sono radi ci vogliono lo stesso, ma i ciuffetti isolati no
+                    val on = BooleanArray(S * S) { x[it] > .1f }; val l = Fields.label(on, S, S); val c = IntArray((l.maxOrNull() ?: 0) + 1); for (i in l.indices) if (on[i]) c[l[i]]++; for (i in l.indices) if (on[i] && c[l[i]] * unit < (if (r == 2) .004 else .035)) x[i] = 0f }
                 masks[0].add(Fields.gauss(m[0], S, S, 1.5f)); masks[1].add(Fields.gauss(m[1], S, S, 1.5f)); masks[2].add(Fields.gauss(m[2], S, S, 1.2f))
             }
             zone.clear(); lipZone.clear(); away.clear(); strange.clear()
             // ---- quanti, quanto lunghi, quanto larghi
             class Plan(val name: String, val kind: Int, val n: Int, val long: Double, val wide: Double, val steps: Int, val rough: Float, val lift: (Double) -> Double)
             val plans = ArrayList<Plan>(); val say = ArrayList<String>(); val part = max(.25, share)
-            if (area[0] > .12) { val long = area[1] > .07 * area[0] + .05; val L = if (long) .62 else .21; val w = if (long) .0075 else .0062
+            if (area[0] > (if (carve != null) .35 else .12)) { val long = area[1] > .07 * area[0] + .05; val w = if (carve != null) max(LOCK, LOCK_MM / W) else if (long) .0075 else .0062; val L = max(if (long) .62 else .21, if (carve != null) 7 * w else 0.0)
                 plans.add(Plan("Capelli", 0, (part * (3.2 * area[0] / (L * .72 * w * .70)).coerceIn(900.0, 11000.0)).toInt(), L, w, if (long) 13 else 8, .52f) { u -> -.002 + .0105 * sin(Math.PI * (u * .80 + .06).coerceIn(0.0, 1.0)) }) }
             if (photo != null) say.add("nella foto mento %.1f e baffi %.1f volte più ruvidi delle guance".format(java.util.Locale.ROOT, photo[0], photo[1]))
             val short = Fields.interp(force, doubleArrayOf(.8, 1.3, 2.2), doubleArrayOf(.30, .75, 1.0))
             for (t in 0..1) { val a = area[2 + t * 2]; val cover = a / max(area[3 + t * 2], 1e-6); val r = photo?.get(t); if (cover < (if (t == 0) .12 else .25) || r != null && r < SHAVED) continue
-                val L = (if (t == 0) .062 else .070) * (if (r == null) short else Fields.interp(r, doubleArrayOf(SHAVED, 3.5, 6.0), doubleArrayOf(.30, .50, 1.0))); val tilt = if (t == 0) .30 else .20
-                plans.add(Plan(if (t == 0) "Barba" else "Baffi", 1 + t, (part * (3.2 * a / (L * .8 * .0032 * .7)).coerceIn(200.0, if (t == 0) 8000.0 else 1800.0)).toInt(), L, .0032, 6, .6f) { u -> -.003 + L * tilt * u.pow(1.25) }) }
+                val w = if (carve != null) max(HAIR, HAIR_MM / W) else .0032; val L = max((if (t == 0) .062 else .070) * (if (r == null) short else Fields.interp(r, doubleArrayOf(SHAVED, 3.5, 6.0), doubleArrayOf(.30, .50, 1.0))), if (carve != null) 4 * w else 0.0); val tilt = if (t == 0) .30 else .20
+                plans.add(Plan(if (t == 0) "Barba" else "Baffi", 1 + t, (part * (3.2 * a / (L * .8 * w * .7)).coerceIn(200.0, if (t == 0) 8000.0 else 1800.0)).toInt(), L, w, carve?.get(1)?.steps ?: 6, .6f) { u -> -.003 + L * tilt * u.pow(1.25) }) }
             if (plans.isEmpty()) return emptyList<EyePiece>() to (say + "niente da fare").joinToString(", ")
             // ---- si pettina una vista alla volta, poi si lascia andare la memoria
             val out = plans.map { Heap() }; val rnd = Random(300 + seed)
@@ -220,9 +235,11 @@ internal object Strands {
                 if (plans.indices.none { sums[it][n] > 0 }) continue
                 val (gx, gy) = k.slope(); val rows = lines(k); val li = k.light(1f)
                 val hue = Array(2) { g -> val w = if (g == 0) masks[0][n] else FloatArray(S * S) { max(masks[1][n][it], masks[2][n][it]) }; if (plans.none { (it.kind > 0) == (g == 1) }) li else spread(li, w) }
-                for ((x, pl) in plans.withIndex()) { val many = (pl.n * sums[x][n] / max(sums[x].sum(), 1e-9)).toInt(); if (many >= 3) comb(k, masks[pl.kind][n], hue[if (pl.kind == 0) 0 else 1], rows, gx, gy, pl.kind, many, pl.long, pl.wide, pl.steps, pl.lift, rnd, out[x], R) }
+                for ((x, pl) in plans.withIndex()) { val all = if (carve == null) pl.n.toDouble() else min(COVER * sums[x].sum() * (k.step / W).pow(2) / (pl.long * .76 * pl.wide * .7), 9000.0); val many = (all * sums[x][n] / max(sums[x].sum(), 1e-9)).toInt(); if (many >= 3) comb(k, masks[pl.kind][n], hue[if (pl.kind == 0) 0 else 1], rows, gx, gy, pl.kind, many, pl.long, pl.wide, carve?.get(min(pl.kind, 1))?.steps ?: pl.steps, pl.lift, rnd, out[x], R, carve?.get(min(pl.kind, 1))) }
             }
             val pieces = ArrayList<EyePiece>()
+            if (carve != null) { for ((x, pl) in plans.withIndex()) if (out[x].many > 0) { pieces.add(EyePiece(pl.name, FloatArray(0), IntArray(0), FloatArray(0), EyeMaterial(pl.name))); say.add("${pl.name.lowercase()} ${out[x].many} ciocche larghe %.1f mm".format(java.util.Locale.ROOT, pl.wide * W)) }
+                return pieces to say.joinToString(", ") }
             for ((x, pl) in plans.withIndex()) { val h = out[x]; if (h.many == 0) continue; pieces.add(EyePiece(pl.name + tag, h.v.toArray(), h.f.toArray(), h.n.toArray(), EyeMaterial(pl.name, rough = pl.rough, twoSided = true), col = h.c.toArray()))
                 say.add("${pl.name.lowercase()} ${h.many}" + if (pl.kind == 0) "" else " da %.0f mm".format(java.util.Locale.ROOT, pl.long * 135)) }
             return pieces to say.joinToString(", ")
@@ -246,7 +263,7 @@ internal object Strands {
         private fun spread(li: Array<FloatArray>, w: FloatArray): Array<FloatArray> { val g = Fields.gauss(w, S, S, 7f); return Array(3) { c -> val b = Fields.gauss(FloatArray(S * S) { li[c][it] * w[it] }, S, S, 7f)
             FloatArray(S * S) { val k = (sm(w[it] * 1.3) + 1 - sm(g[it] / .02)).coerceIn(0.0, 1.0).toFloat(); li[c][it] * k + b[it] / max(g[it], 1e-4f) * (1 - k) } } }
 
-        private fun comb(k: Look, m: FloatArray, hue: Array<FloatArray>, rows: Array<FloatArray>, gx: FloatArray, gy: FloatArray, kind: Int, many: Int, long: Double, wide: Double, steps: Int, lift: (Double) -> Double, rnd: Random, out: Heap, R: DoubleArray) {
+        private fun comb(k: Look, m: FloatArray, hue: Array<FloatArray>, rows: Array<FloatArray>, gx: FloatArray, gy: FloatArray, kind: Int, many: Int, long: Double, wide: Double, steps: Int, lift: (Double) -> Double, rnd: Random, out: Heap, R: DoubleArray, carve: Carve? = null) {
             // ---- il verso in ogni pixel
             var X = FloatArray(S * S); var Y = FloatArray(S * S); val on = FloatArray(S * S)
             Fields.par(S) { j -> val o = DoubleArray(3); val d = DoubleArray(3); for (i in 0 until S) { val q = j * S + i; if (m[q] <= .02f) continue; on[q] = 1f
@@ -271,6 +288,8 @@ internal object Strands {
                     x = nx; y = ny; end = s; P[s * 2] = x; P[s * 2 + 1] = y
                 }
                 if (end < max(2, steps / 3)) continue
+                if (carve != null) { for (s in 0 until steps) { val q = s / (steps - 1.0) * end; val a = floor(q).toInt().coerceIn(0, steps - 2); val e = q - a; val b = min(a + 1, end); val px = P[a * 2] * (1 - e) + P[b * 2] * e; val py = P[a * 2 + 1] * (1 - e) + P[b * 2 + 1] * e
+                    k.head(px, py, at(k.z, px, py), o); for (c in 0..2) carve.line.add(o[c]) }; carve.wide.add(wide * W * (.75 + .5 * rnd.nextDouble())); carve.level.add(rnd.nextDouble()); out.many++; continue }
                 // chi si è fermato prima si ridistribuisce sui suoi passi, così la punta è sempre una punta
                 val free = if (rnd.nextDouble() < .05) 1.8 + 1.4 * rnd.nextDouble() else .45 + .80 * rnd.nextDouble(); val root = sqrt(end / (steps - 1.0)); val col = FloatArray(steps * 3)
                 for (s in 0 until steps) {

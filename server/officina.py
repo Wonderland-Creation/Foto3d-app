@@ -172,9 +172,9 @@ def occupata() -> bool:
     return _uno.locked()
 
 
-def esegui(cfg, d: Path, cosa: str, dillo=lambda t, p: None, visi=None, **opz) -> dict:
+def esegui(cfg, d: Path, cosa: str, dillo=lambda t, p: None, visi=None, capelli=None, **opz) -> dict:
     """Un comando dell'Officina nella cartella [d]. [dillo](testo, frazione) = avanzamento; [visi](immagine) = i visi che ci sono, 478 punti (x, y, z) in pixel: MediaPipe sta di qui, e chi
-    calcola di là può chiederglieli mentre lavora."""
+    calcola di là può chiederglieli mentre lavora. [capelli](immagine) = allo stesso modo, quanto ogni pixel è capelli (0-1)."""
     if (why := manca(cfg)):
         raise RuntimeError(why)
     cmd = [strumenti.java(cfg, lambda t: dillo(t, 0)), "-Xmx3g" if cosa in ("colora", "confronta", "diagnosi") else "-Xmx4500m", "-XX:+UseSerialGC", "-Xss16m", "-cp", str(JAR), "Officina", str(d), cosa,
@@ -191,6 +191,11 @@ def esegui(cfg, d: Path, cosa: str, dillo=lambda t, p: None, visi=None, **opz) -
                     q = visi(leggi_argb(d / "visi.argb"))
                     (d / "visi.f32").write_bytes(np.asarray(q, "<f4").tobytes())
                     p.stdin.write(f"{len(q)}\n")
+                    p.stdin.flush()
+                elif r.startswith("@CAPELLI") and visi:
+                    q = np.zeros(0) if capelli is None else np.asarray(capelli(leggi_argb(d / "visi.argb")))
+                    (d / "capelli.f32").write_bytes(q.astype("<f4").tobytes())
+                    p.stdin.write(f"{q.size}\n")
                     p.stdin.flush()
                 elif r.startswith("@RIS "):
                     ris = json.loads(r[5:])

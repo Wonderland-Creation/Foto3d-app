@@ -2963,7 +2963,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     var realHair by mutableStateOf(prefs.getBoolean("realHair", true))
         private set
     fun updateRealHair(v: Boolean) { realHair = v; prefs.edit().putBoolean("realHair", v).apply() }
-    /** Occhi, naso e bocca veri anche dentro al modello da stampare (STL e 3MF), fusi in un pezzo solo. Di serie spento: cambia la forma delle stampe. */
+    /** Occhi, naso, bocca, orecchie e ciocche anche dentro al modello da stampare (STL e 3MF), fusi in un pezzo solo. Di serie spento: cambia la forma delle stampe. */
     var facePrint by mutableStateOf(prefs.getBoolean("facePrint", false))
         private set
     fun updateFacePrint(v: Boolean) { facePrint = v; prefs.edit().putBoolean("facePrint", v).apply() }
@@ -3958,9 +3958,9 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         // occhi, naso e bocca veri nella forma da stampare, se accesi: il modello di prima resta da parte, per il GLB e per tornare indietro
         val face = if (facePrint) runCatching { fused(res.mesh, mainPhotoOf(id)) { s -> showP(s, 0.94f) } }.onFailure {
             if (it is CancellationException || it is Stop.Stopped) throw it
-            report.put("errore_viso_stampa", it.message ?: it.javaClass.simpleName); notesExtra.add("Occhi, naso e bocca nella stampa non riusciti: resta la forma del motore.")
+            report.put("errore_viso_stampa", it.message ?: it.javaClass.simpleName); notesExtra.add("Viso rifatto nella stampa non riuscito: resta la forma del motore.")
         }.getOrNull() else null
-        face?.let { report.put("viso_stampa", JSONArray(it.report)); notesExtra.add(it.note?.let { n -> "$n. Si toglie in Esporta." } ?: "Occhi, naso e bocca nella stampa: ${it.why}.") }
+        face?.let { report.put("viso_stampa", JSONArray(it.report)); notesExtra.add(it.note?.let { n -> "$n. Si toglie in Esporta." } ?: "Viso rifatto nella stampa: ${it.why}.") }
         val solid = face?.mesh ?: res.mesh
         solid.save(File(dir, "preview.bin"))
         MeshIO.writeStl(solid, File(dir, "modello.stl"))
@@ -4410,9 +4410,8 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     }
 
     // ------------------------------------------------------------------ occhi, naso e bocca fatti dal telefono
-    private val realFaces get() = printFaces || realEars || realHair
-    /** Quello che si può fondere anche nella forma da stampare: orecchie e capelli no. */
-    private val printFaces get() = layeredEyes || realMouth || realNose || faceShape
+    /** C'è almeno una parte accesa in Opzioni: vale per il modello a colori e per quello da stampare. */
+    private val realFaces get() = layeredEyes || realMouth || realNose || faceShape || realEars || realHair
     /** Il modello coi pezzi scelti in Opzioni: un nome per ogni scelta, così cambiandola si rifà. */
     private fun faceFile(id: String) = store.file(id, FACES + (if (layeredEyes) "_occhi" else "") + (if (realMouth) "_bocca" else "") + (if (realNose) "_naso" else "") + (if (realEars) "_orecchie" else "") + (if (realHair) "_peli" else "") + (if (faceShape) "_viso" else "") + ".glb")
     private fun dropFaces(id: String) { store.dir(id).listFiles()?.forEach { if (it.name.startsWith(FACES) || it.name == "modello_occhi.glb") it.delete() } }
@@ -4440,10 +4439,10 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
     private fun <T> onFaces(block: ((Pixels) -> List<FloatArray>) -> T): T? = Landmarks(ctx, depthEng.faceTask, depthEng.handTask).facesMany(6) { faces ->
         block { p -> val b = Bitmap.createBitmap(p.argb, p.w, p.h, Bitmap.Config.ARGB_8888); faces(b).also { b.recycle() } } }
 
-    /** [m], il modello da stampare, con occhi, naso e bocca veri fusi dentro; null senza gli aiuti (i punti del viso) o se sono spenti in Opzioni. */
+    /** [m], il modello da stampare, con le parti del viso, le orecchie e le ciocche fuse dentro; null senza gli aiuti (i punti del viso) o se sono spenti in Opzioni. */
     private fun fused(m: Mesh, photo: Bitmap?, show: (String) -> Unit): PrintFace.Result? {
-        if (!depthEng.hasLandmarks || !printFaces) return null
-        return onFaces { find -> PrintFace.build(m, photo?.let(::pixels), find, mouthMold(), noseMold(), layeredEyes, shapeMold()) { s, _ -> show(s) } }
+        if (!depthEng.hasLandmarks || !realFaces) return null
+        return onFaces { find -> PrintFace.build(m, photo?.let(::pixels), find, mouthMold(), noseMold(), layeredEyes, shapeMold(), aroundFace()) { s, _ -> show(s) } }
     }
     /** Il modello com'era prima di fonderci il viso, se è ancora quello: chi riscrive l'anteprima lo fa scadere. */
     private fun plainFile(id: String): File? = store.file(id, PLAIN).takeIf { it.exists() && it.lastModified() >= store.file(id, "preview.bin").lastModified() }
@@ -4453,7 +4452,7 @@ class AppViewModel(app: Application) : AndroidViewModel(app) {
         val j = jobs[id] ?: return null
         if (j.status != "done" || !store.file(id, "preview.bin").exists()) return null
         if (plainFile(id) != null) return true
-        return if (!printFaces || !depthEng.hasLandmarks || j.stats?.warnings.orEmpty().any { PrintFace.DONE in it }) null else false
+        return if (!realFaces || !depthEng.hasLandmarks || j.stats?.warnings.orEmpty().any { PrintFace.DONE in it }) null else false
     }
     /** Mette ([on]) o toglie il viso rifatto da anteprima, STL e 3MF di un modello già pronto. */
     fun setFacePrint(id: String, on: Boolean) {

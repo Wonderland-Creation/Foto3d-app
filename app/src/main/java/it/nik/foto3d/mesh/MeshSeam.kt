@@ -111,6 +111,13 @@ internal class Sheet(val v: DoubleArray, val f: IntArray, val col: FloatArray, v
         return Sheet(nv, o.toArray(), nc, nt)
     }
 
+    /** Senza i pezzetti staccati di meno di [few] triangoli: bollicine chiuse che una cucitura può lasciare dentro. */
+    fun crumbs(few: Int): Sheet {
+        val up = IntArray(n) { it }; fun top(x: Int): Int { var y = x; while (up[y] != y) { up[y] = up[up[y]]; y = up[y] }; return y }
+        for (t in 0 until tris) { val a = top(f[t * 3]); up[top(f[t * 3 + 1])] = a; up[top(f[t * 3 + 2])] = a }
+        val c = IntArray(n); for (t in 0 until tris) c[top(f[t * 3])]++; return if (c.none { it in 1 until few }) this else only { c[top(f[it * 3])] >= few }
+    }
+
     /** Dove la superficie finisce: giri di punti, nel verso dei triangoli. null se un punto sta su due giri: non si sa come cucirlo. */
     fun rims(): List<IntArray>? {
         val s = HashSet<Long>(f.size * 2); for (t in 0 until tris) for (k in 0..2) s.add((f[t * 3 + k].toLong() shl 32) or f[t * 3 + (k + 1) % 3].toLong())

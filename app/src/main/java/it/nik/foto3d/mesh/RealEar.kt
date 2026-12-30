@@ -67,7 +67,24 @@ internal object RealEar {
     }
 
     /** [far] = quanto un punto della testa raddrizzata è lontano dall'orecchio; [side] = i vertici visti di fianco, per il taglio. */
-    class Made(val piece: EyePiece, val gone: List<Int>, val cut: LayeredEyes.Cut, val side: FloatArray, val far: (Double, Double, Double) -> Double, val note: String, val ahead: Double, val alike: Double)
+    class Made(val piece: EyePiece, val gone: List<Int>, val cut: LayeredEyes.Cut, val side: FloatArray, val far: (Double, Double, Double) -> Double, val note: String, val ahead: Double, val alike: Double, val graft: Graft)
+
+    /** L'orecchio com'è visto di fianco, per cucirlo nel modello da stampare: [skin] = la pelle nuova, [edge] = quanto un punto ne è lontano (1 = dove finisce), [high] = la quota della testa lì. [L] = quanto è alto. */
+    class Graft(val skin: Sheet, val edge: (Double, Double) -> Double, val high: (Double, Double) -> Double, val L: Double, val k: Double, private val sign: Double, private val ex: Double, private val ey: Double, private val ez: Double) {
+        /** Il modello (testa raddrizzata) girato di fianco; il lato destro è specchiato, e i triangoli con lui. */
+        fun aside(s: Sheet) = turn(s) { x, y, z, o -> o[0] = (-z - ex) / k; o[1] = (y - ey) / k; o[2] = (sign * x - ez) / k }
+        fun back(s: Sheet) = turn(s) { x, y, z, o -> o[0] = sign * (z * k + ez); o[1] = y * k + ey; o[2] = -(x * k + ex) }
+        private fun turn(s: Sheet, f: (Double, Double, Double, DoubleArray) -> Unit): Sheet { val v = DoubleArray(s.v.size); val o = DoubleArray(3); for (i in 0 until s.n) { f(s.v[i * 3], s.v[i * 3 + 1], s.v[i * 3 + 2], o); o.copyInto(v, i * 3) }
+            return Sheet(v, if (sign > 0) s.f else IntArray(s.f.size) { s.f[it / 3 * 3 + 2 - it % 3] }, s.col) }
+        /** L'orecchio pieno dietro, senza sottosquadra: su una testa piccola il padiglione sarebbe un foglietto che si spezza. */
+        fun full(): Sheet {
+            val st = 2 * HALF / 230; val n = 231; val v = FloatArray(skin.v.size) { skin.v[it].toFloat() }; val b = Body(v, skin.f, skin.col, skin.col, skin.f); val s = b.front(v, null, -HALF, -HALF, st, n); val drop = (2.2 * st).toFloat()
+            val h = FloatArray(n * n) { if (s.seen(it)) s.z[it] else -1e9f }; val on = BooleanArray(n * n) { s.seen(it) && s.seen(max(it - 1, 0)) && s.seen(min(it + 1, n * n - 1)) }
+            for (j in 1 until n - 1) for (i in 1 until n - 1) { val q = j * n + i; h[q] = max(h[q], max(h[q - 1], h[q - n]) - drop) }; for (j in n - 2 downTo 1) for (i in n - 2 downTo 1) { val q = j * n + i; h[q] = max(h[q], max(h[q + 1], h[q + n]) - drop) }
+            val c = FloatArray(n * n * 3) { if (s.seen(it / 3)) b.read(b.col, s, it / 3, it % 3) else .5f }
+            return PrintFace.grid(n, -HALF, -HALF, st, h, c) { on[it] }
+        }
+    }
 
     private fun at(a: FloatArray, x: Double, y: Double) = Fields.at(a, N, N, (x + HALF) / STEP, (y + HALF) / STEP).toDouble()
 
@@ -178,9 +195,11 @@ internal object RealEar {
             val x = DoubleArray(3) { nor[o * 3 + it] * (1 - r) + h[it] * r }; val len = max(sqrt(x.sumOf { it * it }), 1e-9); for (a in 0..2) nor[o * 3 + a] = (x[a] / len).toFloat()
         }
         fun edge(x: Double, y: Double) = if (abs(x) < HALF && abs(y) < HALF) at(tight, x, y) else 9.0
+        val skinT = IntArray(keep.size * 3) { m.T[keep[it / 3] * 3 + it % 3] }
+        val graft = Graft(Sheet(v, skinT, FloatArray(c.size) { toScreen(c[it]) }).only { true }, ::edge, { x, y -> at(ground, x, y) }, 5.6 * pose.sy, k, sign, ex, ey, ez)
         val cut = LayeredEyes.Cut(b, side, tri, .06, ::edge) { x, y, h -> val g = at(base, x, y); h > g - 1.1 && h - g < at(roof, x, y) }
         val name = if (l == 0) "destro" else "sinistro"
         return Made(EyePiece("Orecchio $name$tag", V, f, nor, EyeMaterial("Orecchio", rough = .72f, twoSided = true), col = C), cut.gone, cut, side, { x, y, h -> if (sign * x - ez < -3.5 * k) 9.0 else edge((-h - ex) / k, (y - ey) / k) },
-            "alto %.1f cm, largo %.1f, sporge %.1f, somiglia %.2f".format(java.util.Locale.ROOT, 5.6 * pose.sy, 3.1 * pose.sx, 1.75 * high * size, alike), pose.x + help, alike) to ""
+            "alto %.1f cm, largo %.1f, sporge %.1f, somiglia %.2f".format(java.util.Locale.ROOT, 5.6 * pose.sy, 3.1 * pose.sx, 1.75 * high * size, alike), pose.x + help, alike, graft) to ""
     }
 }

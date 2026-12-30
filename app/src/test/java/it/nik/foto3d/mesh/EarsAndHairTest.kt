@@ -87,4 +87,36 @@ class EarsAndHairTest {
     @Test fun withoutTheNet() { val r = run(null, hair = null); assertEquals("le orecchie si fanno lo stesso", 2, r.ears); assertTrue(r.hairs.isEmpty()); assertEquals(0, run(null, ears = false, grow = false).pieces.size) }
 
     @Test fun hatsAreNotHair() { assertTrue(Strands.natural(.6f, .02f, .02f) < .1); assertTrue(Strands.natural(.02f, .4f, .05f) < .1); for (c in listOf(floatArrayOf(.35f, .10f, .03f), floatArrayOf(.02f, .015f, .012f), floatArrayOf(.8f, .78f, .75f))) assertTrue(Strands.natural(c[0], c[1], c[2]) > .9) }
+
+    /** Lo stesso, fuso nel modello da stampare: [size] millimetri per centimetro. */
+    private fun print(size: Float, colours: Boolean = true, ears: Boolean = true, grow: Boolean = true): Pair<Mesh, PrintFace.Result> {
+        fun r(x: Float) = Math.round(x * 1e4f)
+        val id = HashMap<Triple<Int, Int, Int>, Int>(); val one = IntArray(v.size / 3) { val i = it; id.getOrPut(Triple(r(v[i * 3]), r(v[i * 3 + 1]), r(v[i * 3 + 2]))) { i } }          // ai poli tanti punti stanno nello stesso posto: qui uno solo
+        val fit = IntList(this.f.size); for (t in 0 until this.f.size / 3) { val a = one[this.f[t * 3]]; val b = one[this.f[t * 3 + 1]]; val c = one[this.f[t * 3 + 2]]; if (a != b && b != c && a != c) { fit.add(a); fit.add(b); fit.add(c) } }; val f = fit.toArray()
+        val m = Mesh(FloatArray(v.size) { size * when (it % 3) { 0 -> v[it]; 1 -> -v[it + 1]; else -> v[it - 1] } }, f, if (colours) col else null); val q = DoubleArray(p.size) { p[it] * size }
+        return m to PrintFace.onFaces(m, LayeredEyes.body(if (colours) m else Mesh(m.pos, f, FloatArray(v.size) { floatArrayOf(.78f, .58f, .48f)[it % 3] })), listOf(EyeFaces.Face(I, q, 14.4 * size, doubleArrayOf(0.0, 0.0), q)), null, emptyList(), null, null, false,
+            LayeredEyes.Around(if (ears) ({ asset("orecchio/orecchio.bin") }) else null, ::net, grow) { asset("viso/viso.bin") }) { _, _ -> }
+    }
+    /** Lati che non hanno un triangolo per verso, coi punti che cadono nello stesso posto fusi. */
+    private fun open(m: Mesh): Int {
+        val id = HashMap<Triple<Float, Float, Float>, Int>(); val w = IntArray(m.vCount) { id.getOrPut(Triple(m.pos[it * 3] + 0f, m.pos[it * 3 + 1] + 0f, m.pos[it * 3 + 2] + 0f)) { id.size } }; val o = IntList(m.idx.size)
+        for (t in 0 until m.tCount) { val a = w[m.idx[t * 3]]; val b = w[m.idx[t * 3 + 1]]; val c = w[m.idx[t * 3 + 2]]; if (a != b && b != c && a != c) { o.add(a); o.add(b); o.add(c) } }
+        return Sheet(DoubleArray(0), o.toArray(), FloatArray(0)).open()
+    }
+
+    @Test fun printedInOnePiece() {
+        for (size in floatArrayOf(2f, 5f)) {
+            val (m, r) = print(size); val why = "a $size mm per cm: " + r.report.joinToString("\n"); assertEquals(why, 2, r.ears); assertEquals(why, listOf("capelli", "barba", "baffi"), r.hairs)
+            assertTrue(r.note!!, r.note!!.startsWith(PrintFace.DONE) && "orecchie (2)" in r.note!! && "in rilievo" in r.note!!); assertTrue(r.mesh.pos.all { it.isFinite() } && r.mesh.col!!.all { it in 0f..1f })
+            assertEquals("quella di partenza è chiusa", 0, open(m)); assertEquals("$why: e resta chiusa", 0, open(r.mesh)); assertEquals("il volume cambia appena", 1.0, r.mesh.volume() / m.volume(), .03)
+            assertEquals("pieno dietro solo sulle teste piccole", size < 3, "pieno dietro" in why)
+            val a = m.extents(); val b = r.mesh.extents(); for (c in 0..2) assertEquals("le misure restano", a[c], b[c], .06f * a[c])
+        }
+    }
+
+    @Test fun printedWithWhatThereIs() {
+        val (_, r) = print(5f, colours = false); assertEquals(r.report.toString(), 2, r.ears); assertTrue("senza colori niente ciocche", r.hairs.isEmpty() && r.mesh.col == null)
+        val (m, t) = print(.5f, ears = false); assertTrue("su una testa di 7 mm niente", !t.changed && t.mesh === m)
+        val (_, e) = print(5f, grow = false); assertTrue(e.report.toString(), e.ears == 2 && e.hairs.isEmpty() && "rilievo" !in e.note!!)
+    }
 }

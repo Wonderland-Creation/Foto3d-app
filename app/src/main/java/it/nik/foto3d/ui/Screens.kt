@@ -673,11 +673,11 @@ private fun ResultView(vm: AppViewModel, j: Job, ctx: android.content.Context) {
             Hint("Li fa il telefono, senza rete: il viso con le proporzioni della foto, occhi con iride e cornea, ciglia e sopracciglia a peli, occhiali con le lenti di vetro, il naso con le narici cave, e la bocca con labbra vere e, se è aperta, denti, " +
                 "gengive e lingua. Vale per i modelli con un viso, anche per quelli già fatti: la prima volta ci mette un po'. L'anteprima e i file da stampare restano com'erano.")
         }
-        remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, vm.realNose, vm.faceShape, j.status, j.stats) { vm.facePrinted(j.id) }?.let { on ->
+        remember(j.id, vm.meshVersion, vm.layeredEyes, vm.realMouth, vm.realNose, vm.realEars, vm.realHair, vm.faceShape, j.status, j.stats) { vm.facePrinted(j.id) }?.let { on ->
             Text("${vm.faceParts.replaceFirstChar { it.uppercase() }} nella stampa (STL e 3MF)", style = MaterialTheme.typography.labelLarge, modifier = Modifier.padding(top = 10.dp))
             OutlinedButton({ vm.setFacePrint(j.id, !on) }, Modifier.fillMaxWidth(), enabled = !vm.exportBusy) { Text(if (on) "Togli dal modello da stampare" else "Fondi nel modello da stampare") }
             Hint(if (on) "L'anteprima, l'STL e il 3MF hanno il viso rifatto, in un pezzo solo. Se non ti piace, togliendolo torna la forma di prima."
-                else "Cambia la forma, non solo i colori: proporzioni del viso come nella foto, narici cave, labbra vere (coi denti se la bocca è aperta), palpebre e occhi in rilievo con l'iride incisa, fusi in un pezzo solo e chiuso. " +
+                else "Cambia la forma, non solo i colori: proporzioni del viso come nella foto, narici cave, labbra vere (coi denti se la bocca è aperta), palpebre e occhi in rilievo con l'iride incisa, orecchie con le pieghe, capelli e barba a ciocche scolpite, fusi in un pezzo solo e chiuso. " +
                     "Rende sui busti e sulle teste; su una figura intera il viso è troppo piccolo per vedersi. Ci mette un minuto o due, e si può togliere.")
         }
         var reportPreview by remember(j.id) { mutableStateOf<String?>(null) }
@@ -1382,7 +1382,7 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Text("Orecchie vere nei modelli a colori")
             }
             Hint("Per i modelli del telefono, del PC e del Mac. Il motore fa una gobba con le pieghe dipinte: così l'orecchio ha elice, conca, trago e lobo veri. Posto, misura, inclinazione e sporgenza sono quelli " +
-                "del modello, uno per lato; le pieghe sono di un orecchio medio, perché dalla foto non si leggono. Se è coperto da capelli o da un cappello resta com'era. Si vede nei file GLB. Sul telefono " +
+                "del modello, uno per lato; le pieghe sono di un orecchio medio, perché dalla foto non si leggono. Se è coperto da capelli o da un cappello resta com'era. Si vede nei file GLB; nel modello da stampare solo con l'interruttore qui sotto. Sul telefono " +
                 "servono gli «aiuti per la forma».")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.realHair, { vm.updateRealHair(it) })
@@ -1390,15 +1390,15 @@ private fun SettingsScreen(vm: AppViewModel) {
                 Text("Capelli, barba e baffi a ciocche")
             }
             Hint("Per i modelli del telefono, del PC e del Mac. Sopra alla massa liscia del motore crescono ciocche vere, che seguono il verso che si vede sul modello e ne prendono il colore. La barba si fa solo se " +
-                "nella foto c'è, corta o lunga a seconda di quanto si vede; la lunghezza dei peli è una stima. Si vede nei file GLB, non nel modello da stampare. Sul telefono servono gli «aiuti per la forma» e " +
+                "nella foto c'è, corta o lunga a seconda di quanto si vede; la lunghezza dei peli è una stima. Si vede nei file GLB; nel modello da stampare solo con l'interruttore qui sotto. Sul telefono servono gli «aiuti per la forma» e " +
                 "qualche secondo in più.")
             Row(verticalAlignment = Alignment.CenterVertically) {
-                Switch(vm.facePrint, { vm.updateFacePrint(it) }, enabled = vm.layeredEyes || vm.realNose || vm.realMouth || vm.faceShape)
+                Switch(vm.facePrint, { vm.updateFacePrint(it) }, enabled = vm.layeredEyes || vm.realNose || vm.realMouth || vm.realEars || vm.realHair || vm.faceShape)
                 Spacer(Modifier.width(10.dp))
                 Text("Anche nel modello da stampare")
             }
             Hint("Le parti accese qui sopra vengono fuse anche nella forma di STL e 3MF, in un pezzo solo e chiuso: narici cave ma poco profonde, labbra vere (coi denti attaccati se la bocca è aperta), " +
-                "palpebre e occhi in rilievo con l'iride incisa; niente ciglia né cornee, che una stampante non può fare. Rende sui busti e sulle teste; su una figura intera il viso è troppo piccolo " +
+                "palpebre e occhi in rilievo con l'iride incisa, orecchie con le pieghe, capelli e barba a ciocche scolpite, larghe quanto basta a un ugello; niente ciglia né cornee, che una stampante non può fare. Rende sui busti e sulle teste; su una figura intera il viso è troppo piccolo " +
                 "per vedersi. Vale dai prossimi modelli; su quelli già fatti si mette, o si toglie, da Esporta.")
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Switch(vm.headsPick != "no", { vm.updateHeads(if (it) "auto" else "no") })

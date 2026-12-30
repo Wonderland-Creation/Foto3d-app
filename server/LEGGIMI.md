@@ -153,7 +153,7 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   viste; il verso si legge nelle righe del colore e del rilievo, e dove non se ne vedono vale quello di natura. La barba è dove il colore non è quello della pelle, anche grigia o bianca; se c'è davvero, e
   se è corta o lunga, lo dice la foto, da quanto mento e labbro sono più ruvidi delle guance: un viso rasato resta liscio. La lunghezza dei peli è una stima. Si spegne con `"peli_veri": false`,
   `peli=no` in `POST /api/jobs`, e su un modello già fatto con `rifai` e `peli=si` o `no`. L'app fa lo stesso da sola sui modelli del telefono (`RealEar.kt`, `Strands.kt`): chi cambia una misura qui
-  la cambia anche là, e `app/src/main/assets/orecchio/orecchio.bin` dev'essere una copia di `orecchio.bin`. In STL e 3MF orecchie e peli non ci vanno.
+  la cambia anche là, e `app/src/main/assets/orecchio/orecchio.bin` dev'essere una copia di `orecchio.bin`. In STL e 3MF ci vanno solo con `viso_stampa`.
 - `fisionomia.py`: **fisionomia e punti del viso**, il primo passo sui visi del modello a colori, prima di occhi, naso e bocca (circa 15 secondi in più). I motori azzeccano i colori ma non le
   proporzioni: viso largo, mento corto, naso di un altro, profilo piatto. Il modello si guarda dallo stesso punto da cui è stata scattata la foto e i 468 punti di MediaPipe si confrontano lì,
   così i suoi errori si annullano; dai punti della foto si ricava la forma intera, profondità compresa, con una regola imparata su 5200 teste disegnate dalle scansioni di ICT-FaceKit (`viso.bin`,
@@ -163,13 +163,15 @@ generare da sola **allo stesso motore**, qualunque sia, e la rimette sul corpo.
   li mostra con «Punti del viso». L'app fa lo stesso da sola sui modelli del telefono (`FaceShape.kt`): chi cambia una misura qui la cambia anche là, e `app/src/main/assets/viso/viso.bin` dev'essere
   una copia di `viso.bin`. In STL e 3MF ci va solo con `viso_stampa`. Si spegne con `"fisionomia_foto": false` in config.json, per un lavoro con `fisionomia=no` in `POST /api/jobs`, e su un modello
   già fatto con `POST /api/jobs/{id}/rifai` e `fisionomia=si` o `no`.
-- `viso_stampa.py`: gli stessi **naso, bocca e occhi dentro al modello da stampare** (STL, 3MF e `modello.glb`), da 25 a 40 secondi in più. Di serie è **spento**, perché cambia la forma
+- `viso_stampa.py`: gli stessi **naso, bocca, occhi, orecchie, capelli e barba dentro al modello da stampare** (STL, 3MF e `modello.glb`), circa un minuto in più. Di serie è **spento**, perché cambia la forma
   delle stampe: si accende con `"viso_in_stampa": true` in config.json, per un lavoro con `viso_stampa=si` in `POST /api/jobs` (l'app lo manda se l'interruttore in Opzioni è acceso), e su un
   modello già fatto con `POST /api/jobs/{id}/rifai` e `viso_stampa=si` o `no`. Le parti sono quelle accese per il modello a colori. La pelle del motore si taglia lungo il bordo della
   parte nuova e questa si cuce al suo posto, con gli stessi punti sui due lati: resta una superficie sola, chiusa. Le narici sono cave ma si fermano a mezzo centimetro (su un naso
   vero), in una bocca aperta denti, gengive e lingua sono attaccati al fondo, gli occhi sono in rilievo con l'iride e la pupilla incise di qualche decimo; niente ciglia, cornee e lenti,
-  che una stampante non può fare. Una parte che non si riesce a cucire resta com'era: succede coi modelli che sono un guscio bucato, e lì prima va rifatta la superficie con Clean Studio. Il perché sta in `viso_stampa/rapporto.json` nella cartella del lavoro. Il calcolo è codice dell'app
-  (`PrintFace.kt` e `MeshSeam.kt`, dentro `pc/rifinitura.jar`): quando gli servono i visi di un'immagine li chiede a MediaPipe di qui (`officina.esegui`, `visi=`).
+  che una stampante non può fare. Le orecchie si cuciono di fianco allo stesso modo; se il padiglione verrebbe più sottile di un millimetro l'orecchio si riempie dietro. Capelli, barba e baffi non sono
+  nastri ma ciocche in rilievo, larghe almeno 0,85 mm (0,60 la barba) e alte almeno mezzo: la pelle si infittisce e si sposta, senza tagli. Servono i colori, e un viso largo almeno 9 mm. Un orecchio
+  attaccato a un cappello o a una mano resta com'era. Una parte che non si riesce a cucire resta com'era: succede coi modelli che sono un guscio bucato, e lì prima va rifatta la superficie con Clean Studio. Il perché sta in `viso_stampa/rapporto.json` nella cartella del lavoro. Il calcolo è codice dell'app
+  (`PrintFace.kt`, `Relief.kt` e `MeshSeam.kt`, dentro `pc/rifinitura.jar`): quando gli servono i visi di un'immagine li chiede a MediaPipe di qui (`officina.esegui`, `visi=`), e allo stesso modo dove sono i capelli (`capelli=`).
 - `facce.py`: via i puntini scuri dalla pelle di TRELLIS.2. Il motore fa un guscio a due pareti distanti pochi decimi e dove si toccano la normale è quella della parete
   interna; si rifanno solo quelle sbagliate, senza spostare niente.
 - `stampa.py`: preparazione alla stampa, `POST /api/officina/{id}/stampa` con `che` = `teste` (staccate col perno, gioco 0,2 mm),

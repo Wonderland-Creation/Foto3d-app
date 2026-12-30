@@ -87,12 +87,13 @@ object Officina {
                 exaggerate = f("accentua", 0f), faceDetail = si("dettaglio", true)) { s, p -> avanza(s.trimEnd('…'), p * 0.95f) }
             scrivi(r.mesh, "dopo.bin"); mapOf("note" to r.notes, "chiusa" to MeshCheck.analyze(r.mesh).watertight)
         }
-        "viso" -> {        // naso, bocca e occhi veri dentro al modello da stampare, sul viso riportato alle proporzioni della foto
+        "viso" -> {        // naso, bocca, occhi, orecchie e capelli veri dentro al modello da stampare, sul viso riportato alle proporzioni della foto
             val m = mesh("prima.bin"); fun stampo(k: String) = o[k]?.let { f -> { File(f).readBytes() } }
             val foto = File(dir, "foto_0.argb").takeIf { it.exists() }?.let { val b = leggi("foto_0.argb"); val w = b.int; val h = b.int; Pixels(w, h, IntArray(w * h).also { b.asIntBuffer().get(it) }) }
-            val r = PrintFace.build(m, foto, ::visi, stampo("bocca"), stampo("naso"), si("occhi", true), stampo("forma")) { t, p -> avanza(t.trimEnd('…'), p) }
+            val attorno = if (stampo("testa") == null || stampo("orecchie") == null && !si("peli", false)) null else LayeredEyes.Around(stampo("orecchie"), if (si("rete", false)) ::capelli else null, si("peli", false), stampo("testa")!!)
+            val r = PrintFace.build(m, foto, ::visi, stampo("bocca"), stampo("naso"), si("occhi", true), stampo("forma"), attorno) { t, p -> avanza(t.trimEnd('…'), p) }
             if (r.changed) scrivi(r.mesh, "dopo.bin")
-            mapOf("nota" to r.note, "perche" to r.why, "rapporto" to r.report, "nasi" to r.noses, "bocche" to r.mouths, "occhi" to r.eyes, "triangoli" to r.mesh.tCount)
+            mapOf("nota" to r.note, "perche" to r.why, "rapporto" to r.report, "nasi" to r.noses, "bocche" to r.mouths, "occhi" to r.eyes, "orecchie" to r.ears, "peli" to r.hairs, "triangoli" to r.mesh.tCount)
         }
         else -> throw IllegalArgumentException("Comando sconosciuto: $cosa")
     }
@@ -102,6 +103,13 @@ object Officina {
         scrivi(p.argb, p.w, p.h, "visi.argb"); println("@VISI"); System.out.flush()
         val n = readLine()?.trim()?.toIntOrNull() ?: throw IllegalStateException("Nessuno risponde coi visi"); if (n == 0) return emptyList()
         val b = leggi("visi.f32").asFloatBuffer(); val k = b.remaining() / n; return List(n) { FloatArray(k).also { a -> b.get(a) } }
+    }
+
+    /** Allo stesso modo, quanto ogni pixel di un'immagine è capelli (0-1); null se di là la rete non c'è. */
+    private fun capelli(p: Pixels): FloatArray? {
+        scrivi(p.argb, p.w, p.h, "visi.argb"); println("@CAPELLI"); System.out.flush()
+        val n = readLine()?.trim()?.toIntOrNull() ?: throw IllegalStateException("Nessuno risponde coi capelli"); if (n != p.w * p.h) return null
+        return FloatArray(n).also { leggi("capelli.f32").asFloatBuffer().get(it) }
     }
 
     private fun confronta(): Map<String, Any?> {

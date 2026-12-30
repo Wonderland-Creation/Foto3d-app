@@ -56,7 +56,7 @@ for _u in (sys.stdout, sys.stderr):      # con la finestra nascosta Windows scri
         _u.reconfigure(errors="replace")
     except (AttributeError, ValueError):
         pass
-VERSIONE = "2026.12.29.10"
+VERSIONE = "2026.12.30.1"
 ROOT = Path(__file__).resolve().parent
 MAC = sys.platform == "darwin"
 WIN = os.name == "nt"
@@ -1190,10 +1190,10 @@ def fitti_agli_occhi(d, r, rapporto):
 
 
 def viso_in_stampa(j):
-    """Chi mette naso, bocca e occhi veri dentro al modello da stampare (viso_stampa.py), per post.finish; None se non è acceso."""
+    """Chi mette naso, bocca, occhi, orecchie e capelli dentro al modello da stampare (viso_stampa.py), per post.finish; None se non è acceso."""
     acceso = CFG.get("viso_in_stampa", False) if j.get("viso_stampa") is None else j["viso_stampa"]
     parti = {k: CFG.get(c, True) if j.get(x) is None else j[x] for k, x, c in (("occhi", "occhi", "occhi_a_strati"), ("bocca", "bocca", "bocca_vera"), ("naso", "naso", "naso_vero"),
-                                                                             ("forma", "fisionomia", "fisionomia_foto"))}
+                                                                             ("forma", "fisionomia", "fisionomia_foto"), ("orecchie", "orecchie", "orecchie_vere"), ("peli", "peli", "peli_veri"))}
     if not acceso or not any(parti.values()):
         return None
 
@@ -1202,7 +1202,7 @@ def viso_in_stampa(j):
         try:
             import viso_stampa
             if (why := viso_stampa.manca(CFG)):
-                return m, [f"Naso, bocca e occhi nella stampa saltati: {why}"]
+                return m, [f"Viso rifatto nella stampa saltato: {why}"]
 
             def dillo(t, p):
                 vivo(j["id"])
@@ -1212,14 +1212,14 @@ def viso_in_stampa(j):
             nuovo, nota, rap = viso_stampa.fondi(CFG, m, prepare_photo(d / j["inputs"][j["main"]]), d / "viso_stampa", viso_stampa.colori_su(m, pelle, T), dillo, **parti)
             (d / "viso_stampa" / "rapporto.json").write_text(json.dumps(rap, ensure_ascii=False, indent=1), encoding="utf-8")
             if nuovo is None:
-                return m, [f"Naso, bocca e occhi nella stampa: {nota}. Resta la forma del motore"]
+                return m, [f"Viso rifatto nella stampa: {nota}. Resta la forma del motore"]
             return nuovo, [nota]
         except Exception as e:
             if j.get("ferma"):
                 raise
             import traceback
             traceback.print_exc()
-            return m, [f"Naso, bocca e occhi nella stampa non riusciti ({str(e)[:120]}): resta la forma del motore"]
+            return m, [f"Viso rifatto nella stampa non riuscito ({str(e)[:120]}): resta la forma del motore"]
     return viso
 
 

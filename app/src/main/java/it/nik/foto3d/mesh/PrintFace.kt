@@ -23,7 +23,7 @@ internal class Patch(val P: DoubleArray, val T: IntArray, val inn: DoubleArray, 
 /**
  * Naso, bocca e occhi veri **dentro** al modello da stampare. [LayeredEyes] li appoggia sul modello a colori come fogli a parte, che una stampante non può fare: qui
  * la pelle vecchia si taglia, la nuova si cuce al suo posto e resta una superficie sola, chiusa. Narici cave ma poco profonde, bocca aperta coi denti attaccati al
- * fondo, occhi in rilievo con l'iride incisa; niente ciglia, cornee e lenti. Quello che non si riesce a cucire resta com'era.
+ * fondo, occhi in rilievo con l'iride incisa; niente ciglia, cornee e lenti. Le orecchie si cuciono di fianco, capelli e barba diventano ciocche scolpite ([Relief]). Quello che non si riesce a cucire resta com'era.
  */
 object PrintFace {
     private const val CAVE = .55           // centimetri di narice da tenere, su un naso vero: più in fondo la testina non arriva e le pareti si assottigliano
@@ -33,23 +33,26 @@ object PrintFace {
     private const val SLOPE = .035         // quanto è larga la discesa dalle labbra ai denti
     private const val SHORE = 3.0          // quanto scende ripido, dentro all'occhio, l'orlo delle palpebre
     private const val LINE = .985          // dove si uniscono le due labbra
+    private const val PINNA = .30          // quanto è spesso il padiglione di un orecchio, in centimetri
+    private const val WALL = 1.0           // sotto a questi millimetri si spezza: si riempie dietro
+    private const val SMALL = 9.0          // un viso più stretto di così (mm) non ha posto per le ciocche
     private val SIDE = arrayOf("destro", "sinistro")
     private const val SHELL = "la pelle del modello è un guscio bucato, non c'è un bordo intero a cui cucire: prima rifai la superficie con Clean Studio"
     /** Come comincia la nota di un modello col viso già fuso: la scrive anche il computer. */
     const val DONE = "Rifatti anche nella forma da stampare:"
 
-    class Result(val mesh: Mesh, val noses: Int, val mouths: Int, val teeth: Boolean, val eyes: Int, val report: List<String>, val shaped: List<List<String>> = emptyList()) {
-        val changed get() = noses + mouths + eyes + shaped.size > 0
+    class Result(val mesh: Mesh, val noses: Int, val mouths: Int, val teeth: Boolean, val eyes: Int, val report: List<String>, val shaped: List<List<String>> = emptyList(), val ears: Int = 0, val hairs: List<String> = emptyList()) {
+        val changed get() = noses + mouths + eyes + shaped.size + ears + hairs.size > 0
         /** Perché non è cambiato niente, da dire a chi l'ha chiesto. */
         val why get() = if (changed) null else if (report.any { SHELL in it }) SHELL else "su questo modello non c'è un viso da rifare"
         val note get() = if (!changed) null else "$DONE " + listOfNotNull(
             if (shaped.isEmpty()) null else "fisionomia" + (if (shaped.size == 1 && shaped[0].isNotEmpty()) shaped[0].joinToString(", ", " (", ")") else ""),
             if (noses > 0) (if (noses > 1) "$noses nasi" else "naso") else null, if (mouths > 0) (if (mouths > 1) "$mouths bocche" else "bocca") + (if (teeth) " coi denti" else "") else null,
-            if (eyes > 0) "occhi ($eyes)" else null).joinToString(", ")
+            if (eyes > 0) "occhi ($eyes)" else null, if (ears > 0) (if (ears > 1) "orecchie ($ears)" else "un orecchio") else null, if (hairs.isEmpty()) null else hairs.joinToString(", ") + " in rilievo").joinToString(", ")
     }
 
     /** [mesh] = il modello chiuso da stampare (mm, Z in su, davanti −Y), coi colori se ci sono; [photo] = la foto principale; [find] = i visi di un'immagine (478 punti in pixel). */
-    fun build(mesh: Mesh, photo: Pixels?, find: (Pixels) -> List<FloatArray>, mouth: (() -> ByteArray)?, nose: (() -> ByteArray)?, eyes: Boolean = true, shape: (() -> ByteArray)? = null, progress: (String, Float) -> Unit = { _, _ -> }): Result {
+    fun build(mesh: Mesh, photo: Pixels?, find: (Pixels) -> List<FloatArray>, mouth: (() -> ByteArray)?, nose: (() -> ByteArray)?, eyes: Boolean = true, shape: (() -> ByteArray)? = null, around: LayeredEyes.Around? = null, progress: (String, Float) -> Unit = { _, _ -> }): Result {
         val none = { why: String -> Result(mesh, 0, 0, false, 0, listOf(why)) }
         val m = if (mesh.col == null) Mesh(mesh.pos, mesh.idx, clay(mesh)) else mesh; val whole = LayeredEyes.body(m)
         progress("Viso da stampare: guardo la foto…", .02f)
@@ -58,15 +61,15 @@ object PrintFace {
         val faces = EyeFaces.onModel(whole, find); if (faces.isEmpty()) return none("nessun viso sul modello")
         val s = LayeredEyes.reshape(m, whole, faces, seen, shape?.let { LayeredEyes.faceMold(it) }, find, mesh.col != null) { t -> progress("Viso da stampare: ${t.replaceFirstChar { it.lowercase() }}", .25f) }
         val now = if (s.made.isEmpty()) mesh else Mesh(s.mesh.pos, mesh.idx, mesh.col)
-        val r = onFaces(now, s.whole, s.faces, photo, seen, mouth?.let { LayeredEyes.mold(it) }, nose?.let { LayeredEyes.noseMold(it) }, eyes, progress)
-        return Result(r.mesh, r.noses, r.mouths, r.teeth, r.eyes, s.report + r.report, s.made.map { it.words })
+        val r = onFaces(now, s.whole, s.faces, photo, seen, mouth?.let { LayeredEyes.mold(it) }, nose?.let { LayeredEyes.noseMold(it) }, eyes, around, progress)
+        return Result(r.mesh, r.noses, r.mouths, r.teeth, r.eyes, s.report + r.report, s.made.map { it.words }, r.ears, r.hairs)
     }
 
     /** Un modello senza colori si guarda come una statua illuminata da davanti: i visi si trovano lo stesso. */
     private fun clay(m: Mesh): FloatArray { val n = m.normals(); return FloatArray(m.pos.size) { val i = it / 3 * 3; val c = .22f + .62f * max(0f, -.80f * n[i + 1] + .60f * n[i + 2]) + .16f * abs(n[i + 1]); c * (if (it % 3 == 0) 1f else if (it % 3 == 1) .84f else .74f) } }
 
-    internal fun onFaces(mesh: Mesh, whole: Body, faces: List<EyeFaces.Face>, photo: Pixels?, seen: List<FloatArray>, mold: MouthMold?, noseMold: NoseMold?, withEyes: Boolean, progress: (String, Float) -> Unit): Result {
-        val rep = ArrayList<String>(); var noses = 0; var mouths = 0; var eyes = 0; var teeth = false; val who = EyeFaces.match(faces, seen)
+    internal fun onFaces(mesh: Mesh, whole: Body, faces: List<EyeFaces.Face>, photo: Pixels?, seen: List<FloatArray>, mold: MouthMold?, noseMold: NoseMold?, withEyes: Boolean, around: LayeredEyes.Around? = null, progress: (String, Float) -> Unit): Result {
+        val rep = ArrayList<String>(); var ears = 0; val hairs = ArrayList<String>(); var noses = 0; var mouths = 0; var eyes = 0; var teeth = false; val who = EyeFaces.match(faces, seen)
         var v = whole.v; var f = whole.f; var col = whole.col
         val start = Sheet(DoubleArray(0), f, col).open(); var bad = start
         for ((nv, fc) in faces.withIndex()) {
@@ -83,6 +86,10 @@ object PrintFace {
                 bad = left; s = t; w = FloatArray(t.v.size) { t.v[it].toFloat() }; b = body(); done = true; rep.add("$name$tag: ${made.second}"); return true
             }
             fun <T> safe(f: () -> Pair<T?, String>): Pair<T?, String> = try { f() } catch (x: OutOfMemoryError) { null to "memoria piena" } catch (x: RuntimeException) { null to "non riuscito ($x)" }
+            // capelli e barba si riconoscono dal colore: prima che naso e bocca nuovi lo coprano
+            val all = if (around == null) null else Strands.whole(LayeredEyes.faceMold(around.head), fc.p); var hd: Strands.Head? = null
+            if (all != null && around!!.hair != null && mesh.col != null) { progress("Viso da stampare: capelli…", .29f + .65f * at)
+                hd = try { Strands.Head(b, w, all, around.hair, if (photo != null && ph != null) Strands.rough(ph.px, photo) else null).takeIf { it.ready } } catch (x: OutOfMemoryError) { rep.add("capelli$tag: memoria piena"); null } }
             if (noseMold != null) {
                 progress("Viso da stampare: naso…", .30f + .65f * at)
                 val (made, why) = safe { RealNose.build(noseMold, b, w, fc, photo, ph, null, BooleanArray(2) { fc.ahead[it] > EyeGlasses.AHEAD }, tag, nv.toLong(), mold?.let { RealMouth.outline(it, fc.p, photo, ph) }, OPEN, false) }
@@ -110,12 +117,31 @@ object PrintFace {
                 for (l in 0..1) { val g = lids[l] ?: continue; if (take("occhio ${SIDE[l]}", safe { graft(s, eyeSkin(g, iris), Patch.within(doubleArrayOf(g.x0, g.y0, (g.n - 1) * g.step)) { x, y -> g.at(g.s, x, y) }, { x, y -> g.at(g.z, x, y) }, .37, g.L, .8, .05) })) good++ }
                 if (good == 1) { rep.add("occhi$tag: uno solo si lascia cucire, restano com'erano"); s = before; bad = was; w = FloatArray(s.v.size) { s.v[it].toFloat() }; b = body(); done = nosed || mouthed } else eyes += good
             }
-            if (done) { v = b.v; f = b.f; col = b.col }
+            if (around != null) {
+                val away = ArrayList<(Double, Double, Double) -> Double>()
+                if (all == null) rep.add("orecchie e capelli$tag: il viso non si vede abbastanza") else {
+                    if (around.ears != null) {
+                        progress("Viso da stampare: orecchie…", .30f + .65f * (at + .85f * part)); val made = try { RealEar.both(LayeredEyes.earMold(around.ears), LayeredEyes.faceMold(around.head), b, w, fc, tag, hd?.let { h -> { q -> h.hair(q) } }) } catch (x: RuntimeException) { rep.add("orecchie$tag: non riuscito ($x)"); emptyList() }
+                        for ((l, x) in made.withIndex()) {
+                            val g = x.first?.graft; if (g == null) { rep.add("orecchio ${SIDE[l]}$tag: ${x.second}"); continue }; val thin = g.k * PINNA < WALL
+                            if (take("orecchio ${SIDE[l]}", safe { val (t, why) = graft(g.aside(s), if (thin) g.full() else g.skin, g.edge, g.high, .93, g.L, .2, .12); t?.let { g.back(it) } to (if (t == null) "attaccato a qualcos'altro (un cappello, una mano) o su pelle bucata: resta com'era" else why + ", " + x.first!!.note + if (thin) ", pieno dietro" else "") })) { ears++; away.add(x.first!!.far) }
+                        }
+                    }
+                    if (around.grow) {
+                        progress("Viso da stampare: ciocche…", .30f + .65f * (at + .92f * part))
+                        if (mesh.col == null) rep.add("capelli$tag: servono i colori") else if (hd == null) rep.add("capelli$tag: manca la rete dei capelli") else if (hd.W < SMALL) rep.add("capelli$tag: la testa è troppo piccola") else {
+                            val c = listOf(Strands.Head.Carve(12), Strands.Head.Carve(6)); hd.follow(w, b.f); val (names, note) = hd.grow(R, tag, away, nv + 1L, 1.0, c); hd = null
+                            if (names.isEmpty()) rep.add("capelli$tag: $note") else if (take("capelli", safe { Relief.carve(s, c, away) to note })) for (x in names) x.name.lowercase().let { if (it !in hairs) hairs.add(it) }
+                        }
+                    }
+                }
+            }
+            if (done) { s = s.crumbs(64); b = body(); v = b.v; f = b.f; col = b.col }
         }
         progress("Viso da stampare: finito", 1f)
-        if (noses + mouths + eyes == 0) return Result(mesh, 0, 0, false, 0, rep)
+        if (noses + mouths + eyes + ears + hairs.size == 0) return Result(mesh, 0, 0, false, 0, rep)
         val out = FloatArray(v.size) { when (it % 3) { 0 -> v[it]; 1 -> -v[it + 1]; else -> v[it - 1] } }        // Y in su → Z in su
-        return Result(Mesh(out, f, if (mesh.col == null) null else col), noses, mouths, teeth, eyes, rep)
+        return Result(Mesh(out, f, if (mesh.col == null) null else col), noses, mouths, teeth, eyes, rep, ears = ears, hairs = hairs)
     }
 
     /** Il viso coi triangoli piccoli: su quelli grandi la pelle nuova, che segue la vecchia, uscirebbe a faccette. */
@@ -240,7 +266,7 @@ object PrintFace {
     }
 
     /** Una griglia di quote come superficie, dove [on]. */
-    private fun grid(n: Int, x0: Double, y0: Double, st: Double, h: FloatArray, col: FloatArray, on: (Int) -> Boolean): Sheet {
+    internal fun grid(n: Int, x0: Double, y0: Double, st: Double, h: FloatArray, col: FloatArray, on: (Int) -> Boolean): Sheet {
         val f = IntList(n * n * 6)
         for (j in 0 until n - 1) for (i in 0 until n - 1) { val a = j * n + i; val b = a + 1; val e = a + n; val d = e + 1; if (!(on(a) && on(b) && on(e) && on(d))) continue; for (x in if (abs(h[a] - h[d]) <= abs(h[b] - h[e])) intArrayOf(a, b, d, a, d, e) else intArrayOf(a, b, e, b, d, e)) f.add(x) }
         return Sheet(DoubleArray(n * n * 3) { val k = it / 3; when (it % 3) { 0 -> x0 + st * (k % n); 1 -> y0 + st * (k / n); else -> h[k].toDouble() } }, f.toArray(), col).only { true }

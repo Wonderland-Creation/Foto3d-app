@@ -96,8 +96,16 @@ class Testa:
             self.viste.append(v)
         assi = np.stack([v["Q"][2] for v in self.viste])
         for i, v in enumerate(self.viste):       # ogni pezzo di testa lo pettina il lato che lo vede meglio
-            q = (v["n"] @ v["Q"]) @ assi.T
-            v["mio"] = v["pieno"] & (q.argmax(2) == i) & (v["n"][..., 2] > .3)
+            v["mio"] = v["pieno"] & (v["n"][..., 2] > .3)
+            j, x = np.nonzero(v["mio"])
+            P, q = self.punti(v, x, j), (v["n"][j, x] @ v["Q"]) @ assi.T
+            suo = np.ones(len(P), bool)
+            for t, u in enumerate(self.viste):   # ma solo se lo vede davvero: davanti può esserci una mano, un tablet
+                if t != i:
+                    r = P @ u["Q"].T
+                    a, b = ((r[:, 0] - u["o"][0]) * u["k"]).astype(int).clip(0, S - 1), ((u["o"][1] - r[:, 1]) * u["k"]).astype(int).clip(0, S - 1)
+                    suo &= ~((q[:, t] > q[:, i] + (1e-9 if t > i else -1e-9)) & u["pieno"][b, a] & (u["n"][b, a, 2] > .3) & (np.abs(u["z"][b, a] - r[:, 2]) < .05 * W))
+            v["mio"][j, x] = suo
             v["liscio"] = sfuma(v["im"] / 255., 1.0)
         f = self.viste[0]
         g = p[GUANCE][np.isfinite(p[GUANCE]).all(1)] @ f["Q"].T
@@ -389,7 +397,8 @@ def metti(g, T, R, nome, orecchie=(), seme=0, quota=1.):
     s = np.concatenate([x[8][(x[4] > .6) & (x[5] < .3) & x[0]["mio"][x[2], x[1]]] for x in dati])
     forte = float(np.percentile(s, 75)) if len(s) > 200 else 0.
     for v, i, j, P, zona, baffi, d, H, s in dati:
-        pelo = liscio((s - max(.60, .42 * forte)) / max(.50, .30 * forte)) * zona * T.fuori_labbra(P) * (d > .25)
+        b = baffi * (0 if T.nella_foto is None else liscio((T.nella_foto[1] - 2.5) / 1.5))          # se nella foto ci sono di sicuro, valgono anche dove il motore li ha fatti grigi
+        pelo = liscio((s - max(.60, .42 * forte) * (1 - b) - max(.45, .22 * forte) * b) / (max(.50, .30 * forte) * (1 - b) + max(.40, .18 * forte) * b)) * zona * T.fuori_labbra(P) * (d > .25)
         im = lambda a: (lambda o: (o.__setitem__((j, i), a), o)[1])(np.zeros((S, S)))
         cap.append(sfuma(im(liscio((H - .35) / .35)), 1.5))
         bar.append(sfuma(im(pelo * (1 - baffi)), 1.5))

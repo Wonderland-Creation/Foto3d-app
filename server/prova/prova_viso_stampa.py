@@ -162,6 +162,21 @@ ok("da stampare: fisionomia" in r["avvisi"][0] and "naso, bocca, occhi (2)" in r
 ok(np.allclose(stl.extents, visti["prima"].extents, rtol=.04, atol=2.5), f"e le misure restano quelle: {stl.extents.round(1)}")
 r = post.finish(tmp, post.params(60, "altezza", "false", "0", "nessuna"), viso=viso(foto=False, occhi=False, bocca=False))
 ok(r["avvisi"][0].endswith("naso") and r["chiusa"], f"solo il naso, senza foto: {r['avvisi'][0]}")
+
+
+def chioma(im):
+    """La rete finta dei capelli: la metà di sopra di quello che si vede."""
+    chioma.viste += 1
+    c = im.min(2) < 250
+    y = np.flatnonzero(c.any(1))
+    return c * (np.arange(len(c))[:, None] < y[0] + .4 * (y[-1] - y[0])).astype(float)
+
+
+chioma.viste = 0
+r = post.finish(tmp, post.params(120, "altezza", "false", "0", "nessuna"), viso=viso(forma=False, occhi=False, bocca=False, naso=False, orecchie=True, peli=True, rete=chioma))
+stl = trimesh.load(tmp / "modello.stl")
+ok("capelli in rilievo" in r["avvisi"][0] and chioma.viste == 7 and r["chiusa"] and stl.is_watertight and stl.body_count == 1, f"capelli a ciocche nella stampa: {r['avvisi'][0]} ({'; '.join(visti['rap'])})")
+ok(sum("orecchio" in x for x in visti["rap"]) == 2, "e di tutte e due le orecchie dice com'è andata")
 r = post.finish(tmp, post.params(60, "altezza", "false", "0", "nessuna"), viso=viso(pelle=False, foto=False))
 ok("non c'è un viso da rifare" in r["avvisi"][0] and r["facce"] == len(visti["prima"].faces) and r["chiusa"], "senza un viso resta la forma di prima")
 r = post.finish(tmp, post.params(60, "altezza", "false", "0", "nessuna"))
